@@ -121,7 +121,11 @@ func (s Style[T]) next(req Request, resp *Response) (Page[T], *Request, error) {
 	if !ok {
 		return page, nil, resp.bad(fmt.Errorf("the answer has no %q list", s.key))
 	}
-	if !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		if s.kind == styleOffsetSize {
+			return page, nil, resp.bad(fmt.Errorf("the %q list is null", s.key))
+		}
+	} else {
 		if err := json.Unmarshal(raw, &page.Items); err != nil {
 			return page, nil, resp.bad(decodeCause(err))
 		}

@@ -9,6 +9,8 @@ env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
 env JSM_OPS_MIGRATOR_JSM_PLAN=standard
 env W=$WORK/home/jsm-ops-migrator/artifacts
 exec jsm-ops-migrator login --site acme --org-id org-1
+! exec jsm-ops-migrator plan --contacts
+stderr 'no verified user mappings'
 exec jsm-ops-migrator plan --user-provisioning scim
 grep 'P2,missing@example.com,user,,,identity_provider,.*,Replace with defer / skip$' $W/plans/v1/mapping.csv
 ! grep '"action": "create"' $W/plans/v1/plan.json
@@ -68,3 +70,19 @@ stdout 'applicationrole/jira-servicedesk'
 env TEST_JSM_SEATS=5
 exec jsm-ops-migrator plan
 exists $W/plans/v4/mapping.csv
+
+# Planning contacts still uses only the mapping that was actually applied.
+env TEST_CONTACT_PREVIEW=1
+exec jsm-ops-migrator plan --contacts
+stdout '0 calls'
+grep 'contacts/P2/contact/CP' $W/plans/v5/plan.md
+grep 'contacts/services/S1' $W/plans/v5/plan.md
+! grep 'contacts/P1' $W/plans/v5/plan.json
+! grep 'contacts/P7' $W/plans/v5/plan.json
+! grep 'private-device-label' $W/plans/v5/plan.json
+exec jsm-ops-migrator plan --contacts --only jsm
+stdout 'Plan v5 is unchanged'
+env TEST_ACCESS_PHASE=denied
+! exec jsm-ops-migrator plan --contacts
+grep 'HTTP 403' $W/plans/v6/plan.md
+! grep 'contacts/P2/contact/CP' $W/plans/v6/plan.md
