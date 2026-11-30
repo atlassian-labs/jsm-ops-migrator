@@ -74,6 +74,7 @@ type Env struct {
 	linesOnly  bool
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
+	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 	setSummary func([]string)
 
 	keyOnce      sync.Once
@@ -142,6 +143,16 @@ func (e *Env) Choose(ctx context.Context, title, description string, options []t
 		ctx = asking
 	}
 	return e.choose(ctx, e.Stdin, e.promptOut, e.Color, title, description, options, selected)
+}
+
+// Review opens user mappings in the terminal and returns the choices the
+// admin saved, or false when the admin left without saving. Callers check
+// Interactive first.
+func (e *Env) Review(ctx context.Context, r tui.Review) ([]tui.ReviewChoice, bool, error) {
+	if !e.Interactive || e.review == nil {
+		return nil, false, errors.New("cannot review: not running in a terminal")
+	}
+	return e.review(ctx, e.Stdin, e.promptOut, e.Color, r)
 }
 
 // Clients builds the API clients for the given credentials.

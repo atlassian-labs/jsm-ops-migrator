@@ -20,7 +20,34 @@ type UserMapping struct {
 	AccountID  string `json:"account_id,omitempty"`
 	SiteAccess string `json:"jsm_access,omitempty"`
 	Decision   string `json:"decision"`
+	// Candidates are the directory records of an email that matched more
+	// than one, for the admin to choose from. They are part of the plan, so
+	// a review is of exactly these records: when they change, the plan is a
+	// new version, which needs a review of its own.
+	Candidates []MappingCandidate `json:"candidates,omitempty"`
 }
+
+// MappingCandidate is one directory record of an ambiguous email, with what
+// tells it from the others: its account, how the directory describes that
+// account, and its access to JSM on the target site, empty when unknown.
+type MappingCandidate struct {
+	AccountID        string `json:"account_id,omitempty"`
+	AccountStatus    string `json:"account_status,omitempty"`
+	MembershipStatus string `json:"membership_status,omitempty"`
+	Status           string `json:"status,omitempty"`
+	SiteAccess       string `json:"jsm_access,omitempty"`
+	// Decision is what would be proposed if this were the email's only
+	// record, and Reason says why.
+	Decision string `json:"decision"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// The decisions an admin records for a user.
+const (
+	DecisionAccept = "accept"
+	DecisionDefer  = "defer"
+	DecisionSkip   = "skip"
+)
 
 // MappingDecision records what the admin approved for this source user. An
 // account ID is kept only for accepted mappings. The plan holds the evidence.
@@ -38,7 +65,95 @@ func (m UserMapping) canAccept(action Action) bool {
 	if m.Decision == "propose_invite" {
 		return m.AccountID == "" && action == Verify
 	}
-	return m.AccountID != "" && (m.Decision == "map_existing" || m.Decision == "propose_access")
+	return acceptable(m.AccountID, m.Decision)
+}
+
+// acceptable reports whether a proposal names an account an admin can
+// accept: an active one whose access to JSM on the target site is known.
+func acceptable(accountID, decision string) bool {
+	return accountID != "" && (decision == "map_existing" || decision == "propose_access")
+}
+
+// Eligible reports whether the admin can choose c: it follows the rule a
+// single match is accepted by.
+func (c MappingCandidate) Eligible() bool { return acceptable(c.AccountID, c.Decision) }
+
+// Acceptable are the accounts an accept can name for the item's user: the
+// proposed one, which is no account at all for an invitation by email, or
+// each candidate of an ambiguous email that can be chosen. It is empty when
+// there is nothing to accept.
+func (it Item) Acceptable() []string {
+	m := it.UserMapping
+	if m == nil {
+		return nil
+	}
+	if m.canAccept(it.Action) {
+		return []string{m.AccountID}
+	}
+	var ids []string
+	for _, c := range m.Candidates {
+		if c.Eligible() {
+			ids = append(ids, c.AccountID)
+		}
+	}
+	return ids
+}
+
+// CandidatesNotKept reports whether m is an email that matched more than one
+// directory record in a plan that does not hold those records. A plan made
+// before they were kept says only that the email is ambiguous, so the admin
+// has nothing to choose from, and nothing but a new plan brings the records:
+// a plan made now always keeps them.
+func (m UserMapping) CandidatesNotKept() bool {
+	return m.Decision == "review_ambiguous" && len(m.Candidates) == 0
+}
+
+// NeedsMappingReview reports whether it is a user the plan could not settle
+// by itself: one who is not left out by policy and for whom it proposes
+// nothing that can be accepted.
+func (it Item) NeedsMappingReview() bool {
+	return it.UserMapping != nil && it.Action != Skip && !it.UserMapping.canAccept(it.Action)
+}
+
+// CheckMappingDecisions checks decisions made in the terminal against the
+// sealed plan, as ImportMappings checks those of a CSV, and returns them in
+// the plan's order: one for every planned user, and an accept only of an
+// account the plan lets the admin accept.
+func CheckMappingDecisions(p Plan, decisions []MappingDecision) ([]MappingDecision, error) {
+	given := make(map[string]MappingDecision, len(decisions))
+	for _, d := range decisions {
+		if _, twice := given[d.PagerDutyID]; twice {
+			return nil, errors.New("a user has two mapping decisions")
+		}
+		given[d.PagerDutyID] = d
+	}
+	var out []MappingDecision
+	for _, it := range p.Items {
+		if it.UserMapping == nil {
+			continue
+		}
+		d, ok := given[it.PagerDuty.ID]
+		if !ok {
+			return nil, fmt.Errorf("PagerDuty user %s has no mapping decision", quote(it.PagerDuty.ID))
+		}
+		delete(given, it.PagerDuty.ID)
+		switch {
+		case d.Decision == DecisionAccept && slices.Contains(it.Acceptable(), d.AccountID):
+		case d.Decision == DecisionAccept:
+			return nil, fmt.Errorf("PagerDuty user %s has no such account to accept; choose defer or skip", quote(it.PagerDuty.ID))
+		case (d.Decision == DecisionDefer || d.Decision == DecisionSkip) && d.AccountID == "":
+		default:
+			return nil, fmt.Errorf("PagerDuty user %s needs one of accept, defer or skip", quote(it.PagerDuty.ID))
+		}
+		out = append(out, d)
+	}
+	switch {
+	case len(given) != 0:
+		return nil, fmt.Errorf("%d mapping decisions are for users plan v%d does not have", len(given), p.Version)
+	case len(out) == 0:
+		return nil, errors.New("this plan has no user mappings")
+	}
+	return out, nil
 }
 
 func (m UserMapping) decisionChoices(action Action) string {

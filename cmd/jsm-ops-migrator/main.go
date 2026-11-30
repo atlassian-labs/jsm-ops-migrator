@@ -84,25 +84,37 @@ func run(kc credentials.Keychain, base *httpx.Config) int {
 		ForceExit: func() { os.Exit(130) },
 	}
 	if base != nil {
-		clients := &commandHTTP{base: *base}
-		opts.NewClients = clients.apiClients
-		opts.NewSteps = func(env *cli.Env, creds credentials.Set) ([]engine.Step, error) {
-			h, err := clients.get(env, creds)
-			if err != nil {
-				return nil, err
-			}
-			stakeholders := map[string]bool{}
-			for _, id := range strings.Split(env.Config.IncludeStakeholders, ",") {
-				if id = strings.TrimSpace(id); id != "" {
-					stakeholders[id] = true
-				}
-			}
-			return []engine.Step{users.Step{
-				PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, env.Config.CloudID), Ops: ops.New(h, env.Config.CloudID),
-				OrgID: env.Config.OrgID, CloudID: env.Config.CloudID,
-				Provisioning: env.Config.UserProvisioning, IncludeStakeholders: stakeholders,
-			}}, nil
-		}
+		wire(&opts, &commandHTTP{base: *base})
 	}
 	return cli.Execute(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, opts)
+}
+
+// wire gives opts the API clients and the migration's steps, and names the
+// steps' formats for the menu's status, which builds no step.
+func wire(opts *cli.Options, clients *commandHTTP) {
+	opts.NewClients = clients.apiClients
+	opts.NewSteps = func(env *cli.Env, creds credentials.Set) ([]engine.Step, error) {
+		h, err := clients.get(env, creds)
+		if err != nil {
+			return nil, err
+		}
+		return steps(h, env.Config), nil
+	}
+	opts.StepFormats = engine.ReadFormats(steps(nil, cli.Config{}))
+}
+
+// steps are the migration's steps, which make their calls through h. Their
+// names and the formats they read in need no client.
+func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
+	stakeholders := map[string]bool{}
+	for _, id := range strings.Split(cfg.IncludeStakeholders, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			stakeholders[id] = true
+		}
+	}
+	return []engine.Step{users.Step{
+		PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: ops.New(h, cfg.CloudID),
+		OrgID: cfg.OrgID, CloudID: cfg.CloudID,
+		Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
+	}}
 }
