@@ -20,11 +20,16 @@ const menuTitle = "JSM Ops Migrator"
 
 var menuItems = []tui.MenuItem{
 	{Key: "plan", Label: "Plan", Description: "read PagerDuty and JSM and build a new plan"},
+	{Key: "review", Label: "Review", Description: "go through the plan's user mappings and approve them"},
 	{Key: "apply", Label: "Apply", Description: "write the confirmed plan to JSM Operations"},
 	{Key: "resume", Label: "Resume", Description: "continue an apply that was paused or interrupted"},
 	{Key: "pause", Label: "Pause", Description: "stop an apply running in another window after its current write"},
 	{Key: "login", Label: "Login", Description: "store or change the credentials, site and organization"},
 }
+
+// menuCommands are the command lines of the actions that are not a command
+// of their own name.
+var menuCommands = map[string][]string{"review": {"plan", "review-mappings"}}
 
 // MenuState is what the menu shows about the workspace: the saved site and
 // organization, and whether every credential is available. The Run engine
@@ -39,6 +44,8 @@ type MenuState struct {
 	// Workspace is the folder --workspace named, absolute, and "" without
 	// the flag: what a command the operator is told to run next repeats.
 	Workspace string
+	// stepFormats is Options.StepFormats, for DescribeWorkspace.
+	stepFormats string
 }
 
 // PlanStatus describes the latest plan version.
@@ -46,6 +53,10 @@ type PlanStatus struct {
 	NeedsMappingApproval, LegacyMappingExport bool
 	Version, Changes, Blockers, Warnings      int
 	Dir                                       string // its review files
+	// UnusableRead means apply would refuse the plan because other steps or
+	// read formats made the JSM read it was built from: nothing but a new
+	// plan gets past that, so nothing else is the next step.
+	UnusableRead bool
 }
 
 // RunState is the state of the latest apply.
@@ -109,7 +120,11 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 		// The command draws on the screen as usual, so it can still prompt
 		// and show progress; a copy of its output becomes the menu's result.
 		var captured bytes.Buffer
-		code, ran := executeOnce(ctx, append(slices.Clone(args), choice), stdin,
+		command := []string{choice}
+		if c, ok := menuCommands[choice]; ok {
+			command = c
+		}
+		code, ran := executeOnce(ctx, append(slices.Clone(args), command...), stdin,
 			tui.Tee(stdout, &captured), tui.Tee(stderr, &captured), opts, b, h)
 		last = lastResult(choice, code, ran.summary, ran.failure, captured.String())
 	}
@@ -196,7 +211,7 @@ func (r *runner) menuState(ctx context.Context) MenuState {
 	if err != nil {
 		return MenuState{Problem: errorLines(err)}
 	}
-	s := MenuState{Workspace: r.flagWorkspace()}
+	s := MenuState{Workspace: r.flagWorkspace(), stepFormats: r.opts.StepFormats}
 	ws, err := store.OpenWorkspace(dir, false)
 	switch {
 	case errors.Is(err, store.ErrWorkspaceNotFound):
@@ -238,7 +253,8 @@ func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *Me
 	}
 	if p := st.Plan; p != nil {
 		s.Plan = &PlanStatus{Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
-			Dir: filepath.Join(ws.ArtifactsDir(), p.Dir), NeedsMappingApproval: p.NeedsMappingApproval, LegacyMappingExport: p.LegacyMappingExport}
+			Dir: filepath.Join(ws.ArtifactsDir(), p.Dir), NeedsMappingApproval: p.NeedsMappingApproval, LegacyMappingExport: p.LegacyMappingExport,
+			UnusableRead: s.stepFormats != "" && p.UnusableRead(s.stepFormats)}
 	}
 	if r := st.Run; r != nil {
 		s.Run = &RunStatus{PlanVersion: r.PlanVersion, State: RunState(r.State), Written: r.Written, Total: r.Total,
@@ -304,13 +320,19 @@ func describeMenu(s MenuState) (lines []tui.Line, selected string) {
 		say(tone, fmt.Sprintf("Plan v%d applied: %d written, %d failed", p.Version, run.Written-run.Failed, run.Failed),
 			"See "+displayPath(run.Record))
 		return lines, "plan"
+	case p.UnusableRead:
+		say(tui.Note, fmt.Sprintf("Plan v%d was made by another version of jsm-ops-migrator, and this one cannot apply it", p.Version),
+			"Choose Plan to read again and build a new plan")
+		return lines, "plan"
 	case p.LegacyMappingExport:
 		say(tui.Note, "Choose Plan to refresh the review files for this workspace.")
 		return lines, "plan"
 	case p.NeedsMappingApproval:
-		say(tui.Note, fmt.Sprintf("Plan v%d needs mapping approval. Review %s.", p.Version, displayPath(filepath.Join(p.Dir, "mapping.csv"))),
-			fmt.Sprintf("Quit the menu and run '%s'.", s.command("plan approve-mappings")))
-		return lines, tui.QuitKey
+		say(tui.Note, fmt.Sprintf("Plan v%d needs mapping approval", p.Version),
+			"Choose Review to go through the user mappings here",
+			fmt.Sprintf("Or edit %s, quit the menu and run '%s'",
+				displayPath(filepath.Join(p.Dir, "mapping.csv")), s.command("plan approve-mappings")))
+		return lines, "review"
 	default:
 		say(tui.Note, fmt.Sprintf("Plan v%d is ready: %s, %s to accept", p.Version, count(p.Changes, "change"), count(p.Warnings, "warning")),
 			"Review "+displayPath(filepath.Join(p.Dir, "plan.md"))+", then choose Apply")
@@ -339,10 +361,13 @@ func nextStep(s MenuState) (command, hint string) {
 		return "plan", "fix what " + displayPath(filepath.Join(p.Dir, "risk-queue.md")) + " lists, then " + run("plan") + " again"
 	case r != nil && r.State == RunCompleted && r.PlanVersion == p.Version:
 		return "", ""
+	case p.UnusableRead:
+		return "plan", run("plan") + fmt.Sprintf(" to build a new plan: plan v%d was made by another version of jsm-ops-migrator", p.Version)
 	case p.LegacyMappingExport:
 		return "plan", run("plan") + " to refresh the review files for this workspace"
 	case p.NeedsMappingApproval:
-		return "approve-mappings", "enter your decisions in " + displayPath(filepath.Join(p.Dir, "mapping.csv")) + ", then " + run("plan approve-mappings")
+		return "review-mappings", fmt.Sprintf("%s to review the user mappings here, or edit %s and run '%s'",
+			run("plan review-mappings"), displayPath(filepath.Join(p.Dir, "mapping.csv")), s.command("plan approve-mappings"))
 	default:
 		return "apply", "review " + displayPath(filepath.Join(p.Dir, "plan.md")) + ", then " + run("apply")
 	}

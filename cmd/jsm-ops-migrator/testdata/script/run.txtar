@@ -36,6 +36,10 @@ grep 'P3,pending@example.com,user,,,exclude_pending' $W/plans/v1/mapping.csv
 grep 'P4,stakeholder@example.com,read_only_limited_user,,,exclude_stakeholder' $W/plans/v1/mapping.csv
 grep 'P5,inactive@example.com,user,,,review_inactive' $W/plans/v1/mapping.csv
 grep 'P6,ambiguous@example.com,user,,,review_ambiguous' $W/plans/v1/mapping.csv
+# The plan keeps the records an ambiguous email matched, for the admin to choose from.
+grep '"account_id": "amb1"' $W/plans/v1/plan.json
+grep '"account_id": "amb2"' $W/plans/v1/plan.json
+grep '"reason": "Active exact match; target-site JSM access is unknown."' $W/plans/v1/plan.json
 grep 'P7,other-site@example.com,user,other-site,no,propose_access' $W/plans/v1/mapping.csv
 grep 'map_existing,.*,Replace with accept / defer / skip$' $W/plans/v1/mapping.csv
 grep 'propose_access,.*,Replace with accept / defer / skip$' $W/plans/v1/mapping.csv
@@ -49,6 +53,12 @@ stdout 'Plan v1 is unchanged'
 # Approval binds the reviewed CSV to this version and the authenticated administrator.
 ! exec jsm-ops-migrator apply --accept-file $W/plans/v1/acceptance-template.yaml
 stderr 'needs reviewed user mappings'
+stderr 'plan review-mappings'' in a terminal'
+# The review in the terminal needs one. Without it, the CSV is the way.
+! exec jsm-ops-migrator plan review-mappings
+stderr '^Error: The review needs a terminal and text output$'
+stderr 'jsm-ops-migrator plan approve-mappings'
+! exists $W/plans/v1/mapping-approval.json
 cp $W/plans/v1/mapping.csv reviewed.csv
 ! exec jsm-ops-migrator plan approve-mappings
 stderr '^Error: Record 3: set review_decision to one of accept / defer / skip$'

@@ -107,7 +107,7 @@ func healthyAPIs() httpx.Config {
 		map[string]any{"data": []any{
 			map[string]any{"accountId": "account-of-org-1", "email": "Operator@example.com", "accountStatus": "active", "membershipStatus": "active", "platformRoles": roles, "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}},
 			map[string]any{"accountId": "inactive", "email": "inactive@example.com", "accountStatus": "inactive"},
-			map[string]any{"accountId": "amb1", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active"},
+			map[string]any{"accountId": "amb1", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}},
 			map[string]any{"accountId": "amb2", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active"},
 			map[string]any{"accountId": otherSiteID, "email": "other-site@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-2"}}},
 		}})

@@ -227,3 +227,132 @@ func TestALineTypedAfterACanceledQuestionReachesTheNextOne(t *testing.T) {
 		})
 	})
 }
+
+// reviewResult is what ReviewMappings returned.
+type reviewResult struct {
+	choices []ReviewChoice
+	saved   bool
+	err     error
+}
+
+// canceledReview opens the accessible review on in, waits until its first
+// question waits for an answer, cancels the command and returns once the
+// review has left. It fails the test when the review still waits.
+func canceledReview(t *testing.T, in io.Reader, out io.Writer) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan reviewResult, 1)
+	go func() {
+		choices, saved, err := ReviewMappings(ctx, in, out, false, sevenUsers())
+		done <- reviewResult{choices, saved, err}
+	}()
+	synctest.Wait()
+	cancel()
+	synctest.Wait()
+	select {
+	case r := <-done:
+		if r.err != nil || r.saved || r.choices != nil {
+			t.Fatalf("a canceled review: choices %v, saved %v, err %v", r.choices, r.saved, r.err)
+		}
+	default:
+		t.Fatal("the review still waits for an answer after its command was canceled")
+	}
+}
+
+// In accessible mode the terminal keeps its line editing, so Ctrl+C reaches
+// the review as its command's cancellation while a question waits for a
+// line. The review leaves then, as the screen does, and the command gives
+// the workspace back. The terminal echoed the key on the question's line,
+// so the review ends that line.
+func TestAccessibleReviewLeavesWhenItsCommandIsCanceled(t *testing.T) {
+	t.Setenv("ACCESSIBLE", "1")
+	synctest.Test(t, func(t *testing.T) {
+		in, typing := io.Pipe()
+		// Ends a read that still waits, so a failure is not a hang.
+		defer func() { _ = typing.Close() }()
+		var out typedOutput
+		canceledReview(t, in, &out)
+		if got := out.String(); !strings.HasSuffix(got, "Enter a number between 1 and 3 (Enter keeps 1): \n") {
+			t.Errorf("the review must leave at its first question and end that line:\n%s", got)
+		}
+	})
+}
+
+// A command that was canceled before the review opened saves nothing,
+// whatever was typed ahead: none of the users, then save.
+func TestAccessibleReviewOfACanceledCommandSavesNothing(t *testing.T) {
+	t.Setenv("ACCESSIBLE", "1")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out bytes.Buffer
+	if choices, saved, err := ReviewMappings(ctx, strings.NewReader("3\n1\n"), &out, false, sevenUsers()); err != nil || saved || choices != nil {
+		t.Errorf("choices %v, saved %v, err %v\n%s", choices, saved, err, out.String())
+	}
+}
+
+// The read a canceled review left behind takes the next line that is typed.
+// That line is for the prompt that asks next, and must reach it: the menu
+// the review was opened from, or the review opened again.
+func TestALineTypedAfterACanceledReviewReachesTheNextPrompt(t *testing.T) {
+	t.Setenv("ACCESSIBLE", "1")
+	items := []MenuItem{{Key: "plan", Label: "Plan"}, {Key: "review", Label: "Review"}}
+	for name, next := range map[string]struct {
+		typed []string
+		ask   func(ctx context.Context, in io.Reader, out io.Writer) string
+		want  string
+	}{
+		"the menu": {
+			typed: []string{"2\n"},
+			ask: func(ctx context.Context, in io.Reader, out io.Writer) string {
+				key, err := Menu(ctx, in, out, false, "JSM Ops Migrator", nil, items, "plan")
+				if err != nil {
+					return err.Error()
+				}
+				return key
+			},
+			want: "review",
+		},
+		// None of the users, then save.
+		"the review again": {
+			typed: []string{"3\n", "1\n"},
+			ask: func(ctx context.Context, in io.Reader, out io.Writer) string {
+				_, saved, err := ReviewMappings(ctx, in, out, false, sevenUsers())
+				if err != nil {
+					return err.Error()
+				}
+				if saved {
+					return "saved"
+				}
+				return "left"
+			},
+			want: "saved",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				in, typing := io.Pipe()
+				defer func() { _ = typing.Close() }()
+				var out typedOutput
+				canceledReview(t, in, &out)
+
+				got := make(chan string, 1)
+				go func() { got <- next.ask(t.Context(), in, &out) }()
+				go func() {
+					for _, line := range next.typed {
+						_, _ = io.WriteString(typing, line)
+					}
+				}()
+				synctest.Wait()
+				select {
+				case answer := <-got:
+					if answer != next.want {
+						t.Errorf("the next prompt got %q, want %q:\n%s", answer, next.want, out.String())
+					}
+				default:
+					t.Fatalf("the next prompt never got the line typed for it:\n%s", out.String())
+				}
+			})
+		})
+	}
+}

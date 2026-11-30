@@ -239,6 +239,9 @@ func mappingChange(before, after *UserMapping) string {
 			changes = append(changes, fmt.Sprintf("%s (%s, now %s)", field.name, text(fmt.Sprintf("%q", field.old)), text(fmt.Sprintf("%q", field.new))))
 		}
 	}
+	if !slices.Equal(before.Candidates, after.Candidates) {
+		changes = append(changes, fmt.Sprintf("candidates (%d, now %d)", len(before.Candidates), len(after.Candidates)))
+	}
 	return strings.Join(changes, ", ")
 }
 
