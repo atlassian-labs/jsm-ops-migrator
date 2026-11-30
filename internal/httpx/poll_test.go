@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
@@ -27,15 +28,6 @@ func TestPoll(t *testing.T) {
 		t.Errorf("a failed check: got %v", err)
 	}
 
-	calls = 0
-	err = httpx.Poll(ctx, time.Millisecond, 20*time.Millisecond, func(context.Context) (bool, error) {
-		calls++
-		return false, nil
-	})
-	if !errors.Is(err, httperr.ErrUnknownOutcome) || calls < 2 {
-		t.Errorf("past the timeout: got %v after %d calls, want ErrUnknownOutcome", err, calls)
-	}
-
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if err := httpx.Poll(canceled, time.Hour, time.Hour, func(context.Context) (bool, error) { return false, nil }); !errors.Is(err, context.Canceled) {
@@ -45,6 +37,25 @@ func TestPoll(t *testing.T) {
 	if err := httpx.Poll(ctx, 0, time.Second, func(context.Context) (bool, error) { return true, nil }); err == nil {
 		t.Errorf("a zero interval must be rejected")
 	}
+}
+
+func TestPollRetriesUntilTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval, timeout = 2 * time.Second, 5 * time.Second
+		start := time.Now()
+		calls := 0
+		err := httpx.Poll(t.Context(), interval, timeout, func(context.Context) (bool, error) {
+			calls++
+			return false, nil
+		})
+		if !errors.Is(err, httperr.ErrUnknownOutcome) {
+			t.Errorf("got %v, want ErrUnknownOutcome", err)
+		}
+		// Poll immediately and at 2s and 4s. The deadline falls before the next check.
+		if elapsed := time.Since(start); calls != 3 || elapsed != timeout {
+			t.Errorf("got %d checks in %v, want 3 checks in %v", calls, elapsed, timeout)
+		}
+	})
 }
 
 // TestPollStopsAtItsTimeout: a check still running at the timeout is cut
