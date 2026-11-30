@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,6 +52,11 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	case "jsm":
 		checks = preflight.JSMSide
 	}
+	if f.Contacts {
+		// This mode exercises the actual admin-on-behalf reads for each
+		// mapped account. The general API-availability placeholder cannot.
+		checks = slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool { return id == preflight.UserNotifications })
+	}
 	report, err := runChecks(ctx, env, creds, checks, f.Only != "pagerduty")
 	if err != nil {
 		return err
@@ -69,7 +75,17 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	if report.CloudID != "" {
 		env.Config.CloudID = report.CloudID
 	}
-	if e.Steps, err = env.Steps(creds.set); err != nil {
+	if f.Contacts {
+		if env.newContactPlan == nil {
+			return out.emit(env, errors.New("contact planning is unavailable in this build"))
+		}
+		var step engine.Step
+		step, err = env.newContactPlan(ctx, env, creds.set, st)
+		e.Steps = []engine.Step{step}
+	} else {
+		e.Steps, err = env.Steps(creds.set)
+	}
+	if err != nil {
 		return out.emit(env, err)
 	}
 
@@ -119,6 +135,9 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 			return out.emit(env, err)
 		}
 		if s == nil {
+			if f.Contacts {
+				return out.emit(env, fmt.Errorf("no compatible %s contact read; run '%s' with both sides first", side.Label(), env.command("plan --contacts")))
+			}
 			return out.emit(env, fmt.Errorf("there is no %s read for --only %s to build on yet, as only one made by this build's steps "+
 				"can be; run '%s' without --only first", side.Label(), f.Only, env.command("plan")))
 		}
@@ -233,6 +252,7 @@ func runChecks(ctx context.Context, env *Env, creds resolved, checks []preflight
 		if jsmPlan, err = statedJSMPlan(ctx, env); err != nil {
 			return preflight.Report{}, err
 		}
+		env.Config.JSMPlan = jsmPlan
 	}
 	site, err := normalizeSite(env.Config.Site)
 	if err != nil {
