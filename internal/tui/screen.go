@@ -39,12 +39,21 @@ func (t *teeTerminal) Write(p []byte) (int, error) { return t.w.Write(p) }
 
 var escapeRe = regexp.MustCompile(`\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`)
 
+// Unstyled returns s without its escape sequences: the words alone, as a
+// file should hold them.
+func Unstyled(s string) string { return escapeRe.ReplaceAllString(s, "") }
+
 // LastLines returns up to n non-empty lines of captured terminal output, with
 // escape sequences removed and a line redrawn with '\r' reduced to its final
-// form, as a progress bar would be.
+// form, as a progress bar would be. A line that was cleared last, as a
+// spinner's is when its work is done, is empty, as it is on the screen.
 func LastLines(captured string, n int) []string {
 	var lines []string
-	for _, line := range strings.Split(escapeRe.ReplaceAllString(captured, ""), "\n") {
+	for _, line := range strings.Split(captured, "\n") {
+		if i := strings.LastIndex(line, eraseLine); i >= 0 {
+			line = line[i+len(eraseLine):]
+		}
+		line = escapeRe.ReplaceAllString(line, "")
 		if i := strings.LastIndex(strings.TrimRight(line, "\r"), "\r"); i >= 0 {
 			line = line[i+1:]
 		}

@@ -24,11 +24,18 @@ const stopNotice = "Stopping after the current call, which can take a few minute
 // above it as they happen. Elsewhere it logs them: each message as a
 // warning, and each step at info once its last item is taken.
 type runView struct {
-	env     *Env
-	bar     *tui.Progress // nil when not drawing in a terminal
-	done    chan struct{}
-	watched sync.WaitGroup
-	once    sync.Once
+	env *Env
+	bar *tui.Progress // nil when not drawing in a terminal
+	// waiting turns while no bar does: until the first item of a resumed
+	// run has its result, and between the last item of a step and the first
+	// of the next.
+	waiting *tui.Activity
+	// position is where each item comes in the plan, so the view knows
+	// whether more follow the one that was just taken.
+	position map[string]int
+	done     chan struct{}
+	watched  sync.WaitGroup
+	once     sync.Once
 }
 
 // startRunView starts showing the run e makes, and tells the engine to stop
@@ -43,6 +50,31 @@ func startRunView(env *Env, e *engine.Engine) *runView {
 	return v
 }
 
+// begin shows the run of p before its first item has a result, which can
+// take minutes: the bar of the plan's first step, still empty, for a new
+// run, and a spinner for a resumed one, whose next item is only known from
+// its journal.
+func (v *runView) begin(p review.Plan, resumed bool) {
+	if v.env.screen == nil || len(p.Items) == 0 {
+		return
+	}
+	v.position = make(map[string]int, len(p.Items))
+	for i, it := range p.Items {
+		v.position[it.Key] = i
+	}
+	if resumed {
+		v.waiting = v.env.activity("Picking up where the run stopped")
+		return
+	}
+	first, total := p.Items[0].Step(), 0
+	for _, it := range p.Items {
+		if it.Step() == first {
+			total++
+		}
+	}
+	v.bar.Update(first, 0, total, 0)
+}
+
 // watch shows the stop notice at the first Ctrl+C. A Ctrl+C that came just
 // before the run ended still gets it, before the run's result.
 func (v *runView) watch() {
@@ -54,17 +86,18 @@ func (v *runView) watch() {
 		}
 	}
 	if v.bar != nil {
-		v.bar.Println(stopNotice)
+		v.bar.Println(v.env.wrapped(stopNotice))
 		return
 	}
 	_, _ = fmt.Fprintln(v.env.Stderr, stopNotice)
 }
 
 func (v *runView) progress(p engine.Progress) {
+	v.waiting.Done()
 	if p.Entry.State != review.Done && len(p.Entry.Messages) > 0 {
 		if v.bar != nil {
 			var b strings.Builder
-			_ = messages.WriteText(&b, p.Entry.Messages)
+			_ = writeMessages(&b, v.env, p.Entry.Messages)
 			for _, line := range strings.Split(strings.TrimRight(b.String(), "\n"), "\n") {
 				v.bar.Println(line)
 			}
@@ -75,8 +108,16 @@ func (v *runView) progress(p engine.Progress) {
 			}
 		}
 	}
+	// The engine counts what is not done, as it counts what is taken: a
+	// resumed run's view has not seen the results of the commands before it.
 	if v.bar != nil {
-		v.bar.Update(p.Step, p.Taken, p.Total)
+		v.bar.Update(p.Step, p.Taken, p.Total, p.NotDone)
+	}
+	// A step's bar stands still once its last item is taken, and the first
+	// item of the next step can take minutes to get its result.
+	if at, ok := v.position[p.Entry.Key]; ok && p.Taken == p.Total && at < len(v.position)-1 {
+		v.bar.Close()
+		v.waiting = v.env.activity("Starting the next step")
 	}
 	if p.Taken == p.Total {
 		v.env.Logger.Info("step taken", slog.String("step", p.Step), slog.Int("items", p.Total))
@@ -89,6 +130,7 @@ func (v *runView) close() {
 	v.once.Do(func() {
 		close(v.done)
 		v.watched.Wait()
+		v.waiting.Done()
 		if v.bar != nil {
 			v.bar.Close()
 		}
@@ -107,19 +149,19 @@ func interrupted(env *Env) bool {
 
 // finishRun reports a run that apply or resume made: in text, its counts
 // and what is not done; in JSON, as part of the command's one document.
-func finishRun(env *Env, command string, out applyOutput, res engine.RunResult, err error) error {
+func finishRun(env *Env, out applyOutput, res engine.RunResult, err error) error {
 	if err != nil && res.Info.ID == "" {
-		return out.emit(env, fmt.Errorf("%s: %w", command, err))
+		return out.emit(env, err)
 	}
 	out.Run = runResult(env.Workspace, res)
 	if env.Output == OutputText {
-		if werr := writeRun(env.Stdout, out.Run); werr != nil {
+		if werr := writeRun(env, out.Run); werr != nil {
 			return errors.Join(err, werr)
 		}
 	}
 	env.summarize(runSummary(out.Run))
 	if err != nil {
-		return out.emit(env, fmt.Errorf("%s: %w", command, err))
+		return out.emit(env, err)
 	}
-	return out.emit(env, runError(command, out.Run))
+	return out.emit(env, runError(out.Run, env.command("resume")))
 }

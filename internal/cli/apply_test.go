@@ -247,7 +247,7 @@ func TestApplyWithAnAcceptanceFile(t *testing.T) {
 
 	// A version is applied once.
 	r = s.run("apply", "--jsm-plan", "premium", "--accept-file", s.acceptanceFile("again"))
-	if r.code != ExitError || !strings.Contains(r.stderr, "plan v1 was applied by run") {
+	if r.code != ExitError || !strings.Contains(r.stderr, "Plan v1 was applied in an earlier run") {
 		t.Errorf("a second apply: exit %d, %q", r.code, r.stderr)
 	}
 	if len(step.calls) != 2 {
@@ -290,7 +290,7 @@ func TestApplyRefusesBeforeAskingForAConfirmation(t *testing.T) {
 	if r := s.run("apply", "--jsm-plan", "premium", "--accept-file", s.acceptanceFile("ok")); r.code != ExitOK {
 		t.Fatalf("apply: exit %d, %q", r.code, r.stderr)
 	}
-	if r := s.run("apply", "--jsm-plan", "premium"); r.code != ExitError || !strings.Contains(r.stderr, "was applied by run") {
+	if r := s.run("apply", "--jsm-plan", "premium"); r.code != ExitError || !strings.Contains(r.stderr, "was applied in an earlier run") {
 		t.Errorf("an applied version: exit %d, %q", r.code, r.stderr)
 	}
 
@@ -311,7 +311,7 @@ func TestApplyChecksTheSnapshotBeforeAskingForAConfirmation(t *testing.T) {
 			s.steps = append(s.steps, engine.Placeholders()...)
 			s.onChoose = func() { t.Error("asked to approve a plan with an incompatible snapshot") }
 			r := s.run("apply", "--jsm-plan", "premium")
-			if r.code != messages.ExitValidationFailed || !strings.Contains(r.stderr, "run plan again") ||
+			if r.code != messages.ExitValidationFailed || !strings.Contains(r.stderr, "Run plan again") ||
 				strings.Contains(r.stderr, "acceptance-template.yaml") || len(s.asked) != 0 || len(step.calls) != 0 {
 				t.Errorf("exit %d, stderr %q, prompts %v, writes %v", r.code, r.stderr, s.asked, step.calls)
 			}
@@ -325,7 +325,7 @@ func TestApplyRefusesAnAcceptanceFileThatDoesNotAcceptThePlan(t *testing.T) {
 		edit func([]byte) []byte
 		want string
 	}{
-		"no reason": {func(b []byte) []byte { return b }, "accepted without a reason"},
+		"no reason": {func(b []byte) []byte { return b }, "Accepted without a reason"},
 		"another version": {func(b []byte) []byte {
 			return bytes.Replace(b, []byte("plan_version: 1"), []byte("plan_version: 7"), 1)
 		}, "not v1"},
@@ -372,7 +372,7 @@ func TestABlockedPlanIsNotApplied(t *testing.T) {
 	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
 	s.run("login", "--site", "acme", "--org-id", "org-1")
 	r := s.run("plan", "--jsm-plan", "premium")
-	if r.code != messages.ExitBlocked || !strings.Contains(r.stderr, "plan v1 has 1 blocker to fix first") ||
+	if r.code != messages.ExitBlocked || !strings.Contains(r.stderr, "Plan v1 has 1 blocker to fix first") ||
 		!strings.Contains(r.stdout, "To fix before apply can run:") || !strings.Contains(r.stdout, "teams_jsm_read") {
 		t.Fatalf("exit %d, stderr %q\n%s", r.code, r.stderr, r.stdout)
 	}
@@ -423,10 +423,26 @@ func TestApplyAsksInATerminal(t *testing.T) {
 	if !bytes.Contains(conf, []byte("Casey left the company")) || !bytes.Contains(conf, []byte(review.ViaPrompt)) {
 		t.Errorf("confirmation.md:\n%s", conf)
 	}
-	// In a terminal the run draws a bar per step as it goes.
-	if !strings.Contains(r.stdout, "\r\x1b[2Kteams") || !slices.Contains(tui.LastLines(r.stdout, 20),
-		"teams                    [##############################] 2/2") {
-		t.Errorf("no progress bar:\n%q", r.stdout)
+	// In a terminal the run draws a bar per step as it goes, and the checks
+	// show a spinner while they run, which is gone once they are done.
+	screen := tui.LastLines(r.stdout, 40)
+	if !slices.Contains(screen, "✓ teams                     "+strings.Repeat("█", 36)+" 100%  2/2") ||
+		!slices.ContainsFunc(screen, func(line string) bool {
+			return strings.HasPrefix(line, "✓ Run ") && strings.HasSuffix(line, "2 of 2 items done.")
+		}) {
+		t.Errorf("no progress bar or result:\n%q", r.stdout)
+	}
+	if !strings.Contains(r.stdout, "Running the pre-flight checks") || slices.ContainsFunc(screen, func(line string) bool {
+		return strings.Contains(line, "Running the pre-flight checks")
+	}) {
+		t.Errorf("the spinner of the checks was not drawn, or was left on the screen:\n%q", r.stdout)
+	}
+	// A screen changes how the result looks, never what it says.
+	for _, line := range []string{"Pre-flight checks", "Plan v1: 2 calls.", "  teams  2 create",
+		"Messages: 0 blockers, 1 warning, 0 manual tasks, 0 information."} {
+		if !slices.Contains(screen, line) {
+			t.Errorf("no line %q on the screen:\n%s", line, strings.Join(screen, "\n"))
+		}
 	}
 }
 
@@ -610,7 +626,7 @@ func TestPlanRequiresFreshIdentityForRequestedRead(t *testing.T) {
 	s, _ := planned(t)
 	s.apis.AbilitiesErr = httperr.ErrUnavailable
 	r := s.run("plan", "--only", "pagerduty")
-	if r.code == ExitOK || !strings.Contains(r.stderr, "could not verify the PagerDuty migration account") {
+	if r.code == ExitOK || !strings.Contains(r.stderr, "Could not verify the PagerDuty migration account") {
 		t.Fatalf("unverified read reused: %d: %s", r.code, r.stdout+r.stderr)
 	}
 }
@@ -636,7 +652,7 @@ func TestApplyNeedsTheChecksItWritesWithToHaveRun(t *testing.T) {
 	file := s.acceptanceFile("Casey left the company")
 	s.apis.AccessErr = fmt.Errorf("GET /v1/teams: %w", httperr.ErrUnavailable)
 	r := s.run("apply", "--jsm-plan", "premium", "--accept-file", file)
-	if r.code != ExitError || !strings.Contains(r.stderr, "Atlassian email and API token") || !strings.Contains(r.stderr, "nothing was written") {
+	if r.code != ExitError || !strings.Contains(r.stderr, "Atlassian email and API token") || !strings.Contains(r.stderr, "Nothing was written") {
 		t.Errorf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	if len(step.calls) != 0 {
@@ -720,7 +736,7 @@ func TestARunWithoutItsJournalHasNoCounts(t *testing.T) {
 		t.Errorf("%v %s", err, data)
 	}
 	var b strings.Builder
-	if err := writeRun(&b, out); err != nil || !strings.Contains(b.String(), "not known") || strings.Contains(b.String(), "Record:") {
+	if err := writeRun(&Env{Stdout: &b}, out); err != nil || !strings.Contains(b.String(), "not known") || strings.Contains(b.String(), "Record:") {
 		t.Errorf("%v\n%s", err, b.String())
 	}
 	if line := runSummary(out); len(line) == 0 || !strings.Contains(line[0], "not known") {
@@ -735,7 +751,7 @@ func TestApplyNeverPointsAtAMissingTemplate(t *testing.T) {
 	if err := os.Remove(s.artifact("plans", "v1", review.AcceptanceTemplateFile)); err != nil {
 		t.Fatal(err)
 	}
-	if r := s.run("apply", "--jsm-plan", "premium"); r.code != messages.ExitValidationFailed || !strings.Contains(r.stderr, "run plan again") {
+	if r := s.run("apply", "--jsm-plan", "premium"); r.code != messages.ExitValidationFailed || !strings.Contains(r.stderr, "Run plan again") {
 		t.Errorf("apply without the template: exit %d, %q", r.code, r.stderr)
 	}
 	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitOK || !strings.Contains(r.stdout, "Plan v2:") {
@@ -760,7 +776,7 @@ func TestPlanOnlyReusesAReadOfTheSameSteps(t *testing.T) {
 	s, _ := planned(t)
 	s.steps = append(s.steps, engine.Placeholders()...)
 	r := s.run("plan", "--jsm-plan", "premium", "--only", "pagerduty")
-	if r.code != ExitError || !strings.Contains(r.stderr, "no JSM read to build on yet, as only one made by this build's steps") {
+	if r.code != ExitError || !strings.Contains(r.stderr, "no JSM read for --only pagerduty to build on yet, as only one made by this build's steps") {
 		t.Errorf("plan --only after a new step: exit %d, %q\n%s", r.code, r.stderr, r.stdout)
 	}
 	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitOK {

@@ -87,7 +87,10 @@ func runLogin(ctx context.Context, env *Env, f LoginFlags) error {
 		return err
 	}
 	if creds.Has(credentials.PagerDutyKey) {
-		if clients, err = findPagerDutyRegion(ctx, env, creds, clients); err != nil {
+		act := env.activity("Checking the PagerDuty API key")
+		clients, err = findPagerDutyRegion(ctx, env, creds, clients)
+		act.Done()
+		if err != nil {
 			return err
 		}
 	}
@@ -96,9 +99,11 @@ func runLogin(ctx context.Context, env *Env, f LoginFlags) error {
 			return err
 		}
 	}
+	act := env.activity("Checking the credentials, the site and the organization")
 	report, err := preflight.Run(ctx, clients, preflight.Input{
 		Credentials: creds, Sources: sources, Site: site, OrgID: orgID, Checks: preflight.Login, Now: env.Now,
 	})
+	act.Done()
 	if err != nil {
 		return err
 	}
@@ -188,7 +193,7 @@ func runLogin(ctx context.Context, env *Env, f LoginFlags) error {
 		return err
 	}
 	env.summarize(loginSummary(res))
-	return checksError("login", report)
+	return checksError(report)
 }
 
 // findPagerDutyRegion checks the PagerDuty key in the configured region and,
@@ -341,7 +346,9 @@ func chooseOrg(ctx context.Context, env *Env, interactive bool, clients prefligh
 	var orgs []preflight.Org
 	if creds.Has(credentials.OrgAPIKey) {
 		// A failure here shows up in the org API key check.
+		act := env.activity("Finding the organizations of the org API key")
 		orgs, _ = clients.Admin.Orgs(ctx)
+		act.Done()
 	}
 	switch {
 	case len(orgs) == 1:

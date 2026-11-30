@@ -57,15 +57,24 @@ type Env struct {
 	// given are the settings set for this run with a flag or an environment
 	// variable.
 	given map[string]bool
+	// flagWorkspace is the folder --workspace named, absolute, and "" without
+	// the flag: what a command the operator is told to run next repeats.
+	flagWorkspace string
 
 	keychain       credentials.Keychain
 	newKeyProvider func(context.Context, *Env) (store.KeyProvider, error)
 	newClients     func(*Env, credentials.Set) (preflight.Clients, error)
 	newSteps       func(*Env, credentials.Set) ([]engine.Step, error)
 	promptOut      io.Writer
-	ask            func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
-	choose         func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
-	setSummary     func([]string)
+	// screen is Stdout when the command draws for a person at a terminal,
+	// and nil everywhere else.
+	screen *tui.Screen
+	// linesOnly is true on a terminal that gets numbered questions and no
+	// screen. It keeps its line editing, so Ctrl+C is never a key there.
+	linesOnly  bool
+	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
+	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
+	setSummary func([]string)
 
 	keyOnce      sync.Once
 	key          store.KeyProvider
@@ -116,6 +125,22 @@ func (e *Env) Choose(ctx context.Context, title, description string, options []t
 	if !e.Interactive || e.choose == nil {
 		return "", errors.New("cannot ask: not running in a terminal")
 	}
+	if e.linesOnly && e.Interrupted != nil {
+		// On a screen Ctrl+C is a key of the question and leaves it. Here
+		// it comes as the command's interrupt, and apply and resume cancel
+		// their context only at the second one, so the question would wait
+		// on for an answer after the operator asked to stop.
+		asking, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			select {
+			case <-e.Interrupted:
+				cancel()
+			case <-asking.Done():
+			}
+		}()
+		ctx = asking
+	}
 	return e.choose(ctx, e.Stdin, e.promptOut, e.Color, title, description, options, selected)
 }
 
@@ -155,6 +180,30 @@ func isTerminal(x any) bool {
 	}
 	return isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd())
 }
+
+// theme is how the command's text is dressed: with marks and color on a
+// screen, and as plain words everywhere else.
+func (e *Env) theme() tui.Theme { return e.screen.Theme() }
+
+// width is how many columns the terminal has, or 0 when the output is not
+// one or it does not say, which leaves every line unwrapped.
+func (e *Env) width() int { return e.screen.Width() }
+
+// wrapped is s with its lines broken between words at the width of the
+// screen, and s as it is everywhere else. A command s tells the operator to
+// run is not broken.
+func (e *Env) wrapped(s string) string { return tui.Wrap(s, e.width(), e.suggested(s)...) }
+
+// marked is line with its mark before it on a screen, wrapped at the
+// screen's width as wrapped wraps, and line alone everywhere else.
+func (e *Env) marked(tone tui.Tone, mark, line string) string {
+	return tui.Marked(e.theme().Mark(tone, mark), line, e.width(), e.suggested(line)...)
+}
+
+// activity shows, on a screen, that work without a count to follow is under
+// way. Everywhere else it shows nothing, and the result that follows is all
+// the output there is.
+func (e *Env) activity(label string) *tui.Activity { return e.screen.Activity(label) }
 
 // summarize gives the menu a short result to show instead of the command's
 // output, which was written for a terminal of its own. A command calls it

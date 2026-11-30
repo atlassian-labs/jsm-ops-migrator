@@ -100,8 +100,11 @@ func counted(s review.EntryState) (written, failed int) {
 type Progress struct {
 	// Step is the item's step. Taken is how many of the step's items have a
 	// final state, this one included, and Total how many the plan has.
-	Step         string
-	Taken, Total int
+	// NotDone is how many of the step's items have a result other than
+	// done. Like Taken it starts from what the journal of a resumed run
+	// holds, and an item whose result changes counts as its latest one.
+	Step                  string
+	Taken, Total, NotDone int
 	// Entry is the item as the run record shows it, its messages cleaned.
 	Entry review.Entry
 }
@@ -129,20 +132,39 @@ type executor struct {
 	// taken and total count each step's items: taken those with a final
 	// state.
 	taken, total map[string]int
+	// notDone counts each step's items whose latest result is not done.
+	// flagged holds those items, so one that is looked up again counts
+	// once, and no longer counts once it is done.
+	notDone map[string]int
+	flagged map[string]bool
 }
 
 func newExecutor(e *Engine, info *RunInfo, p review.Plan, jsm *discover.Snapshot, j journal) *executor {
 	x := &executor{e: e, info: info, plan: p, jsm: jsm, results: Results{}, seq: j.seq, latest: j.latest,
-		taken: map[string]int{}, total: map[string]int{}}
+		taken: map[string]int{}, total: map[string]int{}, notDone: map[string]int{}, flagged: map[string]bool{}}
 	for _, it := range p.Items {
 		x.total[it.Step()]++
 		if row, ok := j.latest[it.Key]; ok {
-			if w, _ := counted(row.state); w > 0 {
-				x.taken[it.Step()]++
-			}
+			written, failed := counted(row.state)
+			x.taken[it.Step()] += written
+			x.flag(it, failed > 0)
 		}
 	}
 	return x
+}
+
+// flag counts the item among those of its step that are not done, or takes
+// it out of them.
+func (x *executor) flag(it review.Item, notDone bool) {
+	if x.flagged[it.Key] == notDone {
+		return
+	}
+	x.flagged[it.Key] = notDone
+	if notDone {
+		x.notDone[it.Step()]++
+	} else {
+		x.notDone[it.Step()]--
+	}
 }
 
 // run takes every item in order that has no final state yet, then marks the
@@ -772,9 +794,10 @@ func (x *executor) report(it review.Item, row journalRow) {
 	if x.e.Progress == nil {
 		return
 	}
-	step := it.Step()
-	x.e.Progress(Progress{Step: step, Taken: x.taken[step], Total: x.total[step], Entry: review.Entry{
-		Key: it.Key, Action: it.Action, State: entryState(it.Action, row.state), Attempts: row.attempt, Status: row.status,
+	step, state := it.Step(), entryState(it.Action, row.state)
+	x.flag(it, state != review.Done)
+	x.e.Progress(Progress{Step: step, Taken: x.taken[step], Total: x.total[step], NotDone: x.notDone[step], Entry: review.Entry{
+		Key: it.Key, Action: it.Action, State: state, Attempts: row.attempt, Status: row.status,
 		RequestID: row.requestID, PagerDuty: it.PagerDuty, JSM: row.jsm, At: row.finished, Messages: row.msgs,
 	}})
 }

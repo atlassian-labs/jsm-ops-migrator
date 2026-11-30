@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
+	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
@@ -27,8 +28,18 @@ type scriptedMenu struct {
 	selected []string
 }
 
-func (m *scriptedMenu) menu(_ context.Context, _ io.Reader, _ io.Writer, _ bool, title string, status []string, items []tui.MenuItem, selected string) (string, error) {
-	m.shown = append(m.shown, status)
+// plainLines are the lines as the accessible mode prints them, a detail two
+// spaces in.
+func plainLines(lines []tui.Line) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = l.Plain()
+	}
+	return out
+}
+
+func (m *scriptedMenu) menu(_ context.Context, _ io.Reader, _ io.Writer, _ bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error) {
+	m.shown = append(m.shown, plainLines(status))
 	m.selected = append(m.selected, selected)
 	var keys []string
 	for _, it := range items {
@@ -52,6 +63,7 @@ func runMenuSession(t *testing.T, b bodies, opts Options, m *scriptedMenu, args 
 
 func runMenuSessionWith(t *testing.T, b bodies, opts Options, m *scriptedMenu, accessible bool, args ...string) result {
 	t.Helper()
+	asATerminal(t)
 	var out, errOut bytes.Buffer
 	opts.NewKeyProvider = func(context.Context, *Env) (store.KeyProvider, error) { return testkit.NewMemoryKeyProvider(), nil }
 	if opts.Keychain == nil {
@@ -76,13 +88,13 @@ func TestMenuShowsTheLastResult(t *testing.T) {
 	if r.code != ExitOK || len(m.shown) != 3 {
 		t.Fatalf("exit %d, menu shown %d times", r.code, len(m.shown))
 	}
-	if got := strings.Join(m.shown[0], "\n"); strings.Contains(got, "Last:") {
+	if got := strings.Join(m.shown[0], "\n"); strings.Contains(got, "finished") || strings.Contains(got, "failed") {
 		t.Errorf("no result before the first action: %q", got)
 	}
-	if got := strings.Join(m.shown[1], "\n"); !strings.Contains(got, "\n\nLast: Plan failed\n  Error: plan: not implemented yet") {
+	if got := strings.Join(m.shown[1], "\n"); !strings.Contains(got, "\n\nPlan failed\n  Error: Plan is not implemented yet") {
 		t.Errorf("after plan: %q", got)
 	}
-	if got := strings.Join(m.shown[2], "\n"); !strings.Contains(got, "Last: Login finished\n  Stored the credentials") || strings.Contains(got, "Plan failed") {
+	if got := strings.Join(m.shown[2], "\n"); !strings.Contains(got, "\n\nLogin finished\n  Stored the credentials") || strings.Contains(got, "Plan failed") {
 		t.Errorf("after login: %q", got)
 	}
 }
@@ -102,7 +114,7 @@ func TestMenuShowsTheSummaryInsteadOfTheOutput(t *testing.T) {
 		t.Fatalf("exit %d, menu shown %d times", r.code, len(m.shown))
 	}
 	got := strings.Join(m.shown[1], "\n")
-	if !strings.HasSuffix(got, "\n\nLast: Login finished\n  All checks passed\n  Stored the PagerDuty API key") || strings.Contains(got, "a long table") {
+	if !strings.HasSuffix(got, "\n\nLogin finished\n  All checks passed\n  Stored the PagerDuty API key") || strings.Contains(got, "a long table") {
 		t.Errorf("after login: %q", got)
 	}
 }
@@ -140,6 +152,7 @@ func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); retur
 
 func TestForcedExitRestoresTheScreen(t *testing.T) {
 	inTempDir(t)
+	asATerminal(t)
 	var out, errOut lockedBuffer
 	sigs := make(chan os.Signal, 2)
 	var restoredFirst atomic.Bool
@@ -209,7 +222,7 @@ func TestMenuRunsChosenCommandsUntilQuit(t *testing.T) {
 	if want := "login:" + dir + ",plan:acme.atlassian.net,plan:acme.atlassian.net"; strings.Join(ran, ",") != want {
 		t.Errorf("ran %v", ran)
 	}
-	if strings.Count(r.stderr, "Error: plan failed") != 2 {
+	if strings.Count(tui.Unstyled(r.stderr), "✗ Error: Plan failed\n") != 2 {
 		t.Errorf("each failure must be shown and the menu must come back: %q", r.stderr)
 	}
 	if len(m.shown) != 4 {
@@ -227,15 +240,15 @@ func TestMenuRunsChosenCommandsUntilQuit(t *testing.T) {
 // nothing else: the cursor on Login says what to do next.
 func TestMenuWithoutCredentialsShowsOnlyTheSite(t *testing.T) {
 	no := false
-	lines, selected := describeMenu(MenuState{Dir: "/w", Exists: true, Site: "acme.atlassian.net", OrgID: "o1", CredentialsStored: &no})
-	if len(lines) != 2 || lines[1] != "Site acme.atlassian.net, organization o1" || selected != "login" {
-		t.Errorf("lines %q, selected %q", lines, selected)
+	lines, selected := describeMenu(MenuState{Exists: true, Site: "acme.atlassian.net", OrgID: "o1", CredentialsStored: &no})
+	if len(lines) != 1 || lines[0] != (tui.Line{Text: "Site acme.atlassian.net, organization o1", Tone: tui.Caution}) || selected != "login" {
+		t.Errorf("lines %+v, selected %q", lines, selected)
 	}
 }
 
 func TestMenuStatusAtEveryStep(t *testing.T) {
 	no, yes := false, true
-	base := MenuState{Dir: "/w", Exists: true, Site: "acme.atlassian.net", OrgID: "o1"}
+	base := MenuState{Exists: true, Site: "acme.atlassian.net", OrgID: "o1"}
 	with := func(f func(*MenuState)) MenuState { s := base; f(&s); return s }
 	ready := &PlanStatus{Version: 3, Changes: 228, Warnings: 6, Dir: "/w/artifacts/plan-v3"}
 	cases := []struct {
@@ -244,8 +257,8 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 		want     string
 		selected string
 	}{
-		{"nothing yet", MenuState{Dir: "/w"}, "Nothing set up yet: choose Login to start", "login"},
-		{"workspace without login", MenuState{Dir: "/w", Exists: true}, "Not logged in yet: choose Login to start", "login"},
+		{"nothing yet", MenuState{}, "Nothing set up yet: choose Login to start", "login"},
+		{"workspace without login", MenuState{Exists: true}, "Not logged in yet: choose Login to start", "login"},
 		{"after login", base, "Next: choose Plan to read PagerDuty and JSM", "plan"},
 		{"credentials gone", with(func(s *MenuState) { s.CredentialsStored = &no }),
 			"Site acme.atlassian.net, organization o1", "login"},
@@ -255,7 +268,10 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 		}), "Plan v2 has 1 blocker to fix first", "plan"},
 		{"pending mapping review", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
-		}), "plan approve-mappings with the same workspace", "quit"},
+		}), "Quit the menu and run 'jsm-ops-migrator plan approve-mappings'.", "quit"},
+		{"pending mapping review, with a flag", with(func(s *MenuState) {
+			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
+		}), `Quit the menu and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'.`, "quit"},
 		{"old export", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, LegacyMappingExport: true} }), "Choose Plan to refresh", "plan"},
 		{"plan ready", with(func(s *MenuState) { s.Plan = ready }), "Plan v3 is ready: 228 changes, 6 warnings to accept", "apply"},
 		{"apply running", with(func(s *MenuState) {
@@ -277,7 +293,7 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 	}
 	for _, c := range cases {
 		lines, selected := describeMenu(c.state)
-		if got := strings.Join(lines, "\n"); !strings.Contains(got, c.want) || selected != c.selected || !strings.HasPrefix(got, "Your files: ") {
+		if got := strings.Join(plainLines(lines), "\n"); !strings.Contains(got, c.want) || selected != c.selected {
 			t.Errorf("%s:\n got  %q, selected %q\n want %q, selected %q", c.name, got, selected, c.want, c.selected)
 		}
 	}
@@ -375,5 +391,103 @@ func TestDisplayPath(t *testing.T) {
 	other := filepath.Join(filepath.Dir(home), "elsewhere")
 	if got := displayPath(other); got != other {
 		t.Errorf("a path outside the home folder must stay absolute: %q", got)
+	}
+}
+
+// A command a person runs on its own, and that works, ends with the next
+// step, as the menu would show it. A script gets no hint, and neither does a
+// command that failed, whose error says what to do.
+func TestACommandRunOnItsOwnEndsWithTheNextStep(t *testing.T) {
+	t.Setenv("ACCESSIBLE", "")
+	s := newLoginSetup(t)
+	s.steps = []engine.Step{&teamStep{fail: map[string]error{}, found: map[string]engine.Lookup{}}}
+	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
+
+	// Every credential comes from the environment, so the operator is asked
+	// for the site and the organization alone.
+	const toPlan = "\n→ Next: run 'jsm-ops-migrator plan' to read PagerDuty and JSM\n"
+	s.terminal, s.answers = true, [][]string{{"acme", ""}}
+	if r := s.run("login"); r.code != ExitOK || !strings.HasSuffix(tui.Unstyled(r.stdout), toPlan) {
+		t.Fatalf("a login in a terminal: exit %d, %q\n%s", r.code, r.stderr, r.stdout)
+	}
+	s.terminal = false
+	if r := s.run("login", "--site", "acme", "--org-id", "org-1"); r.code != ExitOK || strings.Contains(r.stdout, "Next:") {
+		t.Fatalf("a login without a terminal: exit %d\n%s", r.code, r.stdout)
+	}
+	s.terminal = true
+
+	r := s.run("plan", "--jsm-plan", "premium")
+	plan := filepath.Join(s.dir, "artifacts", "plans", "v1", "plan.md")
+	if want := "\n→ Next: review " + displayPath(plan) + ", then run 'jsm-ops-migrator apply'\n"; r.code != ExitOK || !strings.HasSuffix(tui.Unstyled(r.stdout), want) {
+		t.Fatalf("a plan in a terminal: exit %d, %q\n%s", r.code, r.stderr, r.stdout)
+	}
+	if r := s.run("plan", "--jsm-plan", "premium", "--output", "json"); r.code != ExitOK || strings.Contains(r.stdout, "Next:") {
+		t.Errorf("a plan that reports in JSON: exit %d\n%s", r.code, r.stdout)
+	}
+	// Answering no leaves apply as the next step, which the operator knows.
+	s.answers, s.choices = [][]string{{"Casey left the company"}}, []string{"no"}
+	if r := s.run("apply", "--jsm-plan", "premium"); r.code != ExitOK || strings.Contains(r.stdout, "Next:") {
+		t.Errorf("an apply answered with no: exit %d\n%s", r.code, r.stdout)
+	}
+	if r := s.run("apply", "--jsm-plan", "premium", "--accept-file", "nowhere.yaml"); r.code == ExitOK || strings.Contains(r.stdout, "Next:") {
+		t.Errorf("an apply that failed: exit %d\n%s", r.code, r.stdout)
+	}
+}
+
+func TestNextStep(t *testing.T) {
+	no := false
+	base := MenuState{Exists: true, Site: "acme.atlassian.net", OrgID: "o1"}
+	with := func(f func(*MenuState)) MenuState { s := base; f(&s); return s }
+	ready := &PlanStatus{Version: 3, Changes: 228, Warnings: 6, Dir: "/w/artifacts/plans/v3"}
+	for _, c := range []struct {
+		name          string
+		state         MenuState
+		command, hint string
+	}{
+		{"nothing yet", MenuState{}, "", ""},
+		{"not logged in", MenuState{Exists: true}, "", ""},
+		{"credentials gone", with(func(s *MenuState) { s.CredentialsStored = &no }), "", ""},
+		{"a problem", with(func(s *MenuState) { s.Problem = []string{"state.db cannot be read"} }), "", ""},
+		{"after login", base, "plan", "run 'jsm-ops-migrator plan' to read PagerDuty and JSM"},
+		{"plan with blockers", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 2, Blockers: 1, Dir: "/w/artifacts/plans/v2"} }),
+			"plan", "fix what " + displayPath("/w/artifacts/plans/v2/risk-queue.md") + " lists, then run 'jsm-ops-migrator plan' again"},
+		{"plan ready", with(func(s *MenuState) { s.Plan = ready }),
+			"apply", "review " + displayPath("/w/artifacts/plans/v3/plan.md") + ", then run 'jsm-ops-migrator apply'"},
+		{"apply running", with(func(s *MenuState) { s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunRunning} }), "", ""},
+		{"apply paused", with(func(s *MenuState) { s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunPaused} }),
+			"resume", "run 'jsm-ops-migrator resume' to continue where it stopped"},
+		{"apply interrupted", with(func(s *MenuState) { s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunInterrupted} }),
+			"resume", "run 'jsm-ops-migrator resume' to continue where it stopped"},
+		{"applied", with(func(s *MenuState) { s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunCompleted} }), "", ""},
+		{"an old export", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, LegacyMappingExport: true} }),
+			"plan", "run 'jsm-ops-migrator plan' to refresh the review files for this workspace"},
+		{"mappings to approve", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
+		}), "approve-mappings", "enter your decisions in " + displayPath("/w/artifacts/plans/v3/mapping.csv") +
+			", then run 'jsm-ops-migrator plan approve-mappings'"},
+		{"a new plan after an applied one", with(func(s *MenuState) {
+			s.Plan, s.Run = &PlanStatus{Version: 4, Dir: "/w/artifacts/plans/v4"}, &RunStatus{PlanVersion: 3, State: RunCompleted}
+		}), "apply", "review " + displayPath("/w/artifacts/plans/v4/plan.md") + ", then run 'jsm-ops-migrator apply'"},
+		// A workspace named with --workspace is named in each command.
+		{"after login, with a flag", with(func(s *MenuState) { s.Workspace = "/c d/w" }),
+			"plan", `run 'jsm-ops-migrator --workspace "/c d/w" plan' to read PagerDuty and JSM`},
+		{"plan with blockers, with a flag", with(func(s *MenuState) {
+			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 2, Blockers: 1, Dir: "/c d/w/artifacts/plans/v2"}
+		}), "plan", "fix what " + displayPath("/c d/w/artifacts/plans/v2/risk-queue.md") + ` lists, then run 'jsm-ops-migrator --workspace "/c d/w" plan' again`},
+		{"plan ready, with a flag", with(func(s *MenuState) { s.Workspace, s.Plan = "/w", ready }),
+			"apply", "review " + displayPath("/w/artifacts/plans/v3/plan.md") + ", then run 'jsm-ops-migrator --workspace /w apply'"},
+		{"apply paused, with a flag", with(func(s *MenuState) {
+			s.Workspace, s.Plan, s.Run = "/c d/w", ready, &RunStatus{PlanVersion: 3, State: RunPaused}
+		}), "resume", `run 'jsm-ops-migrator --workspace "/c d/w" resume' to continue where it stopped`},
+		{"an old export, with a flag", with(func(s *MenuState) { s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, LegacyMappingExport: true} }),
+			"plan", `run 'jsm-ops-migrator --workspace "/c d/w" plan' to refresh the review files for this workspace`},
+		{"mappings to approve, with a flag", with(func(s *MenuState) {
+			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
+		}), "approve-mappings", "enter your decisions in " + displayPath("/c d/w/artifacts/plans/v3/mapping.csv") +
+			`, then run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`},
+	} {
+		if command, hint := nextStep(c.state); command != c.command || hint != c.hint {
+			t.Errorf("%s: got %q, %q; want %q, %q", c.name, command, hint, c.command, c.hint)
+		}
 	}
 }

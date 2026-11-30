@@ -4,15 +4,24 @@ env HOME=$WORK/home
 env USERPROFILE=$WORK/home
 
 ! exec jsm-ops-migrator plan
-stderr 'plan: missing: PagerDuty API key'
+stderr '^Error: Missing: PagerDuty API key'
 exists $WORK/home/jsm-ops-migrator/artifacts
 exists $WORK/home/jsm-ops-migrator/lock
 
+# The command to run next names the folder it was given, in quotes where
+# the name has a space: pasted without it, the command would open
+# ~/jsm-ops-migrator.
 ! exec jsm-ops-migrator apply --workspace $WORK/elsewhere
-stderr 'run .jsm-ops-migrator login. first'
+stderr '^Run .jsm-ops-migrator --workspace .*elsewhere"? login. first$'
 ! exists $WORK/elsewhere
+! exec jsm-ops-migrator apply --workspace $WORK/'else where'
+stderr '^Run .jsm-ops-migrator --workspace ".*else where" login. first$'
+! exists $WORK/'else where'
+# The default folder needs no flag.
+! exec jsm-ops-migrator apply
+stderr '^Run .jsm-ops-migrator plan. first$'
 
 env JSM_OPS_MIGRATOR_WORKSPACE=$WORK/from-env
 ! exec jsm-ops-migrator login
-stderr 'login: missing: PagerDuty API key'
+stderr '^Error: Missing: PagerDuty API key'
 exists $WORK/from-env/artifacts

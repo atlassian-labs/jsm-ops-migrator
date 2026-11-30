@@ -502,10 +502,13 @@ func TestACanceledCallLeavesTheRunInterrupted(t *testing.T) {
 	bg := context.Background()
 	pd, _ := e.LatestRead(bg, review.PagerDuty)
 	jsm, _ := e.LatestRead(bg, review.JSM)
-	if _, err := e.Plan(bg, pd, jsm); !errors.Is(err, run.ErrUnfinishedRun) {
+	if _, err := e.Plan(bg, pd, jsm); !errors.Is(err, run.ErrUnfinishedRun) || !strings.Contains(err.Error(), "run 'jsm-ops-migrator resume' to finish it first") {
 		t.Errorf("plan during an unfinished run: %v", err)
 	}
-	if err := e.CheckApply(bg, v); !errors.Is(err, run.ErrUnfinishedRun) {
+	// The CLI words the command, with the workspace the operator named.
+	e.Command = func(args string) string { return `jsm-ops-migrator --workspace "/c d/w" ` + args }
+	if err := e.CheckApply(bg, v); !errors.Is(err, run.ErrUnfinishedRun) ||
+		!strings.Contains(err.Error(), `run 'jsm-ops-migrator --workspace "/c d/w" resume' to finish it first`) {
 		t.Errorf("apply during an unfinished run: %v", err)
 	}
 }

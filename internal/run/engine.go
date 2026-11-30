@@ -39,10 +39,25 @@ type Engine struct {
 	// Progress, when set, is told about each item a run takes, once its
 	// result is committed.
 	Progress func(Progress)
+	// Reading, when set, is told how far a read is; see
+	// discover.ReadWatched.
+	Reading func(discover.Progress)
+	// Command, when set, turns the words after the tool's name into the
+	// command an error tells the operator to run next. The CLI sets it: it
+	// knows the workspace the operator named, which the command has to
+	// repeat. nil names the tool alone.
+	Command func(args string) string
 
 	// crash stops a run at one point of an item's turn as a crash would:
 	// nothing more is written. Only tests set it.
 	crash func(point crashPoint, key string) bool
+}
+
+func (e *Engine) command(args string) string {
+	if e.Command != nil {
+		return e.Command(args)
+	}
+	return "jsm-ops-migrator " + args
 }
 
 func (e *Engine) now() time.Time {
@@ -91,7 +106,7 @@ func (e *Engine) Read(ctx context.Context, side review.Side) (*discover.Snapshot
 	if err := e.checkSteps(); err != nil {
 		return nil, err
 	}
-	return discover.Read(ctx, e.Store, side, e.Accounts[side], e.readers(), e.now)
+	return discover.ReadWatched(ctx, e.Store, side, e.Accounts[side], e.readers(), e.now, e.Reading)
 }
 
 // LatestRead returns the latest finished read of side that these steps made,
@@ -164,9 +179,9 @@ func queryRun(ctx context.Context, db *sql.DB, where string, args ...any) (*RunI
 }
 
 // UnfinishedError is the refusal plan and apply give while r is unfinished.
-func (r *RunInfo) UnfinishedError() error {
-	return fmt.Errorf("%w: run %s of plan v%d is %s; run 'jsm-ops-migrator resume' to finish it first",
-		ErrUnfinishedRun, r.ID, r.PlanVersion, r.State)
+func (e *Engine) UnfinishedError(r *RunInfo) error {
+	return fmt.Errorf("%w: run %s of plan v%d is %s; run '%s' to finish it first",
+		ErrUnfinishedRun, r.ID, r.PlanVersion, r.State, e.command("resume"))
 }
 
 // newRunID names a run by when it started, so the run folders sort in the

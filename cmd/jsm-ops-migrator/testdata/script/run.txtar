@@ -13,9 +13,9 @@ exec jsm-ops-migrator login --site acme --org-id org-1
 
 # apply has nothing to run before plan.
 ! exec jsm-ops-migrator apply
-stderr 'there is no plan to apply yet'
+stderr '^Error: There is no plan to apply yet$'
 ! exec jsm-ops-migrator plan approve-mappings
-stderr 'there is no plan to approve yet'
+stderr '^Error: There is no plan to approve yet$'
 
 exec jsm-ops-migrator plan
 stdout 'Read PagerDuty: complete'
@@ -51,7 +51,7 @@ stdout 'Plan v1 is unchanged'
 stderr 'needs reviewed user mappings'
 cp $W/plans/v1/mapping.csv reviewed.csv
 ! exec jsm-ops-migrator plan approve-mappings
-stderr 'record 3: set review_decision to one of accept / defer / skip'
+stderr '^Error: Record 3: set review_decision to one of accept / defer / skip$'
 ! exists $W/plans/v1/mapping-approval.json
 review-all reviewed.csv ' Defer '
 # The approver uses the sealed plan and target org. No PagerDuty access is needed.
@@ -59,7 +59,7 @@ env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=invalid-source-key
 cp reviewed.csv altered.csv
 replace-text altered.csv 'account-of-org-1' 'other-account'
 ! exec jsm-ops-migrator plan approve-mappings --version 1 --csv altered.csv
-stderr 'only review_decision may be edited'
+stderr '^Only review_decision may be edited$'
 env JSM_OPS_MIGRATOR_TEST_NON_ADMIN=1
 ! exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
 stderr 'requires an active account with the organization admin role'
@@ -83,7 +83,7 @@ env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
 
 # The generated file has no warnings, but starting a run still needs confirmation.
 ! exec jsm-ops-migrator apply
-stderr 'confirm plan v1 with --version 1 or --accept-file'
+stderr '^Error: Confirm plan v1 with --version 1 or --accept-file PATH when running without a terminal$'
 ! exists $W/runs
 ! exists $W/plans/v1/confirmation.md
 exec jsm-ops-migrator apply --version 1
@@ -96,7 +96,8 @@ grep 'directory confirmed the active organization admin role' $W/plans/v1/confir
 
 # A version is applied once, and a plan with nothing new says so.
 ! exec jsm-ops-migrator apply --accept-file $W/plans/v1/acceptance-template.yaml
-stderr 'plan v1 was applied by run'
+stderr '^Error: The plan version was already applied$'
+stderr '^Plan v1 was applied in an earlier run$'
 exec jsm-ops-migrator plan
 stdout 'Plan v1 is unchanged since run .* applied it: there is nothing new to apply'
 ! exists $W/plans/v2
@@ -125,7 +126,7 @@ grep 'P1,changed@example.com,admin,,,review_directory_miss' $W/plans/v3/mapping.
 ! exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
 stderr 'not the latest'
 ! exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
-stderr 'mapping CSV plan identifier differs from plan v3'
+stderr '^Error: Mapping CSV plan identifier differs from plan v3'
 ! exists $W/plans/v3/mapping-approval.json
 
 # Failed directory coverage cannot turn a missing result into a proposal.
@@ -143,7 +144,7 @@ exec jsm-ops-migrator plan
 stdout 'Plan v5:'
 same-mapping-proposals $W/plans/v1/mapping.csv $W/plans/v5/mapping.csv
 ! exec jsm-ops-migrator plan approve-mappings --version 5 --csv reviewed.csv
-stderr 'mapping CSV plan identifier differs from plan v5'
+stderr '^Error: Mapping CSV plan identifier differs from plan v5'
 ! exists $W/plans/v5/mapping-approval.json
 ! exec jsm-ops-migrator plan approve-mappings --version 0
 stderr 'positive plan version'

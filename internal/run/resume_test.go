@@ -1037,3 +1037,83 @@ func TestProgressIsToldEachItem(t *testing.T) {
 		t.Errorf("progress %q, want %q", got, want)
 	}
 }
+
+// A resumed run counts what is not done from the results its journal holds,
+// so a step with an earlier failure is never reported as clean. An item that
+// is looked up again counts as its latest result: once while it stays
+// unknown, and no longer once it is done.
+func TestProgressCountsWhatIsNotDoneAcrossAResume(t *testing.T) {
+	w := newWorkspace(t)
+	teams := newStep("teams", &remote{objects: map[string]int{}})
+	teams.plan = teamsPlan("T1", "T2", "T3", "T4")
+	unknown := fmt.Errorf("POST /v1/teams: %w: %w", httperr.ErrUnknownOutcome, httperr.ErrUnavailable)
+	teams.errs["teams/T1"] = fmt.Errorf("POST /v1/teams: 409: %w", httperr.ErrConflict)
+	teams.errs["teams/T2"], teams.errs["teams/T3"] = unknown, unknown
+	stop := make(chan struct{})
+	teams.during = func(it review.Item) {
+		if it.Key == "teams/T3" {
+			close(stop)
+		}
+	}
+	var got []string
+	told := func(p run.Progress) {
+		got = append(got, fmt.Sprintf("%s %s %d/%d, %d not done", p.Entry.Key, p.Entry.State, p.Taken, p.Total, p.NotDone))
+	}
+	e := w.engine(teams)
+	e.Interrupted, e.Progress = stop, told
+	if res := w.apply(e, w.plan(e).Version); res.Info.State != review.Paused {
+		t.Fatalf("apply: run %s, want paused before T4", res.Info.State)
+	}
+
+	w.reopen()
+	teams.found["teams/T2"] = run.Lookup{Outcome: run.LookupFound, JSM: &review.Ref{Type: "team", ID: "jsm-found"}}
+	teams.found["teams/T3"] = run.Lookup{Outcome: run.LookupNotFound}
+	resumed := w.engine(teams)
+	resumed.Progress = told
+	w.resume(resumed)
+	want := []string{
+		"teams/T1 failed 1/4, 1 not done", "teams/T2 unknown 2/4, 2 not done", "teams/T3 unknown 3/4, 3 not done",
+		"teams/T2 done 3/4, 2 not done", "teams/T3 unknown 3/4, 2 not done", "teams/T4 done 4/4, 2 not done",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("progress %q, want %q", got, want)
+	}
+}
+
+// A readiness check that is still waiting has no final state, so it is not
+// taken, but it counts as not done for as long as it waits.
+func TestProgressCountsAPendingReadinessCheck(t *testing.T) {
+	w := newWorkspace(t)
+	s := newStep("users", &remote{objects: map[string]int{}})
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: "users/check", Action: review.Verify, PagerDuty: pdRef("P1")},
+			{Key: "users/independent", Action: review.Create},
+		}}, nil
+	}
+	s.errs["users/check"] = errors.New("temporary lookup failure")
+	var got []string
+	told := func(p run.Progress) {
+		got = append(got, fmt.Sprintf("%s %s %d/%d, %d not done", p.Entry.Key, p.Entry.State, p.Taken, p.Total, p.NotDone))
+	}
+	e := w.engine(s)
+	e.Progress = told
+	w.apply(e, w.plan(e).Version)
+	w.reopen()
+	resumed := w.engine(s)
+	resumed.Progress = told
+	w.resume(resumed)
+	delete(s.errs, "users/check")
+	w.reopen()
+	resumed = w.engine(s)
+	resumed.Progress = told
+	w.resume(resumed)
+	want := []string{
+		"users/check pending 0/2, 1 not done", "users/independent done 1/2, 1 not done",
+		"users/check pending 1/2, 1 not done",
+		"users/check done 2/2, 0 not done",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("progress %q, want %q", got, want)
+	}
+}
