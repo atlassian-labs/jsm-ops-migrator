@@ -78,6 +78,11 @@ func (e *Engine) CheckResumeSteps(r *Resumable) error {
 // checks, which removes a request left from before, so the one Resume finds
 // was asked during them, after a clean pause and after a crash alike.
 func (e *Engine) Resume(ctx context.Context, skipCreates ...string) (RunResult, error) {
+	return e.ResumeWithSkips(ctx, skipCreates, nil)
+}
+
+// ResumeWithSkips accepts decisions about unsent invitations, unresolved creates and pending readiness checks.
+func (e *Engine) ResumeWithSkips(ctx context.Context, skipCreates, skipVerifies []string) (RunResult, error) {
 	r, err := e.CheckResume(ctx)
 	if err != nil {
 		return RunResult{}, err
@@ -102,9 +107,33 @@ func (e *Engine) Resume(ctx context.Context, skipCreates ...string) (RunResult, 
 	if err != nil {
 		return e.stoppedRun(ctx, info, r.Version.Plan, err)
 	}
-	skips, err := checkSkipCreates(r.Version.Plan, j, skipCreates, e.now())
+	p, err := e.approvedPlan(ctx, r.Version, false)
 	if err != nil {
 		return RunResult{}, err
+	}
+	skips, err := checkSkipCreates(p, j, skipCreates, e.now())
+	if err != nil {
+		return RunResult{}, err
+	}
+	verifySkips := make(map[string]bool, len(skipVerifies))
+	for _, key := range skipVerifies {
+		if key == "" || verifySkips[key] || j.latest[key].state != sending {
+			return RunResult{}, messages.ValidationFailed(errors.New("each --skip-verify key must name a distinct pending readiness check"))
+		}
+		verifySkips[key] = true
+	}
+	for _, it := range p.Items {
+		if verifySkips[it.Key] && it.Action != review.Verify {
+			return RunResult{}, messages.ValidationFailed(errors.New("--skip-verify requires a readiness check"))
+		}
+		if !j.unsentInvitation(it) || skips[it.Key] {
+			continue
+		}
+		if policy, ok := e.step(it.Step()).(interface{ CheckCreatePolicy() error }); ok {
+			if err := policy.CheckCreatePolicy(); err != nil {
+				return RunResult{}, fmt.Errorf("%w. To omit this unsent invitation, use --skip-create %s", err, review.Quote(it.Key))
+			}
+		}
 	}
 	if err := review.WriteConfirmation(e.Workspace, r.Confirmation, r.Version.Plan); err != nil &&
 		!errors.Is(err, review.ErrAlreadyConfirmed) {
@@ -114,12 +143,19 @@ func (e *Engine) Resume(ctx context.Context, skipCreates ...string) (RunResult, 
 		return e.stoppedRun(ctx, info, r.Version.Plan, err)
 	}
 	info.State = review.Running
-	x := newExecutor(e, &info, r.Version.Plan, jsm, j)
+	x := newExecutor(e, &info, p, jsm, j)
 	x.skipCreates = skips
+	x.skipVerifies = verifySkips
 	if _, err := x.writeRecord(ctx, info); err != nil {
 		return e.stoppedRun(ctx, info, r.Version.Plan, err)
 	}
 	return e.execute(ctx, x)
+}
+
+// Only an accepted mapping retains its conditional create in the executable plan.
+func (j journal) unsentInvitation(it review.Item) bool {
+	_, attempted := j.latest[it.Key]
+	return !attempted && it.Action == review.Create && it.ApprovalFor != ""
 }
 
 // Validate every requested key before any item proceeds, so a typo halfway
@@ -135,10 +171,14 @@ func checkSkipCreates(p review.Plan, j journal, keys []string, now time.Time) (m
 		}
 		requested[key] = true
 	}
-	invalid := errors.New("each --skip-create key must name a journaled, unresolved create in this run")
+	invalid := errors.New("each --skip-create key must name an unsent approved invitation or a journaled, unresolved create in this run")
 	checked := 0
 	for _, it := range p.Items {
 		if !requested[it.Key] {
+			continue
+		}
+		if j.unsentInvitation(it) {
+			checked++
 			continue
 		}
 		row, seen := j.latest[it.Key]
