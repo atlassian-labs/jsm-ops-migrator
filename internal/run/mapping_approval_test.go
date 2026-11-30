@@ -27,6 +27,22 @@ func mappingEngine(w *workspace) *run.Engine {
 	return w.engine(step)
 }
 
+// The CLI words the command an error tells the operator to run: it knows the
+// workspace the command has to name.
+func TestApprovalRefusalNamesTheCommandAsTheCLIWordsIt(t *testing.T) {
+	w := newWorkspace(t)
+	e := mappingEngine(w)
+	v := w.plan(e).Version
+	const rest = "plan approve-mappings'"
+	if err := e.CheckPlanSteps(t.Context(), v); err == nil || !strings.Contains(err.Error(), "edit its mapping.csv and run 'jsm-ops-migrator "+rest) {
+		t.Errorf("without a command: %v", err)
+	}
+	e.Command = func(args string) string { return `jsm-ops-migrator --workspace "/c d/w" ` + args }
+	if err := e.CheckPlanSteps(t.Context(), v); err == nil || !strings.Contains(err.Error(), `run 'jsm-ops-migrator --workspace "/c d/w" `+rest) {
+		t.Errorf("with a command: %v", err)
+	}
+}
+
 func TestMappingApprovalHistoryAndReceiptRepair(t *testing.T) {
 	w := newWorkspace(t)
 	e := mappingEngine(w)

@@ -72,6 +72,8 @@ type Writer struct {
 	objects   []object
 	seen      map[objectKey]bool
 	refused   error
+	// watch, when set, is told how many objects the step has put so far.
+	watch func(objects int)
 }
 
 type object struct {
@@ -92,6 +94,9 @@ func (w *Writer) Put(kind, id string, v any) error {
 	err := w.put(kind, id, v)
 	if err != nil && w.refused == nil {
 		w.refused = err
+	}
+	if err == nil && w.watch != nil {
+		w.watch(len(w.objects))
 	}
 	return err
 }
@@ -236,6 +241,28 @@ func problemsRef(read int64) store.FieldRef {
 // finished, so no plan uses it. The read records the readers' Coverage, so
 // only the same readers reuse it.
 func Read(ctx context.Context, st *store.Store, side review.Side, account review.MigrationAccount, readers []Reader, now func() time.Time) (*Snapshot, error) {
+	return ReadWatched(ctx, st, side, account, readers, now, nil)
+}
+
+// Progress is how far a read is.
+type Progress struct {
+	Side review.Side
+	// Step is the step that is reading: the Index-th of Steps, counted
+	// from 1.
+	Step         string
+	Index, Steps int
+	// Objects is how many objects the step has read so far.
+	Objects int
+	// Done means the step's part has ended and what it read is saved.
+	Done bool
+}
+
+// ReadWatched is Read that tells watch how far it is: when a step starts
+// its part, at every object the step reads, and when the part is saved. A
+// read of a large account takes minutes, and the pages of a list do not say
+// how many follow, so the count so far is all there is to show. watch runs
+// on the reading goroutine, between two objects, so it must not take long.
+func ReadWatched(ctx context.Context, st *store.Store, side review.Side, account review.MigrationAccount, readers []Reader, now func() time.Time, watch func(Progress)) (*Snapshot, error) {
 	if side != review.PagerDuty && side != review.JSM {
 		return nil, fmt.Errorf("discover: unknown side %s", review.Quote(string(side)))
 	}
@@ -278,15 +305,27 @@ func Read(ctx context.Context, st *store.Store, side review.Side, account review
 			return nil, err
 		}
 	}
-	for _, r := range readers {
+	for i, r := range readers {
 		w := newWriter(r.Name())
 		w.PagerDuty = source
+		at := Progress{Side: side, Step: r.Name(), Index: i + 1, Steps: len(readers)}
+		if watch != nil {
+			w.watch = func(objects int) {
+				at.Objects = objects
+				watch(at)
+			}
+			watch(at)
+		}
 		readErr := r.Read(ctx, side, w)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if err := s.save(ctx, w); err != nil {
 			return nil, err
+		}
+		if watch != nil {
+			at.Objects, at.Done = len(w.objects), true
+			watch(at)
 		}
 		if readErr != nil || w.refused != nil {
 			m := readProblem(r.Name(), side, readErr, w.refused)

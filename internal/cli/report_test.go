@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"io"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
 )
 
 func check(title string, s preflight.Status, detail string) preflight.Check {
@@ -16,7 +19,7 @@ func check(title string, s preflight.Status, detail string) preflight.Check {
 // A detail several checks share is printed once, under the table.
 func TestWriteChecksSaysASharedReasonOnce(t *testing.T) {
 	var b strings.Builder
-	err := writeChecks(&b, "Login checks", []preflight.Check{
+	err := writeChecks(&b, &Env{}, "Login checks", []preflight.Check{
 		check("PagerDuty API key", preflight.NotChecked, "the API clients are not built yet"),
 		check("Site", preflight.OK, "acme.atlassian.net, cloudId cloud-1"),
 		check("Org API key", preflight.NotChecked, "the API clients are not built yet"),
@@ -31,6 +34,59 @@ func TestWriteChecksSaysASharedReasonOnce(t *testing.T) {
 		"  PagerDuty API key and Org API key: the API clients are not built yet.\n"
 	if got := b.String(); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// On a screen each check has a mark before its title, and its status is
+// still there in words: the mark and its color only repeat it.
+func TestWriteChecksOnAScreenMarksEachCheck(t *testing.T) {
+	checks := []preflight.Check{
+		check("Site", preflight.OK, "acme.atlassian.net, cloudId cloud-1"),
+		check("Org admin", preflight.Warning, "make sure it is"),
+		check("Org API key", preflight.Failed, "the key was rejected"),
+		check("JSM plan", preflight.Missing, "not stated"),
+		check("Clock", preflight.NotChecked, "needs the site"),
+	}
+	want := "Login checks\n" +
+		"  ✓ Site         ok           acme.atlassian.net, cloudId cloud-1\n" +
+		"  ! Org admin    warning      make sure it is\n" +
+		"  ✗ Org API key  failed       the key was rejected\n" +
+		"  ? JSM plan     missing      not stated\n" +
+		"  - Clock        not checked  needs the site\n"
+	for _, color := range []bool{false, true} {
+		var b strings.Builder
+		env := &Env{screen: tui.NewScreen(io.Discard, tui.NewTheme(true, color))}
+		if err := writeChecks(&b, env, "Login checks", checks); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(b.String(), "\x1b["); got != color {
+			t.Errorf("color %v: color sequences %v in %q", color, got, b.String())
+		}
+		if got := strings.Join(tui.LastLines(b.String(), 10), "\n") + "\n"; got != want {
+			t.Errorf("color %v: got\n%s\nwant\n%s", color, got, want)
+		}
+	}
+}
+
+// The messages of a plan or a run keep their words on a screen, where a
+// long text wraps under itself instead of at the terminal's edge.
+func TestWriteMessagesOnAScreenKeepsTheWords(t *testing.T) {
+	msgs := []messages.Message{
+		{Class: messages.Information, Code: "not_in_plan", Text: "Nothing to read."},
+		{Class: messages.Blocker, Item: "teams/T1", Code: "read", Text: "The read is incomplete."},
+	}
+	var plain, rich strings.Builder
+	if err := writeMessages(&plain, &Env{}, msgs); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMessages(&rich, &Env{screen: tui.NewScreen(io.Discard, tui.NewTheme(true, true))}, msgs); err != nil {
+		t.Fatal(err)
+	}
+	if want := "  blocker      teams/T1/read  The read is incomplete.\n  information  not_in_plan    Nothing to read.\n"; plain.String() != want {
+		t.Errorf("plain: %q", plain.String())
+	}
+	if got := strings.Join(tui.LastLines(rich.String(), 10), "\n") + "\n"; got != plain.String() || !strings.Contains(rich.String(), "\x1b[") {
+		t.Errorf("on a screen: %q", rich.String())
 	}
 }
 

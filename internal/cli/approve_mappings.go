@@ -25,7 +25,7 @@ func runApproveMappings(ctx context.Context, env *Env, version int, path string)
 		return err
 	}
 	if v == nil {
-		return messages.ValidationFailed(errors.New("there is no plan to approve yet; run 'jsm-ops-migrator plan' first"))
+		return messages.ValidationFailed(fmt.Errorf("there is no plan to approve yet; run '%s' first", env.command("plan")))
 	}
 	if version != 0 && v.Version != version {
 		return messages.ValidationFailed(fmt.Errorf("plan v%d is not the latest plan in this workspace", version))

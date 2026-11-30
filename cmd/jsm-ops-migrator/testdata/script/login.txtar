@@ -46,7 +46,7 @@ env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=
 env JSM_OPS_MIGRATOR_ORG_API_KEY=
 ! exec jsm-ops-migrator plan
 stdout 'JSM plan .*missing'
-stderr 'plan: missing: JSM plan'
+stderr '^Error: Missing: JSM plan$'
 stdout 'Read PagerDuty: complete'
 ! stdout 'Read JSM'
 
@@ -65,7 +65,7 @@ exec jsm-ops-migrator login --clear
 stdout 'Removed the stored credentials'
 ! grep 'canary' $WORK/keychain.json
 ! exec jsm-ops-migrator plan --jsm-plan premium
-stderr 'plan: missing: PagerDuty API key, Atlassian email and API token, Org API key'
+stderr '^Error: Missing: PagerDuty API key, Atlassian email and API token, Org API key$'
 
 # --stdin reads NAME=value lines, for a secrets manager to pipe in.
 stdin creds.env
@@ -76,7 +76,7 @@ stdout 'Stored in the OS keychain: PagerDuty API key, Atlassian account email, A
 # A bad line names its line number, never the value on it.
 stdin bad.env
 ! exec jsm-ops-migrator login --stdin
-stderr 'line 2: want NAME=value'
+stderr '^Error: --stdin: line 2: want NAME=value$'
 ! stderr 'canary'
 
 # Clearing twice, or a workspace that does not exist, is fine.

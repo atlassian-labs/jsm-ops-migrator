@@ -274,7 +274,7 @@ func (r *run) lookUpTenant() (*Tenant, error) {
 
 func (r *run) site() (Status, string) {
 	if r.in.Site == "" {
-		return Missing, "no site: run jsm-ops-migrator login, or pass --site"
+		return Missing, "no site: run 'jsm-ops-migrator login', or pass --site"
 	}
 	t, err := r.lookUpTenant()
 	switch {
@@ -287,7 +287,7 @@ func (r *run) site() (Status, string) {
 	}
 	r.report.CloudID = t.CloudID
 	if r.in.CloudID != "" && r.in.CloudID != t.CloudID {
-		return Failed, fmt.Sprintf("%s now has cloudId %s, but %s is saved: it may have been moved or recreated, so run jsm-ops-migrator login again",
+		return Failed, fmt.Sprintf("%s now has cloudId %s, but %s is saved: it may have been moved or recreated, so run 'jsm-ops-migrator login' again",
 			r.in.Site, t.CloudID, r.in.CloudID)
 	}
 	return OK, fmt.Sprintf("%s, cloudId %s", r.in.Site, t.CloudID)
@@ -343,7 +343,7 @@ func (r *run) orgKey() (Status, string) {
 	}
 	r.report.Orgs = orgs
 	if r.in.OrgID == "" {
-		return Missing, "the key works, but no organization is set: run jsm-ops-migrator login, or pass --org-id"
+		return Missing, "the key works, but no organization is set: run 'jsm-ops-migrator login', or pass --org-id"
 	}
 	if !slices.ContainsFunc(orgs, func(o Org) bool { return o.ID == r.in.OrgID }) {
 		return Failed, "the key cannot manage organization " + r.in.OrgID
@@ -447,7 +447,7 @@ func missing(kinds ...credentials.Kind) string {
 		labels = append(labels, k.Label())
 		vars = append(vars, k.EnvVar())
 	}
-	return fmt.Sprintf("no %s: run jsm-ops-migrator login, or set %s", strings.Join(labels, " or "), strings.Join(vars, " and "))
+	return fmt.Sprintf("no %s: run 'jsm-ops-migrator login', or set %s", strings.Join(labels, " or "), strings.Join(vars, " and "))
 }
 
 // notChecked is the result of a check whose call failed for a reason that

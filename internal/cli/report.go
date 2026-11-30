@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
 )
 
 var statusLabels = map[preflight.Status]string{
@@ -19,32 +21,67 @@ var statusLabels = map[preflight.Status]string{
 	preflight.NotChecked: "not checked",
 }
 
+// statusLooks is how each status shows on a screen: the tone of its word and
+// the mark before the check's title.
+var statusLooks = map[preflight.Status]struct {
+	tone tui.Tone
+	mark string
+}{
+	preflight.OK:         {tui.Good, tui.MarkGood},
+	preflight.Warning:    {tui.Caution, tui.MarkCaution},
+	preflight.Failed:     {tui.Bad, tui.MarkBad},
+	preflight.Missing:    {tui.Caution, tui.MarkMissing},
+	preflight.NotChecked: {tui.Muted, tui.MarkSkipped},
+}
+
 // writeChecks prints one line per check: its title, its status in words, so a
 // screen reader reads it out, and the detail. A detail that several checks
-// share is printed once, under the table, with the checks it is about.
-func writeChecks(w io.Writer, heading string, checks []preflight.Check) error {
-	titleWidth, statusWidth := 0, 0
-	for _, c := range checks {
-		titleWidth = max(titleWidth, len(c.Title))
-		statusWidth = max(statusWidth, len(statusLabels[c.Status]))
-	}
+// share is printed once, under the table, with the checks it is about. On a
+// screen each check also gets a mark and its status a color, and a long
+// detail wraps under itself.
+func writeChecks(w io.Writer, env *Env, heading string, checks []preflight.Check) error {
+	t := env.theme()
 	shared := sharedDetails(checks)
-	var b strings.Builder
-	b.WriteString(heading + "\n")
+	rows := make([][]string, 0, len(checks))
 	for _, c := range checks {
 		detail := c.Detail
 		if _, ok := shared[detail]; ok {
 			detail = ""
 		}
-		line := fmt.Sprintf("  %-*s  %-*s  %s", titleWidth, c.Title, statusWidth, statusLabels[c.Status], detail)
-		b.WriteString(strings.TrimRight(line, " ") + "\n")
+		look := statusLooks[c.Status]
+		rows = append(rows, []string{tui.Marked(t.Mark(look.tone, look.mark), c.Title, 0), t.Paint(look.tone, statusLabels[c.Status]), detail})
 	}
+	var b strings.Builder
+	b.WriteString(t.Strong(heading) + "\n" + env.columns(rows, "  "))
 	for _, g := range groupByDetail(checks) {
 		if _, ok := shared[g.detail]; ok {
-			fmt.Fprintf(&b, "  %s: %s.\n", joinWords(g.titles), g.detail)
+			b.WriteString(env.columns([][]string{{fmt.Sprintf("%s: %s.", joinWords(g.titles), g.detail)}}, "  "))
 		}
 	}
 	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// classTones is the tone of each message class on a screen.
+var classTones = map[messages.Class]tui.Tone{
+	messages.Blocker:     tui.Bad,
+	messages.Warning:     tui.Caution,
+	messages.ManualTask:  tui.Note,
+	messages.Information: tui.Muted,
+}
+
+// writeMessages prints msgs as messages.WriteText does. On a screen each
+// class also has its color, and a long text wraps under itself.
+func writeMessages(w io.Writer, env *Env, msgs []messages.Message) error {
+	t := env.theme()
+	if !t.Rich() {
+		return messages.WriteText(w, msgs)
+	}
+	rows := make([][]string, 0, len(msgs))
+	for _, m := range messages.ByClass(msgs) {
+		rows = append(rows, []string{t.Paint(classTones[m.Class], m.Class.Label()), messages.Clean(m.ID()), messages.Clean(m.Text)})
+	}
+	_, err := io.WriteString(w, env.columns(rows, "  "))
 	return err
 }
 
@@ -155,32 +192,41 @@ func writeLoginResult(env *Env, res loginResult) error {
 		return writeJSON(env.Stdout, res)
 	}
 	var b strings.Builder
-	if err := writeChecks(&b, "Login checks", res.Checks); err != nil {
+	if err := writeChecks(&b, env, "Login checks", res.Checks); err != nil {
 		return err
 	}
 	b.WriteString("\n")
+	// On a screen a mark tells what was kept from what was not, before the
+	// line is read.
+	t := env.theme()
+	kept := func(format string, args ...any) {
+		b.WriteString(env.marked(tui.Good, tui.MarkGood, fmt.Sprintf(format, args...)) + "\n")
+	}
+	left := func(format string, args ...any) {
+		b.WriteString(env.marked(tui.Caution, tui.MarkCaution, fmt.Sprintf(format, args...)) + "\n")
+	}
 	switch {
 	case len(res.Stored) > 0:
-		fmt.Fprintf(&b, "Stored in %s: %s.\n", res.StoredIn, kindLabels(res.Stored))
+		kept("Stored in %s: %s.", res.StoredIn, kindLabels(res.Stored))
 	case len(res.Rejected) == 0 && len(res.Unchecked) == 0:
 		fmt.Fprintf(&b, "No credentials are stored in %s.\n", res.StoredIn)
 	}
 	if len(res.Rejected) > 0 {
-		fmt.Fprintf(&b, "Not stored, because the check failed: %s.\n", kindLabels(res.Rejected))
+		left("Not stored, because the check failed: %s.", kindLabels(res.Rejected))
 	}
 	if len(res.Unchecked) > 0 {
-		fmt.Fprintf(&b, "Not stored, because the check could not run yet: %s.\n", kindLabels(res.Unchecked))
+		left("Not stored, because the check could not run yet: %s.", kindLabels(res.Unchecked))
 	}
 	if s := settingsText(res.Config); s != "" {
-		fmt.Fprintf(&b, "Saved in %s: %s.\n", displayPath(env.Workspace.ConfigPath()), s)
+		kept("Saved in %s: %s.", t.Paint(tui.Note, displayPath(env.Workspace.ConfigPath())), s)
 	}
 	if s := settingsText(res.NotSaved); s != "" {
-		fmt.Fprintf(&b, "Not saved, because the check did not pass: %s.\n", s)
+		left("Not saved, because the check did not pass: %s.", s)
 	}
 	if s := removedText(res.removed); s != "" {
-		fmt.Fprintf(&b, "%s.\n", s)
+		left("%s.", s)
 	}
-	_, err := io.WriteString(env.Stdout, b.String())
+	_, err := io.WriteString(env.Stdout, env.wrapped(b.String()))
 	return err
 }
 

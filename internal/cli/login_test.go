@@ -41,6 +41,9 @@ type loginSetup struct {
 	asked    []string   // the headings and titles shown
 	asks     [][]tui.Question
 	stdin    string
+	// term, when set, is the terminal's TERM; otherwise the terminal is one
+	// that takes escape sequences.
+	term string
 	// pd, when set, is the PagerDuty account, read with the real client in
 	// the region the command chose; otherwise apis answers for PagerDuty too.
 	pd *pdfake.Fake
@@ -113,6 +116,10 @@ func (s *loginSetup) choose(_ context.Context, _ io.Reader, _ io.Writer, _ bool,
 
 func (s *loginSetup) run(args ...string) result {
 	s.t.Helper()
+	asATerminal(s.t)
+	if s.term != "" {
+		s.t.Setenv("TERM", s.term)
+	}
 	var out, errOut bytes.Buffer
 	opts := Options{
 		Keychain:   s.kc,
@@ -261,7 +268,7 @@ func TestLoginDoesNotStoreARejectedCredential(t *testing.T) {
 	s.apis.PagerDutyKey = "the-only-valid-key"
 	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
 	r := s.run("login", "--site", "acme", "--org-id", "org-1")
-	if r.code != ExitError || !strings.Contains(r.stderr, "login: 1 check failed: PagerDuty API key") {
+	if r.code != ExitError || !strings.Contains(r.stderr, "Error: 1 check failed: PagerDuty API key") {
 		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	if got := s.stored(); got.Has(credentials.PagerDutyKey) || !got.Has(credentials.OrgAPIKey) {
@@ -362,7 +369,7 @@ func TestAnUncheckedSavedSiteIsNotUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := s.run("plan", "--jsm-plan", "premium")
-	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "missing: Site") || strings.Contains(r.stdout, "typo") {
+	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "Error: Missing: Site") || strings.Contains(r.stdout, "typo") {
 		t.Fatalf("exit %d, stdout %s, stderr %q", r.code, r.stdout, r.stderr)
 	}
 	if r := s.run("plan", "--jsm-plan", "premium", "--site", "acme"); !strings.Contains(r.stdout, "acme.atlassian.net, cloudId cloud-1") {
@@ -424,7 +431,7 @@ func TestLoginWithAMissingCredentialWaitsForInput(t *testing.T) {
 	s := newLoginSetup(t)
 	setCredentialsInEnv(t, credentials.Set{}, credentials.PagerDutyKey)
 	r := s.run("login", "--site", "acme")
-	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "login: missing: Atlassian email and API token, Org API key") {
+	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "Error: Missing: Atlassian email and API token, Org API key") {
 		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	if !s.stored().Has(credentials.PagerDutyKey) {
@@ -540,7 +547,7 @@ func TestPlanChecksTheOtherSideWhenACredentialIsMissing(t *testing.T) {
 	setCredentialsInEnv(t, credentials.Set{}, credentials.AtlassianEmail, credentials.AtlassianToken, credentials.OrgAPIKey)
 	s.run("login", "--site", "acme", "--org-id", "org-1")
 	r := s.run("plan", "--jsm-plan", "premium")
-	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "plan: missing: PagerDuty API key") {
+	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "Error: Missing: PagerDuty API key") {
 		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	if !slices.Contains(s.apis.Calls(), "ops teams cloud-1") {
@@ -568,7 +575,7 @@ func TestPlanRunsThePreflightChecks(t *testing.T) {
 
 	// A site recreated under another cloudId fails the check.
 	s.apis.Sites["acme.atlassian.net"] = preflight.Tenant{CloudID: "cloud-2", ServerTime: loginNow}
-	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitError || !strings.Contains(r.stderr, "plan: 1 check failed: Site") {
+	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitError || !strings.Contains(r.stderr, "Error: 1 check failed: Site") {
 		t.Errorf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	noLeaks(t, s.dir, r)
@@ -602,7 +609,7 @@ func TestPlanOnAnotherSiteDoesNotUseTheSavedCloudID(t *testing.T) {
 		t.Errorf("exit %d, stderr %q\n%s", r.code, r.stderr, r.stdout)
 	}
 	r = s.run("plan", "--jsm-plan", "premium", "--site", "other", "--cloud-id", "cloud-old")
-	if !strings.Contains(r.stderr, "plan: 1 check failed: Site") {
+	if !strings.Contains(r.stderr, "Error: 1 check failed: Site") {
 		t.Errorf("--cloud-id: exit %d, stderr %q", r.code, r.stderr)
 	}
 	if c := s.config(); c.Site != "acme.atlassian.net" || c.CloudID != "cloud-1" {
@@ -631,7 +638,7 @@ func TestPlanOnlyPagerDutyNeedsNoJSMCredentials(t *testing.T) {
 	setCredentialsInEnv(t, credentials.Set{}, credentials.PagerDutyKey)
 	// Nothing was read from JSM before, so there is no plan to build yet.
 	r := s.run("plan", "--only", "pagerduty")
-	if r.code != ExitError || !strings.Contains(r.stderr, "there is no JSM read to build on yet") {
+	if r.code != ExitError || !strings.Contains(r.stderr, "There is no JSM read for --only pagerduty to build on yet") {
 		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	if strings.Contains(r.stdout, "Site") || slices.ContainsFunc(s.apis.Calls(), func(c string) bool { return !strings.HasPrefix(c, "pagerduty") }) {

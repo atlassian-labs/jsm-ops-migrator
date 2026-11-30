@@ -28,7 +28,8 @@ type Question struct {
 }
 
 // Ask shows the questions together under a heading and returns the answers in
-// order. In accessible mode it asks them one by one as plain prompts.
+// order. Where the terminal gets lines only, it asks them one by one as plain
+// prompts.
 func Ask(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []Question) ([]string, error) {
 	answers := make([]string, len(qs))
 	fields := make([]huh.Field, len(qs))
@@ -47,7 +48,7 @@ func Ask(ctx context.Context, in io.Reader, out io.Writer, color bool, heading s
 		fields[i] = input
 	}
 	group := huh.NewGroup(fields...)
-	if !Accessible() {
+	if !LinesOnly() {
 		group = group.Title(heading)
 	}
 	if err := runForm(ctx, in, out, color, heading, group); err != nil {
@@ -63,8 +64,13 @@ type Option struct {
 }
 
 // Choose asks for one of the options and returns its Key. The cursor starts
-// on selected.
+// on selected. Where the terminal gets lines only, it asks for the option's
+// number, and Ctrl+C and the end of the input leave the question with
+// ErrCanceled instead of answering it.
 func Choose(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []Option, selected string) (string, error) {
+	if LinesOnly() {
+		return chooseByNumber(ctx, in, screen(out), color, title, options, selected)
+	}
 	choice := selected
 	opts := make([]huh.Option[string], len(options))
 	for i, o := range options {
@@ -85,14 +91,9 @@ func Choose(ctx context.Context, in io.Reader, out io.Writer, color bool, title,
 // menu shows afterwards holds what the command printed, not the form.
 func runForm(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, group *huh.Group) error {
 	out = screen(out)
-	keys := huh.NewDefaultKeyMap()
-	keys.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc"), key.WithHelp("esc", "cancel"))
-	form := huh.NewForm(group).WithInput(in).WithKeyMap(keys)
-	if !color {
-		form = form.WithTheme(huh.ThemeFunc(huh.ThemeBase))
-	}
-	if Accessible() {
-		// Accessible mode reads out no group title, so it is printed first.
+	form := huh.NewForm(group).WithInput(in).WithKeyMap(formKeys()).WithTheme(formTheme(color))
+	if LinesOnly() {
+		// The plain prompts read out no group title, so it is printed first.
 		if heading != "" {
 			if _, err := fmt.Fprintln(out, heading); err != nil {
 				return err
@@ -107,6 +108,17 @@ func runForm(ctx context.Context, in io.Reader, out io.Writer, color bool, headi
 		return ErrCanceled
 	}
 	return err
+}
+
+// formKeys are the keys of a prompt: Esc and Ctrl+C cancel it, and a choice
+// has no filter, which its help line would otherwise offer for a question
+// with two answers. The filter is left without a key, not disabled: the
+// field turns a disabled one back on by itself.
+func formKeys() *huh.KeyMap {
+	keys := huh.NewDefaultKeyMap()
+	keys.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc"), key.WithHelp("esc", "cancel"))
+	keys.Select.Filter = key.NewBinding()
+	return keys
 }
 
 // screen is the terminal behind a capturing tee, or out itself.
