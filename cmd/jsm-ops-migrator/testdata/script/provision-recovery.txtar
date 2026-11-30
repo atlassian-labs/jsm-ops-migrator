@@ -53,6 +53,12 @@ env TEST_PAUSE_WORKSPACE=$HOME/jsm-ops-migrator
 stdout '"state": "paused"'
 env TEST_PAUSE_WORKSPACE=
 env TEST_ACCESS_PHASE=changed
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=
+! exec jsm-ops-migrator resume
+stderr 'approved invitations require --user-provisioning non-scim'
+! exec jsm-ops-migrator resume --user-provisioning scim
+stderr 'approved invitations require --user-provisioning non-scim'
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
 ! exec jsm-ops-migrator resume --output json
 stdout '"state": "completed"'
 stdout '"failed": 1'
@@ -68,3 +74,27 @@ env TEST_JSM_SEATS=denied
 ! exec jsm-ops-migrator plan
 grep 'seat_read_required' $W/plans/v5/risk-queue.md
 grep 'map_existing' $W/plans/v5/mapping.csv
+
+# Skip only the unsent invitation. Its dependent verification cannot produce a mapping.
+env TEST_ACCESS_PHASE=invite
+env TEST_JSM_SEATS=5
+exec jsm-ops-migrator plan
+cp $W/plans/v6/mapping.csv ops-reviewed.csv
+review-all ops-reviewed.csv defer P2 P7
+exec jsm-ops-migrator plan approve-mappings --version 6 --csv ops-reviewed.csv
+env TEST_PAUSE_WORKSPACE=$HOME/jsm-ops-migrator
+! exec jsm-ops-migrator apply --accept-file $W/plans/v6/acceptance-template.yaml --output json
+stdout '"state": "paused"'
+env TEST_PAUSE_WORKSPACE=
+env TEST_ACCESS_PHASE=ready
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=
+! exec jsm-ops-migrator resume --skip-create users/access/P7 --skip-create users/access/P2
+stderr 'skip-create'
+! exec jsm-ops-migrator resume --skip-create users/access/P7 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+stdout '"declined": 2'
+stdout 'invitation_skipped'
+stdout 'access_unavailable'
+exec jsm-ops-migrator resume
+stdout 'no run is unfinished'

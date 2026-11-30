@@ -20,10 +20,15 @@ func configureAccessFake(site *jsmfake.Fake) {
 	if n, err := strconv.Atoi(os.Getenv("TEST_JSM_SEATS")); err == nil {
 		seats = n
 	}
-	site.Answer(http.MethodGet, gateway+"/applicationrole/jira-servicedesk", 200, map[string]any{"key": "jira-servicedesk", "remainingSeats": seats, "hasUnlimitedSeats": false})
+	seatCapacity := map[string]any{"key": "jira-servicedesk", "remainingSeats": seats, "hasUnlimitedSeats": false}
+	site.Answer(http.MethodGet, gateway+"/applicationrole/jira-servicedesk", 200, seatCapacity)
 	site.Answer(http.MethodPost, site.AdminPath("/v2/orgs/org-1/workspaces"), 200, map[string]any{"data": []any{map[string]any{"id": "ari:cloud:jira-servicedesk::site/cloud-1", "attributes": map[string]string{"typeKey": "jira-servicedesk"}}}})
 	site.Answer(http.MethodGet, site.OpsPath("/v1/users/contacts"), 200, map[string]any{"values": []any{}})
-	if os.Getenv("TEST_JSM_SEATS") == "denied" {
+	switch os.Getenv("TEST_JSM_SEATS") {
+	case "malformed-at-grant":
+		site.Fail(http.MethodGet, gateway+"/applicationrole/jira-servicedesk",
+			jsmfake.Fault{Status: http.StatusOK, Body: seatCapacity}, jsmfake.Fault{Status: http.StatusOK, Raw: []byte("{")})
+	case "denied":
 		site.Answer(http.MethodGet, gateway+"/applicationrole/jira-servicedesk", 403, nil)
 	}
 	switch os.Getenv("TEST_ACCESS_PHASE") {

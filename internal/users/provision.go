@@ -94,6 +94,14 @@ func (g grant) needsGrant(m admin.UserMatch) (bool, error) {
 	return m.SiteAccess == "no", nil
 }
 
+// CheckCreatePolicy checks the operator's current policy before starting any invitations.
+func (s Step) CheckCreatePolicy() error {
+	if s.Provisioning != "non-scim" {
+		return messages.ValidationFailed(errors.New("approved invitations require --user-provisioning non-scim on this workspace"))
+	}
+	return nil
+}
+
 // BeforeWrites validates the whole approved batch before a run exists.
 func (s Step) BeforeWrites(ctx context.Context, items []review.Item, approver string) error {
 	var grants []grant
@@ -109,8 +117,8 @@ func (s Step) BeforeWrites(ctx context.Context, items []review.Item, approver st
 		if it.Action != review.Create {
 			continue
 		}
-		if s.Provisioning != "non-scim" {
-			return messages.ValidationFailed(errors.New("approved invitations require --user-provisioning non-scim on this workspace"))
+		if err := s.CheckCreatePolicy(); err != nil {
+			return err
 		}
 		g, err := grantFrom(it)
 		if err != nil {
@@ -185,8 +193,11 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 	if it.Action == review.Verify {
 		return s.verify(ctx, it, deps)
 	}
-	if it.Action != review.Create || it.ApprovalFor == "" || s.Provisioning != "non-scim" {
-		return run.Outcome{}, errors.New("user access was not planned for non-SCIM provisioning")
+	if it.Action != review.Create || it.ApprovalFor == "" {
+		return run.Outcome{}, errors.New("user access requires a planned invitation with mapping approval")
+	}
+	if err := s.CheckCreatePolicy(); err != nil {
+		return run.Outcome{}, err
 	}
 	g, err := grantFrom(it)
 	if err != nil {

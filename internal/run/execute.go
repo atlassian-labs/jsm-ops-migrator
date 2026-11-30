@@ -124,7 +124,7 @@ type executor struct {
 	// latest is each item's latest row from before this command, for a run
 	// that is resumed.
 	latest map[string]journalRow
-	// skipCreates are operator-confirmed omissions for journaled items.
+	// skipCreates and skipVerifies are explicit operator decisions on resume.
 	skipCreates, skipVerifies map[string]bool
 	// taken and total count each step's items: taken those with a final
 	// state.
@@ -383,17 +383,23 @@ func (x *executor) take(ctx, db context.Context, it review.Item, prev *journalRo
 	deps := x.deps(it)
 	x.seq++
 	row := journalRow{seq: x.seq, key: it.Key, state: review.Done, started: x.e.now(), jsm: it.JSM}
-	if !it.Action.Calls() {
-		if it.Action == review.Skip && it.ApprovalFor != "" {
+	if !it.Action.Calls() || x.skipCreates[it.Key] {
+		switch {
+		case x.skipCreates[it.Key]:
+			// Attempted creates go through settle. This invitation has no journal row yet.
+			row.state, row.jsm = review.Declined, nil
+			row.msgs = []messages.Message{{Class: messages.Information, Code: "invitation_skipped",
+				Text: "The operator skipped this approved invitation before it was sent."}}
+		case it.Action == review.Skip && it.ApprovalFor != "":
 			row.msgs = []messages.Message{{Class: messages.Information, Code: "user_excluded", Text: it.Summary}}
-		} else if it.UserMapping != nil && (it.Action == review.Skip || it.Action == review.Manual) {
+		case it.UserMapping != nil && (it.Action == review.Skip || it.Action == review.Manual):
 			row.msgs = []messages.Message{{Class: messages.Information, Code: "user_review", Text: it.Summary}}
 		}
 		row.finished = row.started
 		if err := x.finish(db, row, it, true, ""); err != nil {
 			return Result{}, false, err
 		}
-		return Result{State: review.Done, JSM: it.JSM}, false, nil
+		return Result{State: row.state, JSM: row.jsm}, false, nil
 	}
 
 	row.attempt, row.state = 1, sending
@@ -416,10 +422,10 @@ func (x *executor) take(ctx, db context.Context, it review.Item, prev *journalRo
 	}
 	row.finished, row.status, row.requestID, row.msgs = x.e.now(), out.Status, out.RequestID, out.Messages
 	if it.Action == review.Create {
-		// A step can fail to decode the response with the 2xx receipt
-		// still available on the error, even when it returns no Outcome.
+		// An unreadable write response can carry a receipt even without an Outcome.
+		// A failed prerequisite read can also carry a 2xx status.
 		var response *httperr.Error
-		if errors.As(callErr, &response) && response.Status >= 200 && response.Status < 300 {
+		if errors.As(callErr, &response) && errors.Is(response, httperr.ErrUnknownOutcome) && response.Status >= 200 && response.Status < 300 {
 			row.status = response.Status
 			if row.requestID == "" {
 				row.requestID = response.RequestID

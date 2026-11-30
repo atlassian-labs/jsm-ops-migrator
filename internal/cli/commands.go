@@ -198,7 +198,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 		}),
 	}
 	resume.Flags().StringArrayVar(&r.resume.SkipCreates, "skip-create", nil,
-		"leave a journaled create for a new plan after verifying no object was made in JSM (item key, repeatable)")
+		"skip an unsent approved invitation, or a journaled create verified absent in JSM (item key, repeatable)")
 	resume.Flags().StringArrayVar(&r.resume.SkipVerifies, "skip-verify", nil,
 		"decline a pending readiness check and leave the user for a new plan (item key, repeatable)")
 	root.AddCommand(login, plan, apply, pause, resume)
