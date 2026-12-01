@@ -132,7 +132,7 @@ func (e *Env) Steps(creds credentials.Set) ([]engine.Step, error) {
 	if e.newSteps == nil {
 		return engine.Placeholders(), nil
 	}
-	// Noninteractive apply checks the plan's steps before running preflight.
+	// Step clients use the normalized site and PagerDuty region.
 	site, err := normalizeSite(e.Config.Site)
 	if err != nil {
 		return nil, err

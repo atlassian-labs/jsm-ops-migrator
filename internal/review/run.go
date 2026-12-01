@@ -24,15 +24,16 @@ type Confirmation struct {
 	AccountID      string    `json:"account_id"`
 	ActiveOrgAdmin bool      `json:"active_org_admin,omitempty"`
 	At             time.Time `json:"confirmed_at"`
-	// Via is how the warnings were accepted: ViaPrompt or ViaFile.
+	// Via records how the operator confirmed starting this plan.
 	Via      string     `json:"via"`
 	Accepted []Accepted `json:"accepted_warnings"`
 }
 
 // How a confirmation was given.
 const (
-	ViaPrompt = "prompt"
-	ViaFile   = "acceptance file"
+	ViaPrompt  = "prompt"
+	ViaFile    = "acceptance file"
+	ViaVersion = "--version flag"
 )
 
 // Check reports what makes c unfit to confirm p, whose plan.json has the
@@ -50,7 +51,7 @@ func (c Confirmation) Check(p Plan, hash string) error {
 			errs = append(errs, fmt.Errorf("confirmation of plan v%d: the %s read is incomplete", c.PlanVersion, r.Side.Label()))
 		}
 	}
-	if c.Via != ViaPrompt && c.Via != ViaFile {
+	if c.Via != ViaPrompt && c.Via != ViaFile && c.Via != ViaVersion {
 		errs = append(errs, fmt.Errorf("confirmation of plan v%d: unknown way of giving it %s", c.PlanVersion, quote(c.Via)))
 	}
 	if c.AccountID == "" || !plainRef(c.AccountID) || len(screenID(c.AccountID)) > 0 {

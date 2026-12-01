@@ -1,5 +1,5 @@
 # Acceptance file for plan v2. Give a reason for every warning, then run:
-#   jsm-ops-migrator apply --accept-file <this file>
+#   jsm-ops-migrator apply --version 2
 # It accepts only this plan version: a new version needs a new file.
 plan_version: 2
 plan_hash: "sha256:784992a95163c6071a0e07883bfd0b053acc3d5a2f796c6f0712b601463bda19"

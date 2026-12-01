@@ -26,9 +26,10 @@ import (
 
 // teamStep plans two teams, one with a warning, and makes each call as told.
 type teamStep struct {
-	jsmReadErr error
-	fail       map[string]error
-	calls      []string
+	jsmReadErr    error
+	extraWarnings []messages.Message
+	fail          map[string]error
+	calls         []string
 	// during runs inside each call; an error it returns is the call's.
 	during func(ctx context.Context, key string) error
 	// found is what a lookup finds; an item without one is unknown.
@@ -58,6 +59,7 @@ func (s *teamStep) Plan(_ context.Context, in engine.PlanInput) (engine.Planned,
 	}
 	if p.Items[0].Action == review.Create {
 		p.Messages = []messages.Message{{Class: messages.Warning, Code: "member_dropped", Item: "teams/PT1", Text: "Casey is not migrated."}}
+		p.Messages = append(p.Messages, s.extraWarnings...)
 	}
 	return p, nil
 }
@@ -138,15 +140,84 @@ func TestPlanWritesTheReviewFiles(t *testing.T) {
 	noLeaks(t, s.dir, r)
 }
 
-func TestApplyNeedsAConfirmationWithoutATerminal(t *testing.T) {
+func TestApplyUsesEditedWarningReasonsWithoutATerminal(t *testing.T) {
 	s, step := planned(t)
-	r := s.run("apply")
-	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "--accept-file") ||
+	r := s.run("apply", "--jsm-plan", "premium", "--version", "1")
+	if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "missing warning reasons") ||
 		!strings.Contains(r.stderr, filepath.Join("plans", "v1", review.AcceptanceTemplateFile)) {
 		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
 	}
 	if len(step.calls) != 0 {
 		t.Errorf("calls without a confirmation: %v", step.calls)
+	}
+	path := s.artifact("plans", "v1", review.AcceptanceTemplateFile)
+	filled, err := os.ReadFile(s.acceptanceFile("Casey left the company"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, filled, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r = s.run("apply", "--jsm-plan", "premium"); r.code != ExitAwaitingInput || len(step.calls) != 0 {
+		t.Fatalf("completed reasons without confirmation: exit %d, %q, calls %v", r.code, r.stderr, step.calls)
+	}
+	if r = s.run("apply", "--jsm-plan", "premium", "--version", "1"); r.code != ExitOK || len(step.calls) != 2 {
+		t.Fatalf("with in-place reasons: exit %d, %q, calls %v", r.code, r.stderr, step.calls)
+	}
+	conf, err := os.ReadFile(s.artifact("plans", "v1", review.ConfirmationFile))
+	if err != nil || !bytes.Contains(conf, []byte("Casey left the company")) || !bytes.Contains(conf, []byte(review.ViaVersion)) {
+		t.Errorf("confirmation: %v\n%s", err, conf)
+	}
+}
+
+func TestApplyPromptsOnlyForMissingReasonsInTheCurrentTemplate(t *testing.T) {
+	s, step := planned(t)
+	step.extraWarnings = []messages.Message{{Class: messages.Warning, Code: "member_dropped", Item: "teams/PT2", Text: "A second member is excluded."}}
+	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitOK {
+		t.Fatal(r.stderr)
+	}
+	path := s.artifact("plans", "v2", review.AcceptanceTemplateFile)
+	template, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A stale version with empty reasons must fail before any prompt.
+	s.terminal = true
+	if err := os.WriteFile(path, bytes.Replace(template, []byte("plan_version: 2"), []byte("plan_version: 1"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.run("apply", "--jsm-plan", "premium"); r.code != messages.ExitValidationFailed || len(s.asked) != 0 || len(step.calls) != 0 {
+		t.Fatalf("stale template: exit %d, prompts %v, calls %v", r.code, s.asked, step.calls)
+	}
+	partial := bytes.Replace(template, []byte(`reason: ""`), []byte(`reason: "Already reviewed"`), 1)
+	if err := os.WriteFile(path, partial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.answers = [][]string{{"Reviewed in terminal"}}
+	s.choices = []string{"yes"}
+	if r := s.run("apply", "--jsm-plan", "premium"); r.code != ExitOK {
+		t.Fatal(r.stderr)
+	}
+	if len(s.asks) != 1 || len(s.asks[0]) != 1 || s.asks[0][0].Title != "teams/PT2/member_dropped" {
+		t.Fatalf("unexpected warning prompts: %v", s.asks)
+	}
+	conf, err := os.ReadFile(s.artifact("plans", "v2", review.ConfirmationFile))
+	if err != nil || !bytes.Contains(conf, []byte("Already reviewed")) || !bytes.Contains(conf, []byte("Reviewed in terminal")) {
+		t.Errorf("confirmation: %v\n%s", err, conf)
+	}
+}
+
+func TestInteractiveApplyRecordsPromptWhenFileSuppliesReasons(t *testing.T) {
+	s, _ := planned(t)
+	s.terminal = true
+	s.choices = []string{"yes"}
+	r := s.run("apply", "--jsm-plan", "premium", "--accept-file", s.acceptanceFile("Already reviewed"))
+	if r.code != ExitOK {
+		t.Fatal(r.stderr)
+	}
+	conf, err := os.ReadFile(s.artifact("plans", "v1", review.ConfirmationFile))
+	if err != nil || !bytes.Contains(conf, []byte("through the prompt")) || !bytes.Contains(conf, []byte("Already reviewed")) {
+		t.Errorf("confirmation: %v\n%s", err, conf)
 	}
 }
 
@@ -160,7 +231,7 @@ func TestApplyWithAnAcceptanceFile(t *testing.T) {
 		t.Errorf("calls %v", step.calls)
 	}
 	conf, err := os.ReadFile(s.artifact("plans", "v1", review.ConfirmationFile))
-	if err != nil || !bytes.Contains(conf, []byte("account-of-org-1")) || !bytes.Contains(conf, []byte("Casey left the company")) {
+	if err != nil || !bytes.Contains(conf, []byte("account-of-org-1")) || !bytes.Contains(conf, []byte("Casey left the company")) || !bytes.Contains(conf, []byte(review.ViaFile)) {
 		t.Errorf("confirmation.md: %v\n%s", err, conf)
 	}
 	runs, _ := os.ReadDir(s.artifact("runs"))

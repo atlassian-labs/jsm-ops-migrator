@@ -9,7 +9,8 @@ Rules for anyone changing this repository, people and coding agents alike.
 own machine to migrate a PagerDuty configuration into JSM Operations. It reads
 PagerDuty through its read-only API, sends each change to the right Atlassian
 API in dependency order, and saves every result as review files in a local,
-encrypted workspace. Commands: `login`, `plan`, `apply`, `pause`, `resume`.
+encrypted workspace. Migration commands include `login`, `plan`, `apply`, `pause`
+and `resume`. The `docs` command displays the bundled operator guides offline.
 
 The CLI owns the calls, not the migration rules. What is migrated, and how each
 entity is mapped, lives in the entity steps that plug into `plan` and `apply`.
