@@ -1,15 +1,17 @@
 package contacts
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 )
 
-// preview produces review rows only. Even a proposed addition has no write
-// payload; the CLI can never execute these proposals during apply or resume.
-func preview(key string, src sourceInventory, dst targetInventory, tier string) []review.Item {
+func planUser(u identity, src sourceInventory, dst targetInventory, tier string) (run.Planned, error) {
+	key := "contacts/" + u.source
 	var items []review.Item
 	add := func(suffix string, action review.Action, text string) {
 		items = append(items, review.Item{Key: key + "/" + suffix, Action: action, Summary: text})
@@ -19,11 +21,19 @@ func preview(key string, src sourceInventory, dst targetInventory, tier string) 
 		add("rules", review.Manual, "Preserve existing JSM rules. Adding an email or voice contact may add an immediate step to the default New Alert rule.")
 	case "defaults":
 		add("rules", review.Manual, "Untouched JSM defaults. When replacing create-alert rules, disable the default New Alert rule before adding contacts. Review the proposed rules while disabled.")
+	case "protected":
+		add("rules", review.Manual, "A previous run disabled the default New Alert rule. Review the proposed rules before cutover.")
 	case "empty":
 		add("rules", review.Manual, "No existing JSM rules. Review the proposed disabled rules.")
 	}
 	usable := map[string]bool{}
-	proposed := map[string][]string{}
+	proposed := map[string]map[string]string{}
+	type candidate struct {
+		index   int
+		contact contact
+	}
+	var writes []candidate
+	var warnings []messages.Message
 	if src.HighOnly {
 		add("urgency", review.Skip, "PagerDuty returned only high-urgency rules because the account lacks low urgency.")
 	}
@@ -35,20 +45,30 @@ func preview(key string, src sourceInventory, dst targetInventory, tier string) 
 		action := review.Skip
 		existing := dst.Existing[c.Method]
 		match := slices.IndexFunc(existing, func(e existingContact) bool { return e.Match == c.Match })
+		item := review.Item{Key: key + "/contact/" + c.ID}
 		switch {
 		case why != "":
 		case c.Method == "voice" && tier == "free":
 			why = "Voice notifications require a paid JSM plan."
 		case match >= 0:
+			if slices.ContainsFunc(existing[match+1:], func(e existingContact) bool { return e.Match == c.Match }) {
+				why = "Multiple JSM contacts match this destination. Review the duplicates."
+				break
+			}
 			usable[c.ID] = true
+			action = review.Map
+			item.JSM = &review.Ref{Type: "contact", ID: existing[match].ID}
 			why = "Reuse the matching destination."
 			if existing[match].Enabled == nil {
 				why += " JSM did not report whether the contact is enabled."
 			} else if !*existing[match].Enabled {
 				why += " The JSM contact is disabled. Check its status before activating rules."
 			}
-		case slices.Contains(proposed[c.Method], c.Match):
+		case proposed[c.Method][c.Match] != "":
 			usable[c.ID] = true
+			action = review.Verify
+			item.DependsOn = []string{proposed[c.Method][c.Match]}
+			writes = append(writes, candidate{len(items), c})
 			why = "Reuse the destination already proposed for this user."
 		case len(dst.Existing[c.Method])+len(proposed[c.Method]) >= 2:
 			why = "The two contact slots for this method are already allocated."
@@ -57,9 +77,13 @@ func preview(key string, src sourceInventory, dst targetInventory, tier string) 
 			why = "The account email is not visible yet. Refresh JSM before allocating the additional email slot."
 		default:
 			usable[c.ID] = true
-			proposed[c.Method] = append(proposed[c.Method], c.Match)
-			action = review.Manual
-			why = "Propose adding this contact."
+			if proposed[c.Method] == nil {
+				proposed[c.Method] = make(map[string]string)
+			}
+			proposed[c.Method][c.Match] = item.Key
+			writes = append(writes, candidate{len(items), c})
+			action = review.Create
+			why = "Create this contact."
 			if c.Method == "email" {
 				why += " JSM checks the destination against its disposable-email policy on creation."
 			}
@@ -67,7 +91,56 @@ func preview(key string, src sourceInventory, dst targetInventory, tier string) 
 				why += " The user may need to verify the number before activation."
 			}
 		}
-		add("contact/"+c.ID, action, c.Method+": "+why)
+		if action == review.Map || action.Calls() {
+			item.PagerDuty = &review.Ref{Type: "contact", ID: c.ID}
+		}
+		item.Action, item.Summary = action, c.Method+": "+why
+		items = append(items, item)
+	}
+	replaceAlerts := dst.RuleState != "custom" && tier != "free" && slices.ContainsFunc(src.Rules, func(r rule) bool {
+		return (r.Kind == "high" || r.Kind == "low") && usable[r.ContactID]
+	})
+	var guard *review.Item
+	guardKey := key + "/disable-new-alert"
+	if len(writes) > 0 && replaceAlerts && dst.RuleState == "defaults" {
+		if !safeSegment(dst.NewAlertID) {
+			return run.Planned{}, fmt.Errorf("default New Alert rule needs a fresh read")
+		}
+		spec := contactWrite{User: u.source, Account: u.target, RuleID: dst.NewAlertID}
+		for _, wr := range writes {
+			if items[wr.index].Action == review.Create {
+				spec.Candidates = append(spec.Candidates, wr.contact)
+			}
+		}
+		payload, err := json.Marshal(spec)
+		if err != nil {
+			return run.Planned{}, err
+		}
+		guard = &review.Item{Key: guardKey, Action: review.Update, PagerDuty: &review.Ref{Type: "user", ID: u.source}, JSM: &review.Ref{Type: defaultRuleType, ID: dst.NewAlertID}, Payload: payload,
+			Summary: "Disable the untouched default New Alert rule before creating contacts."}
+		warnings = append(warnings, messages.Message{Class: messages.Warning, Code: "disable_new_alert", Item: guardKey, Text: "New Alert will stay disabled after contacts are created. Arrange alternative alert delivery until cutover, or re-enable the rule in JSM."})
+	}
+	for _, wr := range writes {
+		i, c := wr.index, wr.contact
+		spec := contactWrite{User: u.source, Account: u.target, Method: c.Method, Match: c.Match, ReplaceAlerts: replaceAlerts}
+		if replaceAlerts && dst.RuleState == "protected" {
+			spec.RuleID = dst.NewAlertID
+		}
+		if guard != nil && items[i].Action == review.Create {
+			spec.RuleID = dst.NewAlertID
+			items[i].DependsOn = []string{guardKey}
+		}
+		payload, err := json.Marshal(spec)
+		if err != nil {
+			return run.Planned{}, err
+		}
+		items[i].Payload = payload
+		if !replaceAlerts && items[i].Action == review.Create && (c.Method == "email" || c.Method == "voice") {
+			warnings = append(warnings, messages.Message{Class: messages.Warning, Code: "default_contact_step", Item: items[i].Key, Text: "JSM may immediately add a notification step to this user's default New Alert rule when the contact is created."})
+		}
+	}
+	if guard != nil {
+		items = append([]review.Item{*guard}, items...)
 	}
 	for _, r := range src.Rules {
 		action := review.Manual
@@ -114,7 +187,7 @@ func preview(key string, src sourceInventory, dst targetInventory, tier string) 
 		}
 		add("rule/"+r.Kind+"/"+r.ID, action, why)
 	}
-	return items
+	return run.Planned{Items: items, Messages: warnings}, nil
 }
 
 // Reserve limited contact slots for migratable rules. Keep the source ID

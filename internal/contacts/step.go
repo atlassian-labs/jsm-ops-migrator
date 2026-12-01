@@ -1,4 +1,4 @@
-// Package contacts builds a read-only preview from previously verified user mappings.
+// Package contacts plans and creates contacts for previously verified user mappings.
 package contacts
 
 import (
@@ -59,8 +59,8 @@ func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Cl
 
 func (*Step) Name() string { return "contacts" }
 
-// Re-read inventories that did not validate rule IDs or record capped service coverage.
-func (*Step) ReadVersion() int { return 4 }
+// Earlier snapshots lack validated rule coverage or the target IDs needed for reconciliation.
+func (*Step) ReadVersion() int { return 5 }
 
 type inventory struct {
 	Account string
@@ -149,17 +149,21 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 		}
 		result.Items = append(result.Items, item)
 		if src.Source != nil && dst.Target != nil && mappingMatches {
-			result.Items = append(result.Items, preview(key, *src.Source, *dst.Target, s.tier)...)
+			// A user may have disabled New Alert independently. Only a
+			// recorded update of this exact rule permits continuing cutover.
+			prior, ok := in.Mappings.Find(review.Ref{Type: "user", ID: u.source}, defaultRuleType)
+			if ok && dst.Target.NewAlertDisabled && dst.Target.NewAlertID == prior.ID {
+				dst.Target.RuleState = "protected"
+			}
+			planned, err := planUser(u, *src.Source, *dst.Target, s.tier)
+			if err != nil {
+				return run.Planned{}, err
+			}
+			result.Items = append(result.Items, planned.Items...)
+			result.Messages = append(result.Messages, planned.Messages...)
 		}
 	}
 	return result, nil
-}
-
-func (*Step) Apply(context.Context, review.Item, run.Results) (run.Outcome, error) {
-	return run.Outcome{}, errors.New("contact previews contain no executable calls")
-}
-func (*Step) Lookup(context.Context, review.Item, run.Results, *discover.Snapshot) (run.Lookup, error) {
-	return run.Lookup{}, errors.New("contact previews contain no executable calls")
 }
 
 // A source ID must fit a single path segment and a review key.

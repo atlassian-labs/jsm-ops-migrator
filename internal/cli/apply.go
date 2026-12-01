@@ -75,7 +75,8 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return err
 	}
 
-	report, err := runChecks(ctx, env, creds, preflight.All, true)
+	contacts := needsContactExecutor(v)
+	report, err := runChecks(ctx, env, creds, planChecks(preflight.All, contacts), true)
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return out.emit(env, err)
 	}
 	env.Config.CloudID = report.CloudID
-	if e.Steps, err = env.Steps(creds.set); err != nil {
+	if e.Steps, err = env.stepsFor(ctx, creds.set, st, contacts); err != nil {
 		return out.emit(env, err)
 	}
 	if err := e.CheckPlanSteps(ctx, v); err != nil {

@@ -77,61 +77,74 @@ cp $W/plans/v4/mapping.csv reviewed.csv
 review-all reviewed.csv defer
 env TEST_CONTACT_PREVIEW=1
 exec jsm-ops-migrator plan --contacts
-stdout 'Contact preview v5 is ready for review'
-stdout 'Read-only preview: open .*plan.md'
-grep 'This preview is read-only' $W/plans/v5/plan.md
-grep 'first contact preview' $W/plans/v5/diff.md
-! grep 'apply' $W/plans/v5/plan.md
-! exists $W/plans/v5/acceptance-template.yaml
-! exists $W/plans/v5/mapping.csv
-! exec jsm-ops-migrator apply --version 5
-stderr 'Error: Plan v5 is a read-only contact preview'
-exec jsm-ops-migrator plan approve-mappings --version 4 --csv reviewed.csv
-exec jsm-ops-migrator plan --contacts
-stdout 'Contact preview v5 is unchanged'
-! exists $W/plans/v6
-exec jsm-ops-migrator apply --accept-file $W/plans/v4/acceptance-template.yaml
-
-# The preview still uses only mappings that were verified by a completed run.
+stdout '2 calls'
 grep 'contacts/P2/contact/CP' $W/plans/v5/plan.md
 grep 'contacts/services/S1' $W/plans/v5/plan.md
-grep 'contact/CV.*Propose adding' $W/plans/v5/plan.md
+grep 'contact/CV.*Create this' $W/plans/v5/plan.md
 ! grep 'contacts/P1' $W/plans/v5/plan.json
 ! grep 'contacts/P7' $W/plans/v5/plan.json
 ! grep 'private-device-label' $W/plans/v5/plan.json
+# The pending identity review still targets v4 after the contact plan is written.
+exec jsm-ops-migrator plan approve-mappings --version 4 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 4
 exec jsm-ops-migrator plan --contacts --only jsm
-stdout 'Contact preview v5 is unchanged'
-! exec jsm-ops-migrator apply --non-interactive
-stderr 'read-only contact preview'
-! exists $W/plans/v5/confirmation.md
+stdout 'Plan v5 is unchanged'
 ! exec jsm-ops-migrator plan --contacts --only pagerduty --jsm-plan unknown
 stdout 'unknown plan'
 exec jsm-ops-migrator plan --contacts --only pagerduty --jsm-plan free
 stdout 'Using the JSM read'
+stdout '1 call'
 grep 'contact/CV.*Voice notifications require a paid JSM plan' $W/plans/v6/plan.md
+
+# Reconcile an interrupted create by its destination, then apply the map-only plan.
+env TEST_CONTACT_WRITE=uncertain
+! exec jsm-ops-migrator apply --version 6 --jsm-plan free --output json
+stdout '"state": "interrupted"'
+env TEST_CONTACT_WRITE=visible
+exec jsm-ops-migrator resume --jsm-plan free --output json
+stdout '"state": "completed"'
+exec jsm-ops-migrator plan --contacts --jsm-plan free
+stdout '0 calls'
+grep 'JSMCS' $W/plans/v7/plan.json
+exec jsm-ops-migrator apply --version 7 --jsm-plan free --output json
+stdout '"state": "completed"'
+
+# A plan containing only review and skip rows cannot be applied.
+env TEST_CONTACT_WRITE=preview-only
+exec jsm-ops-migrator plan --contacts
+stdout 'Contact preview v8 is ready for review'
+! exists $W/plans/v8/acceptance-template.yaml
+! exists $W/plans/v8/mapping.csv
+! exec jsm-ops-migrator apply --non-interactive
+stderr 'read-only contact preview'
+! exec jsm-ops-migrator apply --version 8
+stderr 'read-only contact preview'
+! exists $W/plans/v8/confirmation.md
+env TEST_CONTACT_WRITE=
 env TEST_ACCESS_PHASE=denied
 ! exec jsm-ops-migrator plan --contacts
-grep 'HTTP 403' $W/plans/v7/plan.md
-! grep 'contacts/P2/contact/CP' $W/plans/v7/plan.md
+grep 'HTTP 403' $W/plans/v9/plan.md
+! grep 'contacts/P2/contact/CP' $W/plans/v9/plan.md
 
-# A new identity plan compares with the latest identity plan. Its pending review
-# stays actionable after an unchanged preview is presented again.
+# Contact history includes read-only previews and executable plans. An identity
+# plan compares against its own last version and retains its separate approval.
+grep 'Changes from plan v7 to v8' $W/plans/v8/diff.md
 env TEST_ACCESS_PHASE=
 exec jsm-ops-migrator plan --include-stakeholders P4
-grep 'Changes from plan v4 to v8' $W/plans/v8/diff.md
+grep 'Changes from plan v4 to v10' $W/plans/v10/diff.md
+env TEST_CONTACT_WRITE=preview-only
 exec jsm-ops-migrator plan --contacts
-grep 'Changes from plan v7 to v9' $W/plans/v9/diff.md
+grep 'Changes from plan v9 to v11' $W/plans/v11/diff.md
 exec jsm-ops-migrator plan --include-stakeholders P4
-stdout 'Plan v8 is unchanged'
+stdout 'Plan v10 is unchanged'
 exec jsm-ops-migrator plan --contacts
-stdout 'Contact preview v9 is unchanged'
-! exists $W/plans/v10
-! exec jsm-ops-migrator apply --version 8
+stdout 'Contact preview v11 is unchanged'
+! exists $W/plans/v12
+! exec jsm-ops-migrator apply --version 10
 stderr 'needs reviewed user mappings'
-
-# A saved preview after an orphaned folder cannot clear the incomplete-plan guard.
-mkdir $W/plans/v10
-exec jsm-ops-migrator plan --contacts --jsm-plan free
-exists $W/plans/v11/plan.md
-! exec jsm-ops-migrator apply --version 8
-stderr 'v10 was written by a plan that did not finish'
+mkdir $W/plans/v12
+env TEST_CONTACT_WRITE=
+exec jsm-ops-migrator plan --contacts
+exists $W/plans/v13/plan.md
+! exec jsm-ops-migrator apply --version 10
+stderr 'v12 was written by a plan that did not finish'

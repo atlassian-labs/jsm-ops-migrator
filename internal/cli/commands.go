@@ -159,7 +159,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 			return r.bodies.plan(ctx, env, r.plan)
 		}),
 	}
-	plan.Flags().BoolVar(&r.plan.Contacts, "contacts", false, "preview contacts and notification rules for users with verified mappings in this workspace")
+	plan.Flags().BoolVar(&r.plan.Contacts, "contacts", false, "plan contact creation and preview notification rules for users with verified mappings")
 	plan.Flags().StringVar(&r.plan.Only, "only", "", "re-read just one side: pagerduty or jsm")
 
 	var mappingFile string

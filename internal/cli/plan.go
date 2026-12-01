@@ -53,10 +53,8 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		checks = preflight.JSMSide
 	}
 	if f.Contacts {
-		e.ContactPreview = true
-		// This mode exercises the actual admin-on-behalf reads for each
-		// mapped account. The general API-availability placeholder cannot.
-		checks = slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool { return id == preflight.UserNotifications })
+		e.ContactPlan = true
+		checks = planChecks(checks, true)
 		if f.Only == "pagerduty" {
 			checks = append(checks, preflight.JSMPlan)
 		}
@@ -79,16 +77,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	if report.CloudID != "" {
 		env.Config.CloudID = report.CloudID
 	}
-	if f.Contacts {
-		if env.newContactPlan == nil {
-			return out.emit(env, errors.New("contact planning is unavailable in this build"))
-		}
-		var step engine.Step
-		step, err = env.newContactPlan(ctx, env, creds.set, st)
-		e.Steps = []engine.Step{step}
-	} else {
-		e.Steps, err = env.Steps(creds.set)
-	}
+	e.Steps, err = env.stepsFor(ctx, creds.set, st, f.Contacts)
 	if err != nil {
 		return out.emit(env, err)
 	}
@@ -246,9 +235,15 @@ func (e *Env) credentials(st *store.Store) (resolved, error) {
 	return resolved{set: set, sources: sources, where: vault.Where()}, nil
 }
 
-// runChecks runs the pre-flight checks: plan runs them before it reads
-// anything, and apply again before it writes anything, because a credential
-// can expire between the two.
+func planChecks(checks []preflight.ID, contacts bool) []preflight.ID {
+	if !contacts {
+		return checks
+	}
+	// Contact runs exercise admin-on-behalf access for each mapped account.
+	return slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool { return id == preflight.UserNotifications })
+}
+
+// Credentials can expire between planning and applying.
 func runChecks(ctx context.Context, env *Env, creds resolved, checks []preflight.ID, needsJSMPlan bool) (preflight.Report, error) {
 	jsmPlan := ""
 	var err error

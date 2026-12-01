@@ -12,23 +12,26 @@ import (
 )
 
 type targetInventory struct {
-	RuleState       string
-	HasPrimaryEmail bool
-	Existing        map[string][]existingContact
+	RuleState        string
+	HasPrimaryEmail  bool
+	NewAlertID       string
+	NewAlertDisabled bool
+	Existing         map[string][]existingContact
 }
 type existingContact struct {
+	ID      string
 	Match   string
 	Enabled *bool
 }
 type opsContact struct {
-	Method, To string
-	ApplyOrder *int
-	Status     struct{ Enabled *bool }
+	ID, Method, To string
+	ApplyOrder     *int
+	Status         struct{ Enabled *bool }
 }
 type opsRule struct {
-	Name, ActionType string
-	Enabled          *bool
-	Criteria         struct {
+	ID, Name, ActionType string
+	Enabled              *bool
+	Criteria             struct {
 		Type       string
 		Conditions []json.RawMessage
 	}
@@ -128,9 +131,32 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 		if value == "" {
 			return nil, errors.New("target contact destination could not be compared")
 		}
-		out.Existing[c.Method] = append(out.Existing[c.Method], existingContact{s.match(u.source, c.Method, value), c.Status.Enabled})
+		if !safeSegment(c.ID) {
+			return nil, errors.New("target contact has no usable ID")
+		}
+		out.Existing[c.Method] = append(out.Existing[c.Method], existingContact{ID: c.ID, Match: s.match(u.source, c.Method, value), Enabled: c.Status.Enabled})
 	}
 	out.RuleState = classifyRules(rules, primary)
+	// Recognize the same default after our PATCH. A user-disabled rule
+	// still counts as custom when planning a new migration.
+	for i, r := range rules {
+		if r.ActionType != "create-alert" || r.Name != defaultNames["create-alert"] || r.Enabled == nil {
+			continue
+		}
+		if out.RuleState == "defaults" {
+			if !safeSegment(r.ID) {
+				return nil, errors.New("default New Alert rule has no usable ID")
+			}
+			out.NewAlertID = r.ID
+		} else if !*r.Enabled && safeSegment(r.ID) {
+			enabled := true
+			rules[i].Enabled = &enabled
+			if classifyRules(rules, primary) == "defaults" {
+				out.NewAlertID, out.NewAlertDisabled = r.ID, true
+			}
+			rules[i].Enabled = r.Enabled
+		}
+	}
 	out.HasPrimaryEmail = primary != ""
 	return out, nil
 }
