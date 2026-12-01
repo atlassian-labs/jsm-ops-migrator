@@ -12,6 +12,18 @@ jsm-ops-migrator plan --contacts --workspace "$WORKSPACE"
 
 The preview reads PagerDuty and the mapped users’ JSM contacts and rules. Open `plan.md` in the printed directory to see which contacts can be reused or added and which notification rules can migrate. Contact rows identify the method and PagerDuty ID. Destinations and device details stay private. A failed user read produces a blocker and leaves the other users’ results available for review.
 
-To refresh one side, add `--only pagerduty` or `--only jsm`. The current `--jsm-plan` determines which rules and contact methods the preview proposes, including when it reuses a saved JSM read. Preview versions are read-only. Their folder contains `plan.md`, `plan.json`, `risk-queue.md`, and `diff.md`. The diff compares with the previous contact preview. An unchanged preview reuses its version even after another identity plan. To apply a pending identity plan after viewing a preview, use its `--version N` or reviewed acceptance file.
+To refresh one side, add `--only pagerduty` or `--only jsm`. The current `--jsm-plan` determines which rules and contact methods the preview proposes, including when it reuses a saved JSM read. Planning reads both accounts without changing them. If every row is marked manual or skipped, the CLI reports a read-only preview.
+
+Contact plans compare with the previous contact plan. An unchanged plan can reuse its version after an identity review. Read-only previews have no mapping CSV or acceptance file.
+
+## Apply contact methods
+
+Apply can reuse a matching contact or create a supported email, SMS or voice contact. Review the warnings in `risk-queue.md` before accepting the plan. When the plan includes disabling an untouched New Alert rule, **alert delivery through that rule stops until you re-enable it or activate replacement rules**. The CLI disables the rule before creating contacts and requests that JSM leave them out of the default rule. If the plan preserves the existing rules, adding email or voice may add an immediate notification step.
+
+```sh
+jsm-ops-migrator apply --workspace "$WORKSPACE" --accept-file "$WORKSPACE/artifacts/plans/v$VERSION/acceptance-template.yaml"
+```
+
+Apply checks the mapped account, rereads the source destination and checks JSM for a match before creating a contact. After an interrupted create, run `resume` in the same workspace to look up that contact. Users complete any required phone verification in JSM. Notification-rule creation and activation are separate steps.
 
 If a run is waiting for the Operations account, follow the recovery instructions in `jsm-ops-migrator docs users`. [Resume user access](users.md#resume-user-access)
