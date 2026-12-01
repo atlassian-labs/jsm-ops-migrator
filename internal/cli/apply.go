@@ -20,8 +20,8 @@ import (
 // runApply writes the latest plan version to JSM, once it is confirmed. A
 // plan with a blocker exits with ExitBlocked, and a plan.json changed since
 // plan wrote it, or an acceptance file that does not accept the plan, with
-// ExitValidationFailed. Without a terminal, the acceptance file is the
-// confirmation, and its absence exits with ExitAwaitingInput. The pre-flight
+// ExitValidationFailed. Without a terminal, the operator confirms the plan
+// by naming its version or supplying an acceptance file. The pre-flight
 // checks run again first, because a credential can expire between plan and
 // apply, and one of the checks apply writes with that could not run stops it
 // before anything is written.
@@ -49,6 +49,9 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	if v == nil {
 		return errors.New("apply: there is no plan to apply yet; run 'jsm-ops-migrator plan' first")
 	}
+	if f.Version != 0 && f.Version != v.Version {
+		return messages.ValidationFailed(fmt.Errorf("apply: requested plan v%d, but the latest plan is v%d", f.Version, v.Version))
+	}
 	// Every refusal comes before the confirmation is asked for, so nobody
 	// fills in a file for a plan that can never be applied.
 	creds, err := env.credentials(st)
@@ -58,35 +61,6 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	e.Redactor = creds.set.Redactor()
 	if err := e.CheckPlan(ctx, v); err != nil {
 		return fmt.Errorf("apply: %w", err)
-	}
-	var accept *review.Acceptance
-	switch {
-	case f.AcceptFile != "":
-		data, err := os.ReadFile(f.AcceptFile)
-		if err != nil {
-			return fmt.Errorf("apply: reading the acceptance file: %w", err)
-		}
-		a, err := review.ParseAcceptance(data)
-		if err != nil {
-			return messages.ValidationFailed(fmt.Errorf("apply: %w", err))
-		}
-		accept = &a
-	case !env.Interactive:
-		if e.Steps, err = env.Steps(creds.set); err != nil {
-			return err
-		}
-		if err := e.CheckPlanSteps(ctx, v); err != nil {
-			return err
-		}
-		template := filepath.Join(env.Workspace.ArtifactsDir(), v.Dir, review.AcceptanceTemplateFile)
-		if _, err := os.Stat(template); errors.Is(err, os.ErrNotExist) {
-			return messages.ValidationFailed(fmt.Errorf("apply: %s is missing; run plan again, which writes a new version with every file",
-				displayPath(template)))
-		} else if err != nil {
-			return err
-		}
-		return awaitingInput(fmt.Errorf("apply: plan v%d needs a confirmation: fill in %s and give it with --accept-file",
-			v.Version, displayPath(template)))
 	}
 
 	report, err := runChecks(ctx, env, creds, preflight.All, true)
@@ -136,19 +110,12 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return stopped()
 	}
 	c := review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: report.Operator.AccountID, ActiveOrgAdmin: report.Operator.ActiveOrgAdmin}
-	if accept != nil {
-		c.Via = review.ViaFile
-		if c.Accepted, err = accept.Accept(v.Plan, v.Hash); err != nil {
-			return out.emit(env, messages.ValidationFailed(fmt.Errorf("apply: %w", err)))
-		}
+	c.Accepted, err = acceptWarnings(ctx, env, v, f.AcceptFile)
+	if err != nil {
+		return out.emit(env, err)
 	}
-	if env.Interactive {
-		if accept == nil {
-			c.Via = review.ViaPrompt
-			if c.Accepted, err = askReasons(ctx, env, v); err != nil {
-				return out.emit(env, err)
-			}
-		}
+	switch {
+	case env.Interactive:
 		yes, err := askToApply(ctx, env, v, c.AccountID)
 		if err != nil {
 			return out.emit(env, err)
@@ -163,6 +130,13 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 			}
 			return out.emit(env, nil)
 		}
+		c.Via = review.ViaPrompt
+	case f.Version != 0:
+		c.Via = review.ViaVersion
+	case f.AcceptFile != "":
+		c.Via = review.ViaFile
+	default:
+		return out.emit(env, awaitingInput(fmt.Errorf("apply: confirm plan v%d with --version %d or --accept-file PATH when running without a terminal", v.Version, v.Version)))
 	}
 	c.At = env.Now()
 	if interrupted(env) {
@@ -207,23 +181,57 @@ func requiredChecksError(command string, report preflight.Report, required []pre
 		command, count(len(titles), "check"), strings.Join(titles, ", "), command, again)
 }
 
-// askReasons asks for a reason for each warning of the plan, as the
-// acceptance file would give it.
-func askReasons(ctx context.Context, env *Env, v *engine.PlanVersion) ([]review.Accepted, error) {
-	var warnings []messages.Message
+func acceptWarnings(ctx context.Context, env *Env, v *engine.PlanVersion, override string) ([]review.Accepted, error) {
+	path := override
+	if path == "" {
+		path = filepath.Join(env.Workspace.ArtifactsDir(), v.Dir, review.AcceptanceTemplateFile)
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) && override == "" {
+		return nil, messages.ValidationFailed(fmt.Errorf("apply: %s is missing; run plan again or supply --accept-file", displayPath(path)))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("apply: reading the acceptance file: %w", err)
+	}
+	a, err := review.ParseAcceptance(data)
+	if err != nil {
+		return nil, messages.ValidationFailed(fmt.Errorf("apply: %s: %w", displayPath(path), err))
+	}
+	accepted, err := a.Accept(v.Plan, v.Hash)
+	if override == "" && errors.Is(err, review.ErrMissingReasons) {
+		if !env.Interactive {
+			return nil, awaitingInput(fmt.Errorf("apply: fill in the missing warning reasons in %s and run apply --version %d: %w", displayPath(path), v.Version, err))
+		}
+		if err := askMissingReasons(ctx, env, v, &a); err != nil {
+			return nil, err
+		}
+		accepted, err = a.Accept(v.Plan, v.Hash)
+	}
+	if err != nil {
+		return nil, messages.ValidationFailed(fmt.Errorf("apply: %s: %w", displayPath(path), err))
+	}
+	return accepted, nil
+}
+
+// The file's plan identity and warning IDs have already been checked. Keep
+// reasons entered in the file and ask only about the unfinished entries.
+func askMissingReasons(ctx context.Context, env *Env, v *engine.PlanVersion, a *review.Acceptance) error {
+	descriptions := make(map[string]string)
 	for _, m := range v.Plan.Messages {
 		if m.Class == messages.Warning {
-			warnings = append(warnings, m)
+			descriptions[m.ID()] = m.Text
 		}
 	}
-	if len(warnings) == 0 {
-		return nil, nil
-	}
-	qs := make([]tui.Question, len(warnings))
-	for i, m := range warnings {
-		qs[i] = tui.Question{
-			Title:       messages.Clean(m.ID()),
-			Description: messages.Clean(m.Text),
+	var qs []tui.Question
+	var missing []int
+	for i, w := range a.Warnings {
+		if review.IsReason(w.Reason) {
+			continue
+		}
+		missing = append(missing, i)
+		qs = append(qs, tui.Question{
+			Title:       messages.Clean(w.ID),
+			Description: messages.Clean(descriptions[w.ID]),
 			Placeholder: "why this is acceptable",
 			Validate: func(s string) error {
 				if !review.IsReason(s) {
@@ -231,18 +239,17 @@ func askReasons(ctx context.Context, env *Env, v *engine.PlanVersion) ([]review.
 				}
 				return nil
 			},
-		}
+		})
 	}
-	heading := fmt.Sprintf("Accept the %s of plan v%d", messages.Quantity(len(warnings), messages.Warning), v.Version)
+	heading := fmt.Sprintf("Accept the %s of plan v%d", messages.Quantity(len(qs), messages.Warning), v.Version)
 	answers, err := env.Ask(ctx, heading, qs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	accepted := make([]review.Accepted, len(warnings))
-	for i, m := range warnings {
-		accepted[i] = review.Accepted{ID: m.ID(), Reason: answers[i]}
+	for i, index := range missing {
+		a.Warnings[index].Reason = answers[i]
 	}
-	return accepted, nil
+	return nil
 }
 
 // askToApply is the last question before the first write.

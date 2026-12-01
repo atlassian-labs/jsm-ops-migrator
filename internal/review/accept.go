@@ -19,6 +19,10 @@ import (
 // exactly once, with a reason.
 var ErrAcceptance = errors.New("the acceptance file does not accept this plan")
 
+// ErrMissingReasons means the file matches the plan and all its warning IDs.
+// The operator can complete the blank reasons without rebuilding the file.
+var ErrMissingReasons = fmt.Errorf("%w: accepted without a reason", ErrAcceptance)
+
 // Acceptance is the file a non-interactive apply reads instead of asking: the
 // plan version it is for, and a reason for each of that version's warnings.
 type Acceptance struct {
@@ -130,14 +134,19 @@ func (a Acceptance) Accept(p Plan, hash string) ([]Accepted, error) {
 		{"not accepted", missing},
 		{"not a warning of this plan", unknown},
 		{"accepted twice", twice},
-		{"accepted without a reason", noReason},
 	} {
 		if len(l.ids) > 0 {
 			problems = append(problems, l.what+": "+listIDs(l.ids))
 		}
 	}
 	if len(problems) > 0 {
+		if len(noReason) > 0 {
+			problems = append(problems, "accepted without a reason: "+listIDs(noReason))
+		}
 		return nil, fmt.Errorf("%w: %s", ErrAcceptance, strings.Join(problems, "; "))
+	}
+	if len(noReason) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrMissingReasons, listIDs(noReason))
 	}
 	return out, nil
 }
@@ -164,7 +173,7 @@ func listIDs(ids []string) string {
 func AcceptanceTemplate(p Plan, hash string) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Acceptance file for plan v%d. Give a reason for every warning, then run:\n", p.Version)
-	b.WriteString("#   jsm-ops-migrator apply --accept-file <this file>\n")
+	fmt.Fprintf(&b, "#   jsm-ops-migrator apply --version %d\n", p.Version)
 	b.WriteString("# It accepts only this plan version: a new version needs a new file.\n")
 	for _, r := range p.Reads {
 		if r.Valid(r.Side) {

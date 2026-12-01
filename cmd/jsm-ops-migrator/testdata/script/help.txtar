@@ -9,3 +9,25 @@ stdout '^  pause '
 
 exec jsm-ops-migrator --help
 stdout 'Available Commands'
+
+# The operator guides ship in the binary and work before login.
+env JSM_OPS_MIGRATOR_WORKSPACE=$WORK/no-workspace
+exec jsm-ops-migrator docs
+stdout '^# Migration domains$'
+stdout 'jsm-ops-migrator docs user-notifications'
+exec jsm-ops-migrator docs --help
+stdout '^  users '
+stdout '^  user-notifications '
+exec jsm-ops-migrator docs users
+stdout '^# Users$'
+stdout '^## Resume user access$'
+exec jsm-ops-migrator docs user-notifications
+stdout '^# User notifications$'
+exec jsm-ops-migrator docs commands
+stdout '^# Command reference$'
+exec jsm-ops-migrator docs review-user-mappings
+stdout '^# Review and approve user mappings$'
+exec jsm-ops-migrator docs users --output json
+stdout '"topic": *"users"'
+stdout '"markdown": *"# Users'
+! exists $WORK/no-workspace

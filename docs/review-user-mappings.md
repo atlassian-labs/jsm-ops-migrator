@@ -2,6 +2,8 @@
 
 Use this guide to check which Atlassian account each PagerDuty user should map to. The plan exports one row per PagerDuty user, including users the tool could not match and users excluded by policy. Keeping all the rows lets the approver account for everyone. Approval saves the decisions locally. Sending invitations or changing site access is a separate operation.
 
+Choose the user provisioning policy before exporting the CSV. It determines whether accepting a row records a review decision, verifies access, or authorizes an invitation when you apply. [User provisioning policies and proposals](domains/users.md#choose-who-provisions-access)
+
 ## 1. Export the proposed mappings
 
 Use the same workspace throughout. If you previously used `--workspace`, set `WORKSPACE` to that directory. The example below uses the CLI default. If you are testing from a source checkout, build with `go build -o ./jsm-ops-migrator ./cmd/jsm-ops-migrator` and use `./jsm-ops-migrator` for the commands below.
@@ -18,16 +20,12 @@ Read the plan version and review directory printed by `plan`. Resolve any blocke
 
 ## 2. Edit the last column on every user row
 
-In this example the plan is v1. Set `VERSION` to the number from your own output, then make a working copy.
+Open the generated `mapping.csv` in a text editor or spreadsheet and save your decisions in place. For example, if the printed plan is v1:
 
 ```sh
-VERSION=1
-PLAN_DIR="$WORKSPACE/artifacts/plans/v$VERSION"
-REVIEWED="$PLAN_DIR/reviewed-mapping.csv"
-cp -i "$PLAN_DIR/mapping.csv" "$REVIEWED"
+PLAN_DIR="$WORKSPACE/artifacts/plans/v1"
+nvim "$PLAN_DIR/mapping.csv"
 ```
-
-You can rename or move the working copy. Open it in a text editor or spreadsheet.
 
 | Row | What to do |
 | --- | --- |
@@ -38,7 +36,7 @@ You can rename or move the working copy. Open it in a text editor or spreadsheet
 | What you see in `proposed_action` | What to check | Example decision to type |
 | --- | --- | --- |
 | `map_existing` | The PagerDuty email matches an active Atlassian account with JSM access on the destination site. Confirm the proposed account ID belongs to the person. | `accept` if correct |
-| `propose_access` | The email matches an active account that needs JSM access on the destination site. Accepting approves the proposed mapping for this plan. | `accept` if intended |
+| `propose_access` | The email matches an active account that needs JSM access on the destination site. Review-only plans record the decision. In a non-SCIM plan, accepting authorizes an emailed invitation to grant access and can consume an agent seat. | `accept` if intended |
 | `review_directory_miss` | No directory user matched this email. Confirm the person's Atlassian login email. | `defer` while you check |
 | `propose_invite` in a non-SCIM provisioning plan | Confirm the email should receive an invitation to the destination JSM site. An approved invitation can consume an agent seat. | `accept` to authorize the invitation |
 | `identity_provider` in a SCIM provisioning plan | Ask your identity provider administrator to provision JSM access, then run `plan` again. | `defer` while access is pending |
@@ -62,10 +60,10 @@ Save as UTF-8 CSV. Comma and semicolon separators are supported. In a spreadshee
 An active organization admin runs this in the original workspace with their own Atlassian email and API token. Someone else can prepare the CSV. If a different admin approves it, supply that admin's credentials through `JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL` and `JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN` for the approval command. The workspace also needs the destination organization API key. A scoped personal token needs access to Jira's current-user endpoint. [Jira current-user API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-myself/#api-rest-api-3-myself-get)
 
 ```sh
-jsm-ops-migrator plan approve-mappings --workspace "$WORKSPACE" --version "$VERSION" --csv "$REVIEWED"
+jsm-ops-migrator plan approve-mappings --workspace "$WORKSPACE"
 ```
 
-If the CLI reports an invalid decision, use the record number to find the row in your CSV and choose one listed value. If the version is stale or the file’s plan identifier differs, copy `mapping.csv` from the latest plan directory and review its proposals again. A previous export can have the same users and still belong to a different plan.
+The workspace supplies its latest saved version and that version's `mapping.csv`. Use `--version 1` to require v1 to still be current, or `--csv reviewed.csv` if someone prepared a separate file. If the CLI reports an invalid decision, use the record number to find the row and choose one listed value. If the plan changed, review the latest directory's CSV. Even identical user rows can belong to different plans.
 
 ## 4. Check the receipt
 
@@ -75,4 +73,4 @@ cat "$PLAN_DIR/mapping-approval.json"
 
 Check that `plan_version` matches the version you approved and `plan_hash` matches the second cell in row 1 of your reviewed CSV. Check `approved_by` for the admin's account ID and `approved_at` for the time. Under `decisions`, check each PagerDuty user ID and its decision. An accepted existing account includes its destination account ID. For an approved invitation to a previously unmatched login, `apply` obtains the account ID from the invitation response.
 
-Repeating the same approval with the same admin preserves the receipt. Before apply starts, a different decision or approver adds the earlier revision to `previous_approvals`. A new plan version needs its own review.
+Apply uses the recorded approval. If you edit the CSV again, rerun `plan approve-mappings` before applying. Repeating the same approval with the same admin preserves the receipt. A different decision or approver adds the earlier revision to `previous_approvals`. A new plan version needs its own review.

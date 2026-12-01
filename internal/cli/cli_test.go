@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -69,7 +70,7 @@ func entries(t *testing.T, dir string) []string {
 	return names
 }
 
-func TestHelpListsTheFiveCommands(t *testing.T) {
+func TestHelpListsTheCommands(t *testing.T) {
 	dir := inTempDir(t)
 	r := run(t, defaultBodies(), Options{})
 	if r.code != ExitOK {
@@ -83,7 +84,7 @@ func TestHelpListsTheFiveCommands(t *testing.T) {
 	}
 	slices.Sort(listed)
 	// cobra's template always lists its help command.
-	if want := []string{"apply", "help", "login", "pause", "plan", "resume"}; !slices.Equal(listed, want) {
+	if want := []string{"apply", "docs", "help", "login", "pause", "plan", "resume"}; !slices.Equal(listed, want) {
 		t.Errorf("commands = %v, want %v", listed, want)
 	}
 	if len(entries(t, dir)) != 0 {
@@ -91,16 +92,46 @@ func TestHelpListsTheFiveCommands(t *testing.T) {
 	}
 }
 
+func TestDocsNormalizesWindowsLineEndings(t *testing.T) {
+	const embedded = "# Users\r\n\r\nRead the guide.\r\n"
+	const want = "# Users\n\nRead the guide.\n"
+	for _, format := range outputValues {
+		t.Run(format, func(t *testing.T) {
+			r := runner{global: globalFlags{output: format}}
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			if err := r.showGuide("users", embedded)(cmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			if format == string(OutputJSON) {
+				var guide struct{ Markdown string }
+				if err := json.Unmarshal(out.Bytes(), &guide); err != nil {
+					t.Fatal(err)
+				}
+				got = guide.Markdown
+			}
+			if got != want {
+				t.Errorf("guide = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	dir := inTempDir(t)
 	for _, args := range [][]string{
 		{"frobnicate"},
+		{"docs", "unknown-topic"},
+		{"docs", "users", "extra"},
 		{"plan", "--frob"},
 		{"plan", "--output", "xml"},
 		{"plan", "--log-level", "loud"},
 		{"plan", "--only", "both"},
 		{"login", "extra"},
 		{"apply", "--clear"},
+		{"apply", "--version", "0"},
 	} {
 		r := run(t, defaultBodies(), Options{}, args...)
 		if r.code != ExitUsage {
