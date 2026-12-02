@@ -316,3 +316,63 @@ func TestCleanWithRemovesKnownSecrets(t *testing.T) {
 		t.Error("CleanWith(nil) is not Clean")
 	}
 }
+
+// A run that was paused, or that waits for something outside the tool,
+// stops short without a failure: it exits as a partial run does, so a script
+// sees that work is left, and it is told apart from one, so the operator is
+// not shown an error. Only Unfinished marks it.
+func TestUnfinishedIsAPartialRunThatDidNotFail(t *testing.T) {
+	stop := messages.Unfinished(errors.New("run r-1 was paused"))
+	if code, ok := messages.ExitCodeOf(stop); !ok || code != messages.ExitPartial {
+		t.Errorf("ExitCodeOf = %d, %v, want ExitPartial", code, ok)
+	}
+	if !messages.IsUnfinished(stop) || !messages.IsUnfinished(fmt.Errorf("apply: %w", stop)) {
+		t.Error("a stop, or one that another error wraps, is not seen as unfinished")
+	}
+	if stop.Error() != "run r-1 was paused" {
+		t.Errorf("the stop says %q", stop.Error())
+	}
+	for name, err := range map[string]error{
+		"a partial run with failures": messages.PartiallyComplete(errors.New("1 of 2 items are not done")),
+		"a blocked plan":              messages.Blocked(errors.New("blocked")),
+		"an error from elsewhere":     errors.New("boom"),
+		"no error":                    nil,
+	} {
+		if messages.IsUnfinished(err) {
+			t.Errorf("%s counts as unfinished", name)
+		}
+	}
+	if messages.Unfinished(nil) != nil {
+		t.Error("Unfinished(nil) is not nil")
+	}
+}
+
+// A stop that is joined with a failure is a failure: a command that could
+// not write its result, or could not clean up, did not end as a pause does,
+// even though the run it made was paused. Only an error whose every cause is
+// such a stop counts as one.
+func TestAStopJoinedWithAFailureIsNotUnfinished(t *testing.T) {
+	stop := messages.Unfinished(errors.New("run r-1 was paused"))
+	failed := errors.New("write /dev/stdout: file already closed")
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"a stop joined with a write error":       {errors.Join(stop, failed), false},
+		"a write error joined with a stop":       {errors.Join(failed, stop), false},
+		"two causes in one message":              {fmt.Errorf("%w; %w", stop, failed), false},
+		"a stop joined with a partial run":       {errors.Join(stop, messages.PartiallyComplete(errors.New("1 failed"))), false},
+		"a wrapped join of a stop and a failure": {fmt.Errorf("apply: %w", errors.Join(stop, failed)), false},
+		"two stops":                              {errors.Join(stop, messages.Unfinished(errors.New("run r-2 was paused"))), true},
+		"a join of one stop":                     {errors.Join(stop), true},
+		"a wrapped stop":                         {fmt.Errorf("apply: %w", stop), true},
+	} {
+		if got := messages.IsUnfinished(c.err); got != c.want {
+			t.Errorf("%s: IsUnfinished = %v, want %v", name, got, c.want)
+		}
+	}
+	// The exit code is the stop's either way: the run is still unfinished.
+	if code, ok := messages.ExitCodeOf(errors.Join(stop, failed)); !ok || code != messages.ExitPartial {
+		t.Errorf("ExitCodeOf = %d, %v, want ExitPartial", code, ok)
+	}
+}

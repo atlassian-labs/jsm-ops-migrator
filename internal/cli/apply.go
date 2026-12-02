@@ -408,14 +408,24 @@ func runError(r *runOutput, resume string) error {
 	if r.Counts == nil {
 		return messages.PartiallyComplete(fmt.Errorf("the journal of run %s could not be read, so what it did is not known", r.ID))
 	}
+	stopped := fmt.Errorf("run %s was %s after %d of %d items; run '%s' to finish it",
+		r.ID, r.State, r.Counts.Total-r.Counts.Pending, r.Counts.Total, resume)
 	switch {
-	case r.State == review.Interrupted && r.Counts.Pending == 0 && r.Counts.Unknown > 0:
+	case r.State != review.Completed && r.Counts.Unknown > 0:
+		// The write may have taken effect, so the lookup comes before
+		// anything else, whatever stopped the run and whatever still waits.
 		return messages.PartiallyComplete(fmt.Errorf("%s an unknown outcome, so run %s is unfinished; "+
 			"run '%s' to look them up before anything else",
 			count(r.Counts.Unknown, "call")+have(r.Counts.Unknown), r.ID, resume))
+	case r.State != review.Completed && r.Counts.Failed > 0:
+		// A write failed before the run stopped: the stop does not make
+		// that less of an error.
+		return messages.PartiallyComplete(stopped)
 	case r.State != review.Completed:
-		return messages.PartiallyComplete(fmt.Errorf("run %s was %s after %d of %d items; run '%s' to finish it",
-			r.ID, r.State, r.Counts.Total-r.Counts.Pending, r.Counts.Total, resume))
+		// Paused on request, or waiting for something outside the tool,
+		// with no write unresolved: nothing failed, so this is not reported
+		// as an error.
+		return messages.Unfinished(stopped)
 	case r.Counts.Done < r.Counts.Total:
 		return messages.PartiallyComplete(fmt.Errorf("%d of %d items are not done (%s); see %s",
 			r.Counts.Total-r.Counts.Done, r.Counts.Total, notDone(*r.Counts), displayPath(r.Record)))

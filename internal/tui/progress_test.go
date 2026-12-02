@@ -140,3 +140,73 @@ func TestAccessibleProgressUsesPlainLines(t *testing.T) {
 		t.Fatalf("accessible progress = %q, want %q", out.String(), want)
 	}
 }
+
+// A run that is paused, or that stops at an item, ends its step's line
+// before the step is done. The line keeps its count, and its spinner gives
+// way to a mark that stands still: a frame left on a line that is over
+// would read as work still going on.
+func TestAnUnfinishedTaskEndsItsLineWithAStillMark(t *testing.T) {
+	t.Setenv("ACCESSIBLE", "")
+	for _, c := range []struct {
+		name          string
+		flagged       int
+		start, finish string
+	}{
+		{"nothing needs attention", 0, MarkSkipped + " teams ", "  25%  1/4"},
+		{"an item needs attention", 1, MarkCaution + " teams ", "  25%  1/4  1 needs attention"},
+	} {
+		var out bytes.Buffer
+		p := NewProgress(NewScreen(&out, NewTheme(true, false)))
+		p.Update("teams", 1, 4, c.flagged)
+		p.Close()
+		got := LastLines(out.String(), 5)
+		if len(got) != 1 || !strings.HasPrefix(got[0], c.start) || !strings.HasSuffix(got[0], c.finish) {
+			t.Errorf("%s: the line left on the screen is %q, want %q ... %q", c.name, got, c.start, c.finish)
+			continue
+		}
+		for _, frame := range spinner.MiniDot.Frames {
+			if strings.Contains(got[0], frame) {
+				t.Errorf("%s: a spinner's frame is left on %q", c.name, got[0])
+			}
+		}
+	}
+	// While the task goes on, the spinner is still there.
+	var out bytes.Buffer
+	p := NewProgress(NewScreen(&out, NewTheme(true, false)))
+	p.Update("teams", 1, 4, 0)
+	if !strings.Contains(out.String(), spinner.MiniDot.Frames[0]+" teams ") {
+		t.Errorf("no spinner on a task that is not done: %q", out.String())
+	}
+	p.Close()
+}
+
+// A run goes on to the next step while an item of the one before still
+// waits. The line of that step ends there, as it does at Close, so it gets
+// its still mark there too.
+func TestAStepLeftUnfinishedForTheNextEndsWithAStillMark(t *testing.T) {
+	t.Setenv("ACCESSIBLE", "")
+	for _, c := range []struct {
+		name          string
+		flagged       int
+		start, finish string
+	}{
+		{"an item needs attention", 1, MarkCaution + " users ", "  50%  1/2  1 needs attention"},
+		{"nothing needs attention", 0, MarkSkipped + " users ", "  50%  1/2"},
+	} {
+		var out bytes.Buffer
+		p := NewProgress(NewScreen(&out, NewTheme(true, false)))
+		p.Update("users", 1, 2, c.flagged)
+		p.Update("teams", 3, 3, 0)
+		p.Close()
+		got := LastLines(out.String(), 5)
+		if len(got) != 2 || !strings.HasPrefix(got[0], c.start) || !strings.HasSuffix(got[0], c.finish) || !strings.HasPrefix(got[1], MarkGood+" teams ") {
+			t.Errorf("%s: the lines left on the screen are %q, want %q ... %q, then the next step done", c.name, got, c.start, c.finish)
+			continue
+		}
+		for _, frame := range spinner.MiniDot.Frames {
+			if strings.Contains(got[0], frame) {
+				t.Errorf("%s: a spinner's frame is left on %q", c.name, got[0])
+			}
+		}
+	}
+}

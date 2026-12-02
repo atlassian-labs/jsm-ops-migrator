@@ -168,7 +168,7 @@ func executeOnce(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		writeError(stderr, r.errorLook(), r.failure)
 		return ExitUsage, r
 	}
-	r.failure = errorLines(err)
+	r.failure, r.unfinished = errorLines(err), messages.IsUnfinished(err)
 	if !r.rendered {
 		opts.RenderError(stdout, stderr, r.errorLook(), r.global.output == string(OutputJSON), err)
 	}
@@ -176,9 +176,26 @@ func executeOnce(ctx context.Context, args []string, stdin io.Reader, stdout, st
 }
 
 // renderError prints the error that stopped a command: what each of its
-// layers says, on a line of its own.
+// layers says, on a line of its own. A run that stopped before its end
+// without a failure, paused or waiting, is not announced as an error: the
+// operator asked for the pause, and the wait is what the run is for.
 func renderError(_, stderr io.Writer, look tui.Theme, _ bool, err error) {
+	if messages.IsUnfinished(err) {
+		writeStop(stderr, look, errorLines(err))
+		return
+	}
 	writeError(stderr, look, errorLines(err))
+}
+
+// writeStop prints the lines of a stop that is no failure. On a terminal
+// the mark of something left to do comes first, as on the run's own line,
+// and the lines after the first start under its words.
+func writeStop(w io.Writer, look tui.Theme, lines []string) {
+	head, margin := "", ""
+	if look.Rich() {
+		head, margin = look.Mark(tui.Caution, tui.MarkCaution)+" ", "  "
+	}
+	_, _ = io.WriteString(w, head+strings.Join(lines, "\n"+margin)+"\n")
 }
 
 // writeError prints the lines of an error after "Error:". On a terminal the
@@ -315,6 +332,7 @@ type runner struct {
 	rendered   bool   // the wrapper already printed the command's error
 	summary    []string
 	failure    []string // the lines of the error that stopped the command
+	unfinished bool     // that error is a stop without a failure; see messages.Unfinished
 
 	// wantMenu is set when jsm-ops-migrator runs without a command in a
 	// terminal.
