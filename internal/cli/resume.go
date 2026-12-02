@@ -12,6 +12,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
 )
 
 // runResume continues the unfinished run on its own plan version, from the
@@ -148,8 +149,30 @@ func runPause(ctx context.Context, env *Env, _ PauseFlags) error {
 	if env.Output == OutputJSON {
 		return writeJSON(env.Stdout, out)
 	}
-	_, err = io.WriteString(env.Stdout, strings.Join(lines, "\n")+"\n")
+	_, err = io.WriteString(env.Stdout, pauseText(env, out, lines))
 	return err
+}
+
+// pauseText is what pause prints for a person: its first line says what it
+// did and carries the mark for that, done when it asked a run to pause and
+// the dash of what did not run when there was none to ask. The other lines
+// are about the run, under the words of the first. On a terminal each is
+// wrapped at its width, with a command it names kept whole.
+func pauseText(env *Env, o pauseOutput, lines []string) string {
+	tone, mark := tui.Muted, tui.MarkSkipped
+	if o.Requested {
+		tone, mark = tui.Good, tui.MarkGood
+	}
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			// A blank where the mark would be puts the line under the
+			// first one's words.
+			tone, mark = tui.Plain, " "
+		}
+		b.WriteString(env.marked(tone, mark, line) + "\n")
+	}
+	return b.String()
 }
 
 // pauseOutput is what pause reports. Run is the latest run, as state.db
