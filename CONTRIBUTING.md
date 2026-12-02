@@ -5,6 +5,8 @@ Thank you for considering a contribution to jsm-ops-migrator! Pull requests, iss
 * Add tests for new features and bug fixes
 * Follow the existing style
 * Separate unrelated changes into multiple pull requests
+* When a CLI command or flag changes, update its built-in help and the [command reference](docs/commands.md).
+* When a domain gains migration behavior, update the [domain index](docs/domains/README.md) and its guide. Embed each new guide in `docs/guides.go` and register its topic in `internal/cli/docs.go` so it ships with `jsm-ops-migrator docs`. Describe what the CLI fills in, what the operator decides, and how to verify the result. Put domain-specific recovery commands, example item keys and the effect on dependent work in that guide. [User recovery examples](docs/domains/users.md#resume-user-access)
 
 See the existing issues for things to start contributing.
 

@@ -1,0 +1,19 @@
+// Package docs embeds the operator guides so the CLI ships the documentation for its version.
+package docs
+
+import _ "embed"
+
+//go:embed domains/README.md
+var Domains string
+
+//go:embed domains/users.md
+var Users string
+
+//go:embed domains/user-notifications.md
+var UserNotifications string
+
+//go:embed commands.md
+var Commands string
+
+//go:embed review-user-mappings.md
+var ReviewUserMappings string

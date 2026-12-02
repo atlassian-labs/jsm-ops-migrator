@@ -254,7 +254,7 @@ func describeMenu(s MenuState) (lines []string, selected string) {
 		return append(lines, "Choose Plan to refresh the review files for this workspace."), "plan"
 	case p.NeedsMappingApproval:
 		return append(lines, fmt.Sprintf("Plan v%d needs mapping approval. Review %s.", p.Version, displayPath(filepath.Join(p.Dir, "mapping.csv"))),
-			fmt.Sprintf("Quit the menu and run jsm-ops-migrator plan approve-mappings --version %d --csv <reviewed.csv> with the same workspace.", p.Version)), tui.QuitKey
+			"Quit the menu and run jsm-ops-migrator plan approve-mappings with the same workspace."), tui.QuitKey
 	default:
 		return append(lines,
 			fmt.Sprintf("Plan v%d is ready: %s, %s to accept", p.Version, count(p.Changes, "change"), count(p.Warnings, "warning")),
