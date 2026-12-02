@@ -21,14 +21,14 @@ cp $W/plans/v2/mapping.csv reviewed.csv
 review-all reviewed.csv defer P2
 exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
 ! exec jsm-ops-migrator apply --non-interactive
-stderr 'confirm plan v2 with --version 2'
+stderr 'Confirm plan v2 with --version 2'
 ! exec jsm-ops-migrator apply --version 1 --accept-file $W/plans/v2/acceptance-template.yaml
-stderr 'requested plan v1, but the latest plan is v2'
+stderr 'Requested plan v1, but the latest plan is v2'
 ! exists $W/plans/v2/confirmation.md
 ! exists $W/runs
 env TEST_JSM_SEATS=0
 ! exec jsm-ops-migrator apply --accept-file $W/plans/v2/acceptance-template.yaml
-stderr 'approved invitations need 1 JSM agent seats, but only 0 remain'
+stderr 'Approved invitations need 1 JSM agent seats, but only 0 remain'
 ! exists $W/runs
 ! exec jsm-ops-migrator apply --user-provisioning scim --accept-file $W/plans/v2/acceptance-template.yaml
 stderr 'require --user-provisioning non-scim'

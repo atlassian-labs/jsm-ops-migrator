@@ -82,7 +82,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 				return cmd.Help()
 			}
 			r.wantMenu = true
-			r.rootFlags = cmd.Flags()
+			r.flags = cmd.Flags()
 			return nil
 		},
 		// No Args here: cobra's default check for the root is what reports an
@@ -101,7 +101,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 	pf.BoolVar(&r.global.nonInteractive, "non-interactive", false, "never prompt; take every answer from flags or environment variables")
 	pf.StringVar(&r.global.output, "output", string(OutputText), "output format: text or json")
 	pf.StringVar(&r.global.logLevel, "log-level", "warn", "log level: debug, info, warn or error")
-	pf.BoolVar(&r.global.noColor, "no-color", false, "disable colored output")
+	pf.BoolVar(&r.global.noColor, "no-color", false, "disable colored output (also off when NO_COLOR is set)")
 	for _, k := range configKeys {
 		pf.String(k.flag, "", k.usage)
 	}
@@ -270,4 +270,4 @@ func envVarHelp() string {
 	return strings.Join(lines, "\n")
 }
 
-func notImplemented(command string) error { return fmt.Errorf("%s: %w", command, ErrNotImplemented) }
+func notImplemented(command string) error { return fmt.Errorf("%s is %w", command, ErrNotImplemented) }

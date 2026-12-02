@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,9 +57,10 @@ type Options struct {
 	// pre-flight checks passed. Nil means engine.Placeholders.
 	NewSteps func(env *Env, creds credentials.Set) ([]engine.Step, error)
 	// RenderError prints an error that stopped a command. The default writes
-	// "Error: <message>" to stderr, so stdout carries only what a command
-	// renders.
-	RenderError func(stdout, stderr io.Writer, jsonOutput bool, err error)
+	// "Error: " and what each layer of the error says, a line each, to
+	// stderr, so stdout carries only what a command renders. look is how
+	// stderr is dressed: with a mark and color when it is a terminal.
+	RenderError func(stdout, stderr io.Writer, look tui.Theme, jsonOutput bool, err error)
 	// Interrupts delivers Ctrl+C. main passes os.Interrupt; nil disables it.
 	Interrupts <-chan os.Signal
 	// ForceExit ends the process. It runs on the Ctrl+C that comes after the
@@ -84,11 +86,16 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 // mode is on.
 type hooks struct {
 	isTerminal func(any) bool
-	menu       func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []string, items []tui.MenuItem, selected string) (string, error)
+	menu       func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
 	accessible func() bool
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
 }
+
+// linesOnly is tui.LinesOnly as a command sees it, through the seam tests
+// have for the accessible mode: true in that mode and on a terminal that
+// knows no escape sequences.
+func (h hooks) linesOnly() bool { return h.accessible() || tui.DumbTerminal() }
 
 func defaultHooks() hooks {
 	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose}
@@ -113,6 +120,9 @@ func executeWith(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	}
 	code, r := executeOnce(ctx, args, stdin, stdout, stderr, opts, b, h)
 	if !r.wantMenu {
+		if code == ExitOK {
+			r.hintNext(ctx)
+		}
 		return code
 	}
 	return runMenu(ctx, args, r, stdin, stdout, stderr, opts, b, h)
@@ -147,18 +157,69 @@ func executeOnce(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	if !r.started {
 		// Anything that fails before a command body starts is a usage error:
 		// an unknown command or flag, a bad flag value or an extra argument.
-		_, _ = fmt.Fprintf(stderr, "Error: %s\n", credentials.RedactText(err.Error()))
-		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", cmd.CommandPath())
+		r.failure = []string{credentials.RedactText(err.Error()), fmt.Sprintf("Run '%s --help' for usage.", cmd.CommandPath())}
+		writeError(stderr, r.errorLook(), r.failure)
 		return ExitUsage, r
 	}
+	r.failure = errorLines(err)
 	if !r.rendered {
-		opts.RenderError(stdout, stderr, r.global.output == string(OutputJSON), err)
+		opts.RenderError(stdout, stderr, r.errorLook(), r.global.output == string(OutputJSON), err)
 	}
 	return exitCode(err), r
 }
 
-func renderError(_, stderr io.Writer, _ bool, err error) {
-	_, _ = fmt.Fprintf(stderr, "Error: %s\n", credentials.RedactText(err.Error()))
+// renderError prints the error that stopped a command: what each of its
+// layers says, on a line of its own.
+func renderError(_, stderr io.Writer, look tui.Theme, _ bool, err error) {
+	writeError(stderr, look, errorLines(err))
+}
+
+// writeError prints the lines of an error after "Error:". On a terminal the
+// mark of a failure comes first, in its color, and the lines after the
+// first start under its words, so the error stands out from what the
+// command printed before it.
+func writeError(w io.Writer, look tui.Theme, lines []string) {
+	head, margin := "Error:", ""
+	if look.Rich() {
+		head, margin = look.Mark(tui.Bad, tui.MarkBad)+" "+look.Paint(tui.Bad, head), "  "
+	}
+	_, _ = io.WriteString(w, head+" "+strings.Join(lines, "\n"+margin)+"\n")
+}
+
+// errorLines is err as the operator reads it: the words of each layer as a
+// line (see messages.Layers), redacted.
+func errorLines(err error) []string {
+	whole := err.Error()
+	// The redactor reads a text by what stands before and after each colon,
+	// so it is given the text whole, as the layers built it: a line of it
+	// read alone can look like a secret with its label, and a secret's label
+	// and value can be two layers. A text that had something to hide stays
+	// on one line; the lines of one that had not hold nothing more than it.
+	if redacted := credentials.RedactText(whole); redacted != whole {
+		return []string{redacted}
+	}
+	lines := messages.Layers(err)
+	if len(lines) == 0 {
+		return []string{whole}
+	}
+	for i, line := range lines {
+		lines[i] = startUpper(line)
+	}
+	return lines
+}
+
+// startUpper starts a line with a capital when its first word is a plain
+// one. A file name, a flag or a setting keeps its spelling, as plan.json,
+// --site and pagerduty_region do.
+func startUpper(s string) string {
+	n := 0
+	for n < len(s) && s[n] >= 'a' && s[n] <= 'z' {
+		n++
+	}
+	if n == 0 || (n < len(s) && !strings.ContainsRune(" ,:;", rune(s[n]))) {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func exitCode(err error) int {
@@ -243,12 +304,17 @@ type runner struct {
 	stderr     io.Writer
 	interrupts *interrupter
 	started    bool
-	rendered   bool // the wrapper already printed the command's error
+	ran        string // the command that ran, as its commandSpec names it
+	rendered   bool   // the wrapper already printed the command's error
 	summary    []string
+	failure    []string // the lines of the error that stopped the command
 
-	// Set when jsm-ops-migrator runs without a command in a terminal.
-	wantMenu  bool
-	rootFlags *pflag.FlagSet
+	// wantMenu is set when jsm-ops-migrator runs without a command in a
+	// terminal.
+	wantMenu bool
+	// flags are those of the command that ran, the root's for the menu:
+	// what the workspace's status is read with.
+	flags *pflag.FlagSet
 
 	global globalFlags
 	login  LoginFlags
@@ -281,7 +347,7 @@ var (
 // wrap prepares the workspace, logger, config and Env, then runs the body.
 func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
-		r.started = true
+		r.started, r.ran, r.flags = true, spec.name, cmd.Flags()
 		r.interrupts.setGraceful(spec.graceful)
 
 		dir, err := r.workspaceDir()
@@ -294,7 +360,7 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			return err
 		}
 		if errors.Is(err, store.ErrWorkspaceNotFound) && !spec.create {
-			return fmt.Errorf("%w; run 'jsm-ops-migrator login' first", err)
+			return fmt.Errorf("%w; run '%s' first", err, r.command("login"))
 		}
 		if err != nil {
 			return err
@@ -306,18 +372,28 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			defer func() { _ = ws.Unlock() }()
 		}
 
+		// In a terminal the command writes through a screen, which keeps a
+		// spinner or a bar on the bottom line and everything else above it.
+		// Prompts still draw on the terminal itself.
+		var scr *tui.Screen
+		stdout, errOut := r.stdout, r.stderr
+		if r.rich() {
+			scr = tui.NewScreen(r.stdout, tui.NewTheme(true, r.color()))
+			stdout, errOut = scr, scr.Above(r.stderr)
+		}
+
 		// Everything the command writes to stderr, its logs and its final
 		// error included, is also saved in the log file.
-		logFile := newLogFile(ws, spec.name, r.stderr, r.opts.Now())
+		logFile := newLogFile(ws, spec.name, errOut, r.opts.Now())
 		defer func() { _ = logFile.Close() }()
-		stderr := io.MultiWriter(r.stderr, logFile)
+		stderr := io.MultiWriter(errOut, logFile)
 		logger := newLogger(stderr, parseLevel(r.global.logLevel), r.global.output == string(OutputJSON))
 		for _, p := range ws.Tightened() {
 			logger.Warn("tightened permissions so only you can read this file", slog.String("path", p))
 		}
 		renderHere := func(err error) error {
 			if err != nil {
-				r.opts.RenderError(r.stdout, stderr, r.global.output == string(OutputJSON), err)
+				r.opts.RenderError(stdout, stderr, r.errorLook(), r.global.output == string(OutputJSON), err)
 				r.rendered = true
 			}
 			return err
@@ -342,12 +418,15 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			Output:           OutputFormat(r.global.output),
 			Color:            r.color(),
 			Stdin:            r.stdin,
-			Stdout:           r.stdout,
+			Stdout:           stdout,
 			Stderr:           stderr,
+			screen:           scr,
+			linesOnly:        r.interactive() && r.hooks.linesOnly(),
 			Interrupted:      r.interrupts.ch,
 			RequestInterrupt: r.interrupts.interrupt,
 			Now:              r.opts.Now,
 			given:            givenSettings(cmd.Flags()),
+			flagWorkspace:    r.flagWorkspace(),
 			keychain:         r.opts.Keychain,
 			newKeyProvider:   r.opts.NewKeyProvider,
 			newClients:       r.opts.NewClients,
@@ -366,10 +445,27 @@ func (r *runner) interactive() bool {
 	return !r.global.nonInteractive && r.hooks.isTerminal(r.stdin) && r.hooks.isTerminal(r.stdout)
 }
 
-// color is false with --no-color, with --output json, or when stdout is not a
-// terminal.
+// color is false with --no-color, with NO_COLOR set in the environment as
+// https://no-color.org asks, with --output json, when stdout is not a
+// terminal, or when it is one that knows no escape sequences: bold and
+// color are escape sequences too.
 func (r *runner) color() bool {
-	return !r.global.noColor && r.global.output != string(OutputJSON) && r.hooks.isTerminal(r.stdout)
+	return !r.global.noColor && os.Getenv("NO_COLOR") == "" && !tui.DumbTerminal() &&
+		r.global.output != string(OutputJSON) && r.hooks.isTerminal(r.stdout)
+}
+
+// rich is true when the output is for a person at a terminal that can take
+// marks, wrapped columns and lines redrawn in place. A script, a pipe, JSON
+// output, the accessible mode and a terminal that knows no escape sequences
+// get the plain lines, which never change with the terminal.
+func (r *runner) rich() bool {
+	return r.interactive() && r.global.output == string(OutputText) && !r.hooks.linesOnly()
+}
+
+// errorLook is how an error is dressed: as the command's output is, when
+// standard error is a terminal too. One sent to a file gets the words alone.
+func (r *runner) errorLook() tui.Theme {
+	return tui.NewTheme(r.rich() && r.hooks.isTerminal(r.stderr), r.color())
 }
 
 // workspaceDir is --workspace, then JSM_OPS_MIGRATOR_WORKSPACE, then

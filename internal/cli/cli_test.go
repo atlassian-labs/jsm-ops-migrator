@@ -23,6 +23,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
 )
 
 type result struct {
@@ -55,6 +56,15 @@ func inTempDir(t *testing.T) string {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	return dir
+}
+
+// asATerminal makes a test that stands in for a terminal see the same
+// whatever go test itself runs in: a TERM of "dumb" or a NO_COLOR there
+// would otherwise turn the marks or the colors off.
+func asATerminal(t *testing.T) {
+	t.Helper()
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
 }
 
 func entries(t *testing.T, dir string) []string {
@@ -162,7 +172,7 @@ func TestStubBodiesAreNotImplemented(t *testing.T) {
 	inTempDir(t)
 	for _, c := range []string{"login", "plan", "apply", "pause", "resume"} {
 		r := run(t, stubBodies(), Options{}, c)
-		if r.code != ExitError || !strings.Contains(r.stderr, c+": not implemented yet") {
+		if r.code != ExitError || !strings.Contains(r.stderr, capitalize(c)+" is not implemented yet") {
 			t.Errorf("%s: exit %d, stderr %q", c, r.code, r.stderr)
 		}
 	}
@@ -172,7 +182,7 @@ func TestCommandsWithoutAWorkspace(t *testing.T) {
 	dir := inTempDir(t)
 	for _, c := range []string{"apply", "pause", "resume"} {
 		r := run(t, defaultBodies(), Options{}, c)
-		if r.code != ExitError || !strings.Contains(r.stderr, "workspace not found") || !strings.Contains(r.stderr, "jsm-ops-migrator login") {
+		if r.code != ExitError || !strings.Contains(r.stderr, "Workspace not found") || !strings.Contains(r.stderr, "jsm-ops-migrator login") {
 			t.Errorf("%s: exit %d, stderr %q", c, r.code, r.stderr)
 		}
 	}
@@ -236,7 +246,7 @@ func TestLockIsHeldExceptForPause(t *testing.T) {
 	b := stubBodies()
 	b.pause = func(context.Context, *Env, PauseFlags) error { paused = true; return nil }
 	for _, c := range []string{"login", "plan", "apply", "resume"} {
-		if r := run(t, b, Options{}, c); r.code != ExitError || !strings.Contains(r.stderr, "another jsm-ops-migrator command") {
+		if r := run(t, b, Options{}, c); r.code != ExitError || !strings.Contains(r.stderr, "Another jsm-ops-migrator command") {
 			t.Errorf("%s while locked: exit %d, stderr %q", c, r.code, r.stderr)
 		}
 	}
@@ -477,6 +487,23 @@ func TestStderrIsSavedAndRedacted(t *testing.T) {
 	}
 }
 
+// The terminal's copy of an error is colored, and the log file's is not.
+func TestTheLogFileHoldsNoColors(t *testing.T) {
+	dir := inTempDir(t)
+	b := stubBodies()
+	b.plan = func(context.Context, *Env, PlanFlags) error { return errors.New("request failed; try again") }
+	r := runMenuSession(t, b, Options{}, &scriptedMenu{}, "plan")
+	logs := logFiles(t, dir)
+	if len(logs) != 1 {
+		t.Fatalf("log files = %v", logs)
+	}
+	saved, _ := os.ReadFile(logs[0])
+	const want = "✗ Error: Request failed\n  Try again\n"
+	if !strings.Contains(r.stderr, "\x1b[") || tui.Unstyled(r.stderr) != want || string(saved) != want {
+		t.Errorf("stderr %q, log file %q", r.stderr, saved)
+	}
+}
+
 func TestLogFileNamesDoNotCollide(t *testing.T) {
 	dir := inTempDir(t)
 	now := time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
@@ -549,5 +576,47 @@ func TestCtrlCAfterTheCancelForcesTheExit(t *testing.T) {
 	run(t, b, Options{Interrupts: sigs, ForceExit: func() { forced.Store(true) }}, "plan")
 	if !forced.Load() {
 		t.Error("the second Ctrl+C was swallowed")
+	}
+}
+
+// An error is printed by layer, a line each, starting with a capital where
+// the first word is a plain one.
+func TestErrorsArePrintedByLayer(t *testing.T) {
+	applied := errors.New("the plan version was already applied")
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: plan v1 was applied in an earlier run; run plan to plan what changed since", applied),
+			"Error: The plan version was already applied\nPlan v1 was applied in an earlier run\nRun plan to plan what changed since\n"},
+		{fmt.Errorf("%w; see artifacts/plans/v2/risk-queue.md", errors.New("plan.json is not as jsm-ops-migrator wrote it")),
+			"Error: plan.json is not as jsm-ops-migrator wrote it\nSee artifacts/plans/v2/risk-queue.md\n"},
+		{fmt.Errorf("--site: %w", errors.New("give the site's address")), "Error: --site: give the site's address\n"},
+		{errors.New("pagerduty_region \"apac\": want us or eu"), "Error: pagerduty_region \"apac\": want us or eu\n"},
+		// A text with something to hide stays whole, so the redactor reads
+		// the secret with the label that gives it away.
+		{fmt.Errorf("the API said: %w", errors.New("api_token=hunter2hunter2")), "Error: the API said: api_token=[redacted]\n"},
+	} {
+		var b strings.Builder
+		renderError(nil, &b, tui.Theme{}, false, c.err)
+		if b.String() != c.want {
+			t.Errorf("got  %q\nwant %q", b.String(), c.want)
+		}
+	}
+}
+
+// On a terminal an error has the mark of a failure, and its further lines
+// start under its first word.
+func TestAnErrorStandsOutOnATerminal(t *testing.T) {
+	err := fmt.Errorf("%w; run plan again", errors.New("plan v2 has 1 blocker to fix first"))
+	var b strings.Builder
+	renderError(nil, &b, tui.NewTheme(true, false), false, err)
+	if got, want := b.String(), "✗ Error: Plan v2 has 1 blocker to fix first\n  Run plan again\n"; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	b.Reset()
+	renderError(nil, &b, tui.NewTheme(true, true), false, err)
+	if got := b.String(); !strings.Contains(got, "\x1b[") || tui.Unstyled(got) != "✗ Error: Plan v2 has 1 blocker to fix first\n  Run plan again\n" {
+		t.Errorf("with color: %q", got)
 	}
 }

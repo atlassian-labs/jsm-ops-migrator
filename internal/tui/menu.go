@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
-	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -27,67 +28,300 @@ const QuitKey = "quit"
 // screen-reader mode: numbered prompts that never redraw or clear the screen.
 func Accessible() bool { return os.Getenv("ACCESSIBLE") != "" }
 
+// DumbTerminal reports whether TERM names a terminal that knows no escape
+// sequences. It cannot show a screen, a redrawn line, bold or color.
+func DumbTerminal() bool { return os.Getenv("TERM") == "dumb" }
+
+// LinesOnly reports whether the terminal gets numbered questions and lines
+// that are never redrawn or cleared, not a screen: the accessible mode asks
+// for that, and a terminal that knows no escape sequences can show nothing
+// else. It is the one place that says so: the commands take their plain
+// output from it, and so does everything here that would draw a screen.
+func LinesOnly() bool { return Accessible() || DumbTerminal() }
+
+// Line is one line of what the menu says about the workspace, above its
+// actions.
+type Line struct {
+	Text string
+	// Tone is what the line says about the workspace. On a screen it gets
+	// the tone's mark and color.
+	Tone Tone
+	// Detail says the line belongs to the one above it, such as where to
+	// look or what to choose next.
+	Detail bool
+}
+
+// Plain is the line as the accessible mode prints it: a detail two spaces
+// in, and no mark.
+func (l Line) Plain() string {
+	if l.Detail {
+		return "  " + l.Text
+	}
+	return l.Text
+}
+
+// lineMarks are the marks of a line's tone. A line of another tone has none.
+var lineMarks = map[Tone]string{Good: MarkGood, Caution: MarkCaution, Bad: MarkBad, Note: MarkNext}
+
+// statusBlock lays the lines out for a screen: a column for the marks, the
+// text beside it, and a detail further in. Each line wraps at width under
+// its own start.
+func statusBlock(t Theme, lines []Line, width int) string {
+	var b strings.Builder
+	for _, l := range lines {
+		switch mark := lineMarks[l.Tone]; {
+		case l.Text == "":
+		case l.Detail:
+			b.WriteString("    " + wrapUnder(l.Text, width-4, "    "))
+		case mark != "":
+			b.WriteString(Marked(t.Mark(l.Tone, mark), l.Text, width))
+		default:
+			b.WriteString("  " + wrapUnder(l.Text, width-2, "  "))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 // Menu shows a heading, status lines and the actions, and returns the Key of
 // the chosen item, or QuitKey when the operator picks Quit or presses q, Esc
 // or Ctrl+C. It draws where the cursor is; the caller puts the session on a
-// full screen with FullScreen. In accessible mode it asks for a number.
-func Menu(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []string, items []MenuItem, selected string) (string, error) {
-	width := 0
-	for _, it := range items {
-		width = max(width, len(it.Label))
+// full screen with FullScreen. Where the terminal gets lines only, it asks
+// for a number.
+func Menu(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []Line, items []MenuItem, selected string) (string, error) {
+	if LinesOnly() {
+		return accessibleMenu(ctx, in, out, color, title, status, items, selected)
 	}
-	options := make([]huh.Option[string], 0, len(items)+1)
-	for _, it := range items {
-		options = append(options, huh.NewOption(fmt.Sprintf("%-*s  %s", width, it.Label, it.Description), it.Key))
-	}
-	options = append(options, huh.NewOption("Quit", QuitKey))
-
-	choice := selected
-	keys := huh.NewDefaultKeyMap()
-	keys.Quit = key.NewBinding(key.WithKeys("ctrl+c", "esc", "q"), key.WithHelp("q", "quit"))
-	sel := huh.NewSelect[string]().Options(options...).Value(&choice)
-	form := huh.NewForm(huh.NewGroup(sel)).WithInput(in).WithKeyMap(keys)
-	if !color {
-		form = form.WithTheme(huh.ThemeFunc(huh.ThemeBase))
-	}
-
-	if Accessible() {
-		// Accessible mode reads out neither a select's title nor its
-		// description, so they are printed first.
-		if _, err := fmt.Fprintln(out, heading(title, color)); err != nil {
-			return "", err
+	enableVirtualTerminal(screen(out))
+	m := menuModel{theme: NewTheme(true, color), title: title, status: status,
+		items: append(slices.Clone(items), MenuItem{Key: QuitKey, Label: "Quit"})}
+	for i, it := range m.items {
+		if it.Key == selected {
+			m.cursor = i
 		}
-		for _, line := range status {
-			if _, err := fmt.Fprintln(out, line); err != nil {
-				return "", err
-			}
-		}
-		form = form.WithOutput(out).WithAccessible(true)
-	} else {
-		// A terminal cannot show a larger font, so the heading has a rule
-		// under it and a blank line before the status.
-		sel.Title(heading(title, false)).Description("\n" + strings.Join(status, "\n") + "\n")
-		form = form.WithOutput(filtered(out))
 	}
-
-	err := form.RunWithContext(ctx)
-	if errors.Is(err, huh.ErrUserAborted) {
+	final, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(filtered(out)), tea.WithContext(ctx)).Run()
+	switch {
+	case errors.Is(err, tea.ErrInterrupted), err != nil && ctx.Err() != nil:
 		return QuitKey, nil
-	}
-	if err != nil {
+	case err != nil:
 		return "", err
 	}
-	return choice, nil
+	if done, ok := final.(menuModel); ok && done.chosen != "" {
+		return done.chosen, nil
+	}
+	return QuitKey, nil
 }
 
-// heading is the title with a rule under it. In the full-screen menu the
-// theme styles it, so bold is added only for the accessible prompt.
+// accessibleMenu prints the heading and the status, and then asks for the
+// number of an action. Ctrl+C and the end of the input quit, as they quit
+// the menu on a screen: neither is an answer, so neither may start the
+// action the menu happens to propose. Only an empty line keeps that one.
+func accessibleMenu(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []Line, items []MenuItem, selected string) (string, error) {
+	labels := 0
+	for _, it := range items {
+		labels = max(labels, len(it.Label))
+	}
+	options := make([]Option, 0, len(items)+1)
+	for _, it := range items {
+		options = append(options, Option{Key: it.Key, Label: fmt.Sprintf("%-*s  %s", labels, it.Label, it.Description)})
+	}
+	options = append(options, Option{Key: QuitKey, Label: "Quit"})
+
+	if _, err := fmt.Fprintln(out, heading(title, color)); err != nil {
+		return "", err
+	}
+	for _, line := range status {
+		if _, err := fmt.Fprintln(out, line.Plain()); err != nil {
+			return "", err
+		}
+	}
+	choice, err := chooseByNumber(ctx, in, out, color, "Select:", options, selected)
+	if errors.Is(err, ErrCanceled) {
+		return QuitKey, nil
+	}
+	return choice, err
+}
+
+// menuModel is the menu on a screen. It is a program of its own, not a form:
+// it lays the whole menu out again whenever the terminal's size changes, so
+// every line wraps under its own start at any width, and the selected action
+// is on the screen at any height, also when the terminal only reports its
+// real size after the menu is up.
+type menuModel struct {
+	theme         Theme
+	title         string
+	status        []Line
+	items         []MenuItem // the actions, with Quit last
+	cursor        int
+	width, height int    // 0 until the terminal reports them
+	chosen        string // the Key of the chosen item, once one is
+}
+
+func (m menuModel) Init() tea.Cmd { return nil }
+
+func (m menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.KeyPressMsg:
+		switch msg.String() {
+		case "up", "k", "shift+tab":
+			m.cursor = max(m.cursor-1, 0)
+		case "down", "j", "tab":
+			m.cursor = min(m.cursor+1, len(m.items)-1)
+		case "home":
+			m.cursor = 0
+		case "end":
+			m.cursor = len(m.items) - 1
+		case "enter":
+			m.chosen = m.items[m.cursor].Key
+			return m, tea.Quit
+		case "q", "esc", "ctrl+c":
+			m.chosen = QuitKey
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+func (m menuModel) View() tea.View { return tea.NewView(m.render()) }
+
+// minDescriptionWidth is the narrowest column an action's description is
+// shown in. A terminal with less room shows the actions' names alone.
+const minDescriptionWidth = 20
+
+// render is the menu as drawn. Once an action is chosen it is one line that
+// names it, so the action's output starts at the top of the screen; after
+// Quit it is nothing.
+func (m menuModel) render() string {
+	t, width := m.theme, m.width
+	if width <= 0 {
+		width = fallbackWidth
+	}
+	// The last column stays free: some terminals move to the next line as
+	// soon as it is written in.
+	width--
+	switch m.chosen {
+	case "":
+	case QuitKey:
+		return ""
+	default:
+		return t.Strong(m.title) + t.Paint(Muted, " › ") + m.items[m.cursor].Label + "\n\n"
+	}
+
+	var b strings.Builder
+	b.WriteString(t.Strong(m.title) + "\n" + t.Paint(Muted, strings.Repeat("─", lipgloss.Width(m.title))) + "\n\n")
+	b.WriteString(statusBlock(t, m.status, width) + "\n")
+	labels := 0
+	for _, it := range m.items {
+		labels = max(labels, lipgloss.Width(it.Label))
+	}
+	room := width - 2 - labels - 2
+	// The selected action is on the lines from start up to end.
+	var start, end int
+	for i, it := range m.items {
+		cursor, label, tone := "  ", it.Label, Muted
+		if i == m.cursor {
+			cursor, label, tone = t.Paint(Note, ">")+" ", t.Strong(label), Plain
+			start = strings.Count(b.String(), "\n")
+		}
+		line := cursor + label
+		if it.Description != "" && room >= minDescriptionWidth {
+			// A description too long for the line goes on under itself,
+			// not under the action's name. Each of its lines is painted on
+			// its own: painted as a block, the shorter ones would be
+			// filled out with spaces.
+			line += strings.Repeat(" ", labels-lipgloss.Width(it.Label))
+			for n, part := range strings.Split(wrap(it.Description, room), "\n") {
+				if n > 0 {
+					line += "\n" + strings.Repeat(" ", 2+labels)
+				}
+				line += "  " + t.Paint(tone, part)
+			}
+		}
+		b.WriteString(line + "\n")
+		if i == m.cursor {
+			end = strings.Count(b.String(), "\n")
+		}
+	}
+	b.WriteString("\n" + t.Paint(Muted, "↑/↓ move • enter choose • q quit") + "\n")
+	return m.fit(b.String(), start, end)
+}
+
+// titleLines is how many lines the title takes at the top of the menu:
+// itself, its rule and the free line under them.
+const titleLines = 3
+
+// fit is what a terminal of the model's height gets of view, which is the
+// whole menu with the selected action on its lines from start up to end. A
+// terminal with room for all of it gets all of it. Of a longer view
+// bubbletea draws the last lines only, and the selected action can be above
+// those: Enter would then start an action the operator cannot see. So the
+// menu never takes more lines than the terminal has. The line break after
+// its last line goes first, then the title: they say the least. Where that
+// is not enough, the terminal gets the part of the menu the cursor is in:
+// from the status down if the selected action fits there, and otherwise
+// moved down just as far as that action needs, with the first line of what
+// follows it, which shows that the list goes on. As much of the status as
+// there is room for stays above the action.
+func (m menuModel) fit(view string, start, end int) string {
+	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
+	// What follows a view's last line break counts as a line of it.
+	if m.height <= 0 || len(lines) < m.height {
+		return view
+	}
+	if len(lines) > m.height {
+		lines, start, end = lines[titleLines:], start-titleLines, end-titleLines
+	}
+	if m.cursor == len(m.items)-1 {
+		// Under the last action come the keys.
+		end = len(lines) - 1
+	}
+	top := max(min(start, end-m.height+1), 0)
+	return strings.Join(lines[top:min(top+m.height, len(lines))], "\n")
+}
+
+// heading is the title with a rule under it, in bold when asked: a terminal
+// cannot show a larger font.
 func heading(title string, bold bool) string {
 	rule := strings.Repeat("─", lipgloss.Width(title))
 	if bold {
 		title = lipgloss.NewStyle().Bold(true).Render(title)
 	}
 	return title + "\n" + rule
+}
+
+// formTheme is how every prompt and the menu's actions look: the theme's
+// tones in the terminal's own colors, so a form matches the output around
+// it, or no color at all.
+func formTheme(color bool) huh.Theme {
+	return huh.ThemeFunc(func(isDark bool) *huh.Styles {
+		s := huh.ThemeBase(isDark)
+		if !color {
+			return s
+		}
+		paint := func(st lipgloss.Style, tone Tone) lipgloss.Style { return st.Foreground(toneColors[tone]) }
+		f := &s.Focused
+		f.Base = f.Base.BorderForeground(toneColors[Muted])
+		f.Card = f.Base
+		f.Title = f.Title.Bold(true)
+		f.NoteTitle = f.NoteTitle.Bold(true)
+		f.Description = paint(f.Description, Muted)
+		f.ErrorIndicator, f.ErrorMessage = paint(f.ErrorIndicator, Bad), paint(f.ErrorMessage, Bad)
+		f.SelectSelector = paint(f.SelectSelector, Note)
+		f.NextIndicator, f.PrevIndicator = paint(f.NextIndicator, Note), paint(f.PrevIndicator, Note)
+		f.TextInput.Prompt = paint(f.TextInput.Prompt, Note)
+		f.TextInput.Placeholder = paint(f.TextInput.Placeholder, Muted)
+
+		s.Blurred = s.Focused
+		s.Blurred.Base = s.Blurred.Base.BorderStyle(lipgloss.HiddenBorder())
+		s.Blurred.Card = s.Blurred.Base
+		s.Blurred.Title = s.Blurred.Title.Bold(false)
+		s.Blurred.TextInput.Prompt = paint(s.Blurred.TextInput.Prompt, Muted)
+		s.Group.Title, s.Group.Description = s.Focused.Title, s.Focused.Description
+		return s
+	})
 }
 
 // terminalFile is what bubbletea looks for to treat its output as a terminal:

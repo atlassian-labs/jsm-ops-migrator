@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
@@ -27,17 +26,19 @@ var menuItems = []tui.MenuItem{
 	{Key: "login", Label: "Login", Description: "store or change the credentials, site and organization"},
 }
 
-// MenuState is what the menu shows about the workspace: where it is, the
-// saved site and organization, and whether every credential is available.
-// The Run engine sets Plan and Run through Options.DescribeWorkspace.
+// MenuState is what the menu shows about the workspace: the saved site and
+// organization, and whether every credential is available. The Run engine
+// sets Plan and Run through Options.DescribeWorkspace.
 type MenuState struct {
-	Dir               string
 	Exists            bool
 	Site, OrgID       string
 	CredentialsStored *bool // nil when it cannot be told without a passphrase or the keychain
 	Plan              *PlanStatus
 	Run               *RunStatus
-	Problem           string // set when the workspace cannot be read
+	Problem           []string // what went wrong, a line each, when the workspace cannot be read
+	// Workspace is the folder --workspace named, absolute, and "" without
+	// the flag: what a command the operator is told to run next repeats.
+	Workspace string
 }
 
 // PlanStatus describes the latest plan version.
@@ -71,8 +72,8 @@ type RunStatus struct {
 // menu again with that action's result in it, until the operator quits. On
 // quit the terminal is left as it was.
 func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, stdout, stderr io.Writer, opts Options, b bodies, h hooks) int {
-	accessible := h.accessible()
-	if !accessible {
+	lines := h.linesOnly()
+	if !lines {
 		restore := tui.FullScreen(stdout)
 		defer restore()
 		// A forced exit skips deferred calls, so it restores the screen first.
@@ -80,21 +81,28 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 			opts.ForceExit = func() { restore(); force() }
 		}
 	}
-	var last []string
+	var last []tui.Line
 	for {
 		status, selected := describeMenu(r.menuState(ctx))
 		if len(last) > 0 {
-			status = append(append(status, ""), last...)
+			status = append(append(status, tui.Line{}), last...)
 		}
-		if !accessible {
+		if !lines {
 			tui.ClearScreen(stdout)
 		}
-		choice, err := h.menu(ctx, stdin, stdout, r.color(), menuTitle, status, menuItems, selected)
+		// No command runs while the menu waits, so nothing else takes a
+		// Ctrl+C then. It quits the menu, as the key does on a screen: where
+		// the terminal keeps its line editing, the menu hears of it no other
+		// way and would wait on.
+		asking, stop := untilInterrupt(ctx, opts.Interrupts)
+		choice, err := h.menu(asking, stdin, stdout, r.color(), menuTitle, status, menuItems, selected)
+		interrupted := asking.Err() != nil
+		stop()
 		if err != nil {
-			opts.RenderError(stdout, stderr, false, err)
+			opts.RenderError(stdout, stderr, r.errorLook(), false, err)
 			return ExitError
 		}
-		if choice == tui.QuitKey || ctx.Err() != nil {
+		if choice == tui.QuitKey || interrupted {
 			return ExitOK
 		}
 		drainInterrupts(opts.Interrupts)
@@ -103,23 +111,30 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 		var captured bytes.Buffer
 		code, ran := executeOnce(ctx, append(slices.Clone(args), choice), stdin,
 			tui.Tee(stdout, &captured), tui.Tee(stderr, &captured), opts, b, h)
-		last = lastResult(choice, code, ran.summary, captured.String())
+		last = lastResult(choice, code, ran.summary, ran.failure, captured.String())
 	}
 }
 
-// lastResult is the block the menu shows about the action that just ran: the
-// command's summary, or else the end of what it printed.
-func lastResult(choice string, code int, summary []string, output string) []string {
-	head := "Last: " + menuLabel(choice) + " finished"
+// lastResult is the block the menu shows about the action that just ran: its
+// name and how it ended, then the command's summary, or else the error that
+// stopped it, as the command printed it, or else the end of what it printed.
+// The block is only ever about that one action, so it carries no label that
+// says so.
+func lastResult(choice string, code int, summary, failure []string, output string) []tui.Line {
+	head := tui.Line{Text: menuLabel(choice) + " finished", Tone: tui.Good}
 	if code != ExitOK {
-		head = "Last: " + menuLabel(choice) + " failed"
+		head = tui.Line{Text: menuLabel(choice) + " failed", Tone: tui.Bad}
 	}
-	if summary == nil {
+	switch {
+	case summary != nil:
+	case code != ExitOK && len(failure) > 0:
+		summary = append([]string{"Error: " + failure[0]}, failure[1:]...)
+	default:
 		summary = tui.LastLines(output, maxResultLines)
 	}
-	lines := []string{head}
+	lines := []tui.Line{head}
 	for _, line := range summary {
-		lines = append(lines, "  "+line)
+		lines = append(lines, tui.Line{Text: line, Detail: true})
 	}
 	return lines
 }
@@ -135,6 +150,32 @@ func menuLabel(key string) string {
 		}
 	}
 	return key
+}
+
+// untilInterrupt is ctx until the first Ctrl+C on sigs, which cancels it.
+// stop ends the watch and returns once nothing reads sigs anymore, so the
+// command that starts next gets every Ctrl+C that is meant for it.
+func untilInterrupt(ctx context.Context, sigs <-chan os.Signal) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	if sigs == nil {
+		return ctx, cancel
+	}
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case _, open := <-sigs:
+			if open {
+				cancel()
+			}
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		<-stopped
+		cancel()
+	}
 }
 
 // drainInterrupts drops a Ctrl+C that arrived while no command was running, so
@@ -153,28 +194,28 @@ func drainInterrupts(ch <-chan os.Signal) {
 func (r *runner) menuState(ctx context.Context) MenuState {
 	dir, err := r.workspaceDir()
 	if err != nil {
-		return MenuState{Problem: credentials.RedactText(err.Error())}
+		return MenuState{Problem: errorLines(err)}
 	}
-	s := MenuState{Dir: dir}
+	s := MenuState{Workspace: r.flagWorkspace()}
 	ws, err := store.OpenWorkspace(dir, false)
 	switch {
 	case errors.Is(err, store.ErrWorkspaceNotFound):
 		return s
 	case err != nil:
-		s.Problem = credentials.RedactText(err.Error())
+		s.Problem = errorLines(err)
 		return s
 	}
 	s.Exists = true
-	cfg, err := loadConfig(ws, r.rootFlags)
+	cfg, err := loadConfig(ws, r.flags)
 	if err != nil {
-		s.Problem = credentials.RedactText(err.Error())
+		s.Problem = errorLines(err)
 		return s
 	}
 	// The header shows only what is saved, and so checked, never a --site or
 	// environment override for one run.
 	saved, err := LoadConfigFile(ws)
 	if err != nil {
-		s.Problem = credentials.RedactText(err.Error())
+		s.Problem = errorLines(err)
 		return s
 	}
 	s.Site, s.OrgID = saved.Site, saved.OrgID
@@ -192,7 +233,7 @@ func (r *runner) menuState(ctx context.Context) MenuState {
 func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *MenuState) {
 	st, err := engine.ReadStatus(ctx, ws)
 	if err != nil {
-		s.Problem = credentials.RedactText(err.Error())
+		s.Problem = errorLines(err)
 		return
 	}
 	if p := st.Plan; p != nil {
@@ -206,18 +247,25 @@ func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *Me
 }
 
 // describeMenu turns the state into the lines above the menu and the action
-// the cursor starts on: always the next step.
-func describeMenu(s MenuState) (lines []string, selected string) {
-	if s.Dir != "" {
-		lines = append(lines, "Your files: "+displayPath(s.Dir))
+// the cursor starts on: always the next step. A line's tone says what it is:
+// something done, something to do next, or something that needs attention.
+func describeMenu(s MenuState) (lines []tui.Line, selected string) {
+	say := func(tone tui.Tone, text string, details ...string) {
+		lines = append(lines, tui.Line{Text: text, Tone: tone})
+		for _, d := range details {
+			lines = append(lines, tui.Line{Text: d, Detail: true})
+		}
 	}
 	switch {
-	case s.Problem != "":
-		return append(lines, s.Problem), "login"
+	case len(s.Problem) > 0:
+		say(tui.Bad, s.Problem[0], s.Problem[1:]...)
+		return lines, "login"
 	case !s.Exists:
-		return append(lines, "Nothing set up yet: choose Login to start"), "login"
+		say(tui.Note, "Nothing set up yet: choose Login to start")
+		return lines, "login"
 	case s.Site == "":
-		return append(lines, "Not logged in yet: choose Login to start"), "login"
+		say(tui.Note, "Not logged in yet: choose Login to start")
+		return lines, "login"
 	}
 	where := s.Site
 	if s.OrgID != "" {
@@ -226,40 +274,105 @@ func describeMenu(s MenuState) (lines []string, selected string) {
 	if s.CredentialsStored != nil && !*s.CredentialsStored {
 		// Not "logged in" without the credentials; the cursor on Login says
 		// what to do next.
-		return append(lines, "Site "+where), "login"
+		say(tui.Caution, "Site "+where)
+		return lines, "login"
 	}
-	lines = append(lines, "Logged in to "+where)
+	say(tui.Good, "Logged in to "+where)
 
 	p, run := s.Plan, s.Run
 	switch {
 	case run != nil && run.State == RunRunning:
-		return append(lines,
-			fmt.Sprintf("Apply of plan v%d is running in another window: %d of %d written", run.PlanVersion, run.Written, run.Total),
-			"Choose Pause to stop it after its current write"), "pause"
+		say(tui.Note, fmt.Sprintf("Apply of plan v%d is running in another window: %d of %d written", run.PlanVersion, run.Written, run.Total),
+			"Choose Pause to stop it after its current write")
+		return lines, "pause"
 	case run != nil && (run.State == RunPaused || run.State == RunInterrupted):
-		return append(lines,
-			fmt.Sprintf("Apply of plan v%d was %s after %d of %d writes", run.PlanVersion, run.State, run.Written, run.Total),
-			"Choose Resume to continue where it stopped"), "resume"
+		say(tui.Caution, fmt.Sprintf("Apply of plan v%d was %s after %d of %d writes", run.PlanVersion, run.State, run.Written, run.Total),
+			"Choose Resume to continue where it stopped")
+		return lines, "resume"
 	case p == nil:
-		return append(lines, "Next: choose Plan to read PagerDuty and JSM"), "plan"
+		say(tui.Note, "Next: choose Plan to read PagerDuty and JSM")
+		return lines, "plan"
 	case p.Blockers > 0:
-		return append(lines,
-			fmt.Sprintf("Plan v%d has %s to fix first", p.Version, count(p.Blockers, "blocker")),
-			"See "+displayPath(filepath.Join(p.Dir, "risk-queue.md"))+", then choose Plan again"), "plan"
+		say(tui.Bad, fmt.Sprintf("Plan v%d has %s to fix first", p.Version, count(p.Blockers, "blocker")),
+			"See "+displayPath(filepath.Join(p.Dir, "risk-queue.md"))+", then choose Plan again")
+		return lines, "plan"
 	case run != nil && run.State == RunCompleted && run.PlanVersion == p.Version:
-		return append(lines,
-			fmt.Sprintf("Plan v%d applied: %d written, %d failed", p.Version, run.Written-run.Failed, run.Failed),
-			"See "+displayPath(run.Record)), "plan"
+		tone := tui.Good
+		if run.Failed > 0 {
+			tone = tui.Caution
+		}
+		say(tone, fmt.Sprintf("Plan v%d applied: %d written, %d failed", p.Version, run.Written-run.Failed, run.Failed),
+			"See "+displayPath(run.Record))
+		return lines, "plan"
 	case p.LegacyMappingExport:
-		return append(lines, "Choose Plan to refresh the review files for this workspace."), "plan"
+		say(tui.Note, "Choose Plan to refresh the review files for this workspace.")
+		return lines, "plan"
 	case p.NeedsMappingApproval:
-		return append(lines, fmt.Sprintf("Plan v%d needs mapping approval. Review %s.", p.Version, displayPath(filepath.Join(p.Dir, "mapping.csv"))),
-			"Quit the menu and run jsm-ops-migrator plan approve-mappings with the same workspace."), tui.QuitKey
+		say(tui.Note, fmt.Sprintf("Plan v%d needs mapping approval. Review %s.", p.Version, displayPath(filepath.Join(p.Dir, "mapping.csv"))),
+			fmt.Sprintf("Quit the menu and run '%s'.", s.command("plan approve-mappings")))
+		return lines, tui.QuitKey
 	default:
-		return append(lines,
-			fmt.Sprintf("Plan v%d is ready: %s, %s to accept", p.Version, count(p.Changes, "change"), count(p.Warnings, "warning")),
-			"Review "+displayPath(filepath.Join(p.Dir, "plan.md"))+", then choose Apply"), "apply"
+		say(tui.Note, fmt.Sprintf("Plan v%d is ready: %s, %s to accept", p.Version, count(p.Changes, "change"), count(p.Warnings, "warning")),
+			"Review "+displayPath(filepath.Join(p.Dir, "plan.md"))+", then choose Apply")
+		return lines, "apply"
 	}
+}
+
+// nextStep is the command to run next in a workspace in state s, and the
+// hint that says so, in the words the menu has for the same state. Both are
+// empty where there is nothing to run next: before a login, which the
+// commands ask for themselves, while a run is going on in another window,
+// and after an apply that finished.
+func nextStep(s MenuState) (command, hint string) {
+	run := func(args string) string { return "run '" + s.command(args) + "'" }
+	if len(s.Problem) > 0 || !s.Exists || s.Site == "" || (s.CredentialsStored != nil && !*s.CredentialsStored) {
+		return "", ""
+	}
+	switch p, r := s.Plan, s.Run; {
+	case r != nil && r.State == RunRunning:
+		return "", ""
+	case r != nil && (r.State == RunPaused || r.State == RunInterrupted):
+		return "resume", run("resume") + " to continue where it stopped"
+	case p == nil:
+		return "plan", run("plan") + " to read PagerDuty and JSM"
+	case p.Blockers > 0:
+		return "plan", "fix what " + displayPath(filepath.Join(p.Dir, "risk-queue.md")) + " lists, then " + run("plan") + " again"
+	case r != nil && r.State == RunCompleted && r.PlanVersion == p.Version:
+		return "", ""
+	case p.LegacyMappingExport:
+		return "plan", run("plan") + " to refresh the review files for this workspace"
+	case p.NeedsMappingApproval:
+		return "approve-mappings", "enter your decisions in " + displayPath(filepath.Join(p.Dir, "mapping.csv")) + ", then " + run("plan approve-mappings")
+	default:
+		return "apply", "review " + displayPath(filepath.Join(p.Dir, "plan.md")) + ", then " + run("apply")
+	}
+}
+
+// hintNext ends a command that a person ran on its own, and that worked,
+// with the next step, as the menu would show it. A command that failed says
+// what to do in its error, and a script knows its next step. A hint to run
+// the same command again would say nothing new, so it is left out: that is
+// what an apply gets that the operator answered no to.
+func (r *runner) hintNext(ctx context.Context) {
+	if r.ran == "" || !r.interactive() || r.global.output != string(OutputText) {
+		return
+	}
+	s := r.menuState(ctx)
+	command, hint := nextStep(s)
+	if hint == "" || command == r.ran {
+		return
+	}
+	look := tui.NewTheme(r.rich(), r.color())
+	_, _ = fmt.Fprintf(r.stdout, "\n%s\n", hintLine(look, hint, s.Workspace, tui.NewScreen(r.stdout, look).Width()))
+}
+
+// hintLine is hint as a terminal of width columns shows it. A hint that fits
+// on one line is that line. One that does not has each command it names on
+// a line of its own, which the terminal wraps and the CLI never breaks: the
+// operator pastes it. workspace is the folder the commands name, if any.
+func hintLine(look tui.Theme, hint, workspace string, width int) string {
+	text := "Next: " + hint
+	return tui.Marked(look.Mark(tui.Note, tui.MarkNext), text, width, suggested(text, workspace)...)
 }
 
 func count(n int, noun string) string {

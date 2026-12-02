@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -76,5 +77,21 @@ func TestPromptsBypassTheMenusCopy(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(f.Name()); !strings.Contains(string(data), "Site") {
 		t.Errorf("the terminal did not get the prompt: %q", data)
+	}
+}
+
+// A prompt's choice offers no filter, also after the field has switched its
+// filter keys the way it does when a choice is made.
+func TestPromptsOfferNoFilter(t *testing.T) {
+	keys := formKeys()
+	keys.Select.Filter.SetEnabled(true)
+	if f := keys.Select.Filter; f.Enabled() || len(f.Keys()) != 0 {
+		t.Errorf("the filter key is on: keys %q, help %q", f.Keys(), f.Help().Desc)
+	}
+	if !keys.Quit.Enabled() || !slices.Contains(keys.Quit.Keys(), "esc") {
+		t.Errorf("Esc must cancel a prompt: %q", keys.Quit.Keys())
+	}
+	if !keys.Select.Submit.Enabled() || !keys.Select.Up.Enabled() || !keys.Select.Down.Enabled() {
+		t.Error("a choice must keep its keys to move and to answer")
 	}
 }

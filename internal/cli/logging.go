@@ -13,6 +13,7 @@ import (
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
 )
 
 func parseLevel(s string) slog.Level {
@@ -68,7 +69,8 @@ func (f *logFile) Write(p []byte) (int, error) {
 		}
 	}
 	if f.w != nil {
-		if _, err := f.w.Write(p); err != nil {
+		// The terminal's copy can be colored. The file's is the words alone.
+		if _, err := io.WriteString(f.w, tui.Unstyled(string(p))); err != nil {
 			return 0, err
 		}
 	}

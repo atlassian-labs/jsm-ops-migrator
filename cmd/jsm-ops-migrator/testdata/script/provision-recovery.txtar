@@ -17,7 +17,7 @@ exec jsm-ops-migrator plan approve-mappings --version 1 --csv ops-reviewed.csv
 
 env TEST_ACCESS_PHASE=denied
 ! exec jsm-ops-migrator apply --accept-file $W/plans/v1/acceptance-template.yaml
-stderr 'checking Operations contacts permission'
+stderr 'Checking Operations contacts permission'
 ! exists $W/runs
 
 env TEST_ACCESS_PHASE=refused
@@ -55,9 +55,9 @@ env TEST_PAUSE_WORKSPACE=
 env TEST_ACCESS_PHASE=changed
 env JSM_OPS_MIGRATOR_USER_PROVISIONING=
 ! exec jsm-ops-migrator resume
-stderr 'approved invitations require --user-provisioning non-scim'
+stderr 'Approved invitations require --user-provisioning non-scim'
 ! exec jsm-ops-migrator resume --user-provisioning scim
-stderr 'approved invitations require --user-provisioning non-scim'
+stderr 'Approved invitations require --user-provisioning non-scim'
 env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
 ! exec jsm-ops-migrator resume --output json
 stdout '"state": "completed"'
