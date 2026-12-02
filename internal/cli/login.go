@@ -314,7 +314,8 @@ func askLogin(ctx context.Context, env *Env, stored, given credentials.Set, site
 	qs = append(qs, tui.Question{
 		Title: "Organization ID",
 		Description: "In https://admin.atlassian.com, the ID after /o/ in the address.\n" +
-			"Leave it empty to use the organization the org API key manages.",
+			"Leave it empty to use the organization the org API key lists.\n" +
+			"A key created with scopes lists none, so enter the ID.",
 		Value: orgID,
 	})
 	kinds = append(kinds, orgQ)

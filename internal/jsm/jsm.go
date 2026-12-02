@@ -87,7 +87,7 @@ func (c *Client) HasAPI(_ context.Context, _ string, api preflight.API) (bool, e
 }
 
 // Orgs lists the organizations the org API key can manage (GET
-// /admin/v1/orgs).
+// /admin/v1/orgs). The list is empty for a key created with scopes.
 func (c *Client) Orgs(ctx context.Context) ([]preflight.Org, error) {
 	type org struct {
 		ID         string `json:"id"`
@@ -104,6 +104,32 @@ func (c *Client) Orgs(ctx context.Context) ([]preflight.Org, error) {
 		out[i] = preflight.Org{ID: o.ID, Name: o.Attributes.Name}
 	}
 	return out, nil
+}
+
+// Org reads one organization by its ID (GET /admin/v1/orgs/<orgId>). A key
+// created with scopes can read its organization this way, although Orgs
+// lists nothing for it. An answer that names another organization is not
+// taken as this one.
+func (c *Client) Org(ctx context.Context, orgID string) (preflight.Org, error) {
+	path, err := rest.Segment("/v1/orgs", "organization ID", orgID)
+	if err != nil {
+		return preflight.Org{}, err
+	}
+	var answer struct {
+		Data struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				Name string `json:"name"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := admin.New(c.h).Get(ctx, path, nil, &answer); err != nil {
+		return preflight.Org{}, err
+	}
+	if answer.Data.ID != orgID {
+		return preflight.Org{}, fmt.Errorf("jsm: organization: %w: the answer is not for the organization asked for", httperr.ErrBadResponse)
+	}
+	return preflight.Org{ID: answer.Data.ID, Name: answer.Data.Attributes.Name}, nil
 }
 
 // FindUser looks up the account with email in the organization's directories

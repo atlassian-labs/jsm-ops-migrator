@@ -342,12 +342,28 @@ func (r *run) orgKey() (Status, string) {
 		return notChecked(err)
 	}
 	r.report.Orgs = orgs
-	if r.in.OrgID == "" {
+	switch {
+	case r.in.OrgID == "" && len(orgs) == 0:
+		// There is nothing to choose from, so login cannot find the
+		// organization either: only the operator can name it.
+		return Missing, "the Admin API accepted the key, but listed no organization for it, as it does for a key with scopes: pass --org-id"
+	case r.in.OrgID == "":
 		return Missing, "the key works, but no organization is set: run 'jsm-ops-migrator login', or pass --org-id"
+	case slices.ContainsFunc(orgs, func(o Org) bool { return o.ID == r.in.OrgID }):
+		return OK, "works for organization " + r.in.OrgID + r.source(credentials.OrgAPIKey)
 	}
-	if !slices.ContainsFunc(orgs, func(o Org) bool { return o.ID == r.in.OrgID }) {
+	// The list is not the last word: the Admin API lists nothing for a key
+	// created with scopes, but lets it read its own organization by ID.
+	org, err := r.c.Admin.Org(r.ctx, r.in.OrgID)
+	switch {
+	case errors.Is(err, httperr.ErrUnauthorized):
+		return Failed, "the Admin API rejected the key"
+	case errors.Is(err, httperr.ErrForbidden), errors.Is(err, httperr.ErrNotFound):
 		return Failed, "the key cannot manage organization " + r.in.OrgID
+	case err != nil:
+		return notChecked(err)
 	}
+	r.report.Orgs = append(r.report.Orgs, org)
 	return OK, "works for organization " + r.in.OrgID + r.source(credentials.OrgAPIKey)
 }
 
