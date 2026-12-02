@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
-	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
@@ -189,14 +187,6 @@ func (e *Env) normalizeAPIConfig() error {
 	}
 	e.Config.Site, e.Config.PagerDutyRegion = site, region
 	return nil
-}
-
-// An accepted plan selects its own executor, including on resume. Older
-// preview-only plans retain their original zero-call behavior.
-func needsContactExecutor(v *engine.PlanVersion) bool {
-	return slices.ContainsFunc(v.Plan.Items, func(it review.Item) bool {
-		return it.Step() == "contacts" && (it.Action.Calls() || it.Action == review.Map)
-	})
 }
 
 func (e *Env) stepsFor(ctx context.Context, creds credentials.Set, st *store.Store, contacts bool) ([]engine.Step, error) {

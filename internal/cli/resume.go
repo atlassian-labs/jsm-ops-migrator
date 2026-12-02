@@ -70,7 +70,7 @@ func runResume(ctx context.Context, env *Env, f ResumeFlags) (err error) {
 		return err
 	}
 
-	contacts := needsContactExecutor(r.Version)
+	contacts := r.Version.ContactPlan
 	report, err := runChecks(ctx, env, creds, planChecks(preflight.All, contacts), true)
 	if err != nil {
 		return err

@@ -45,7 +45,7 @@ type MenuState struct {
 	// the flag: what a command the operator is told to run next repeats.
 	Workspace string
 	// stepFormats is Options.StepFormats, for DescribeWorkspace.
-	stepFormats string
+	stepFormats, contactStepFormats string
 }
 
 // PlanStatus describes the latest plan version.
@@ -212,7 +212,7 @@ func (r *runner) menuState(ctx context.Context) MenuState {
 	if err != nil {
 		return MenuState{Problem: errorLines(err)}
 	}
-	s := MenuState{Workspace: r.flagWorkspace(), stepFormats: r.opts.StepFormats}
+	s := MenuState{Workspace: r.flagWorkspace(), stepFormats: r.opts.StepFormats, contactStepFormats: r.opts.ContactStepFormats}
 	ws, err := store.OpenWorkspace(dir, false)
 	switch {
 	case errors.Is(err, store.ErrWorkspaceNotFound):
@@ -253,9 +253,14 @@ func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *Me
 		return
 	}
 	if p := st.Plan; p != nil {
-		s.Plan = &PlanStatus{ContactPreview: p.ContactPreview, Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
+		preview, err := p.ReadOnlyContactPreview(ws)
+		if err != nil {
+			s.Problem = errorLines(err)
+			return
+		}
+		s.Plan = &PlanStatus{ContactPreview: preview, Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
 			Dir: filepath.Join(ws.ArtifactsDir(), p.Dir), NeedsMappingApproval: p.NeedsMappingApproval, LegacyMappingExport: p.LegacyMappingExport,
-			UnusableRead: s.stepFormats != "" && p.UnusableRead(s.stepFormats)}
+			UnusableRead: s.stepFormats != "" && p.UnusableRead(s.stepFormats, s.contactStepFormats)}
 	}
 	if r := st.Run; r != nil {
 		s.Run = &RunStatus{PlanVersion: r.PlanVersion, State: RunState(r.State), Written: r.Written, Total: r.Total,

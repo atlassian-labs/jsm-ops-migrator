@@ -49,20 +49,9 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	if v == nil {
 		return fmt.Errorf("there is no plan to apply yet; run '%s' first", env.command("plan"))
 	}
-	// An explicit confirmation may refer to a pending migration even when
-	// the operator most recently opened a read-only preview. The acceptance
-	// file is still validated against the selected migration version and hash.
-	if v.ContactPreview && f.Version != v.Version && (f.Version != 0 || f.AcceptFile != "") {
-		migration, err := e.LatestMigration(ctx)
-		if err != nil {
-			return err
-		}
-		if migration != nil {
-			v = migration
-		}
-	}
-	if f.Version != 0 && f.Version != v.Version {
-		return messages.ValidationFailed(fmt.Errorf("requested plan v%d, but the latest plan is v%d", f.Version, v.Version))
+	v, err = confirmedVersion(ctx, e, v, f)
+	if err != nil {
+		return err
 	}
 	// Every refusal comes before the confirmation is asked for, so nobody
 	// fills in a file for a plan that can never be applied.
@@ -75,7 +64,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return err
 	}
 
-	contacts := needsContactExecutor(v)
+	contacts := v.ContactPlan
 	report, err := runChecks(ctx, env, creds, planChecks(preflight.All, contacts), true)
 	if err != nil {
 		return err
@@ -161,6 +150,39 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	res, err := e.Apply(ctx, v, c)
 	view.close()
 	return finishRun(env, out, res, err)
+}
+
+// A version or acceptance file can name the current plan in either history.
+func confirmedVersion(ctx context.Context, e *engine.Engine, latest *engine.PlanVersion, f ApplyFlags) (*engine.PlanVersion, error) {
+	version := f.Version
+	if version == latest.Version || version == 0 && f.AcceptFile == "" {
+		return latest, nil
+	}
+	other, err := e.LatestOfKind(ctx, !latest.ContactPlan)
+	if err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		if other == nil {
+			return latest, nil
+		}
+		data, err := os.ReadFile(f.AcceptFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading the acceptance file: %w", err)
+		}
+		a, err := review.ParseAcceptance(data)
+		if err != nil {
+			return nil, messages.ValidationFailed(err)
+		}
+		version = a.PlanVersion
+	}
+	if version == latest.Version {
+		return latest, nil
+	}
+	if other != nil && version == other.Version {
+		return other, nil
+	}
+	return nil, messages.ValidationFailed(fmt.Errorf("requested plan v%d, but the latest plan is v%d", version, latest.Version))
 }
 
 // writeNeeds are the checks apply and resume write on: the API token makes every call,
