@@ -61,7 +61,7 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 	if r, err := e.Unfinished(ctx); err != nil {
 		return PlanResult{}, err
 	} else if r != nil {
-		return PlanResult{}, r.UnfinishedError()
+		return PlanResult{}, e.UnfinishedError(r)
 	}
 	mappings, err := e.mappings(ctx)
 	if err != nil {

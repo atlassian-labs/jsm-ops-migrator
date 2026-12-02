@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
 )
 
 // paused plans two teams and applies them, with pause run from another
@@ -121,6 +123,102 @@ func TestTheFirstCtrlCPausesApply(t *testing.T) {
 	}
 }
 
+// In a terminal a run shows from its start, before its first item has a
+// result: a new run its first step's bar, still empty, and a resumed one a
+// spinner, which gives way to the bar. The stop notice lands above the bar.
+func TestARunShowsFromItsStartInATerminal(t *testing.T) {
+	t.Setenv("ACCESSIBLE", "")
+	s, step := planned(t)
+	s.terminal = true
+	s.answers = [][]string{{"Casey left the company"}}
+	s.choices = []string{"yes"}
+	step.during = func(_ context.Context, key string) error {
+		if key == "teams/PT1" {
+			s.env.RequestInterrupt()
+		}
+		return nil
+	}
+	r := s.run("apply", "--jsm-plan", "premium")
+	if r.code != messages.ExitPartial || strings.Join(step.calls, " ") != "teams/PT1" {
+		t.Fatalf("exit %d, calls %v, stderr %q", r.code, step.calls, r.stderr)
+	}
+	empty, notice := strings.Index(r.stdout, "   0%  0/2"), strings.Index(r.stdout, stopNotice)
+	if empty < 0 || notice < empty || !slices.Contains(tui.LastLines(r.stdout, 40), stopNotice) {
+		t.Errorf("no empty bar, or no stop notice after it:\n%q", r.stdout)
+	}
+
+	step.during = nil
+	r = s.run("resume", "--jsm-plan", "premium")
+	screen := tui.LastLines(r.stdout, 40)
+	const waiting = "Picking up where the run stopped"
+	if r.code != ExitOK || !strings.Contains(r.stdout, waiting) || slices.ContainsFunc(screen, func(line string) bool {
+		return strings.Contains(line, waiting)
+	}) {
+		t.Errorf("exit %d: the spinner was not drawn, or was left on the screen:\n%q", r.code, r.stdout)
+	}
+	if !slices.ContainsFunc(screen, func(line string) bool {
+		return strings.HasPrefix(line, "✓ teams ") && strings.HasSuffix(line, "100%  2/2")
+	}) {
+		t.Errorf("no bar of the resumed step:\n%s", strings.Join(screen, "\n"))
+	}
+}
+
+// A resumed run's bar counts what the run did before it stopped. A step
+// with an item that failed earlier is not shown as clean above a result that
+// says one item is not done, and an item whose outcome a lookup settles
+// counts as what it is now.
+func TestAResumedRunsBarCountsEarlierResults(t *testing.T) {
+	unknown := fmt.Errorf("POST /v1/teams: %w: %w", httperr.ErrUnknownOutcome, httperr.ErrUnavailable)
+	found := engine.Lookup{Outcome: engine.LookupFound, JSM: &review.Ref{Type: "team", ID: "jsm-found"}}
+	for _, c := range []struct {
+		name string
+		// fail is how PT1's create ends in apply, and pause whether apply is
+		// stopped during it, before PT2. found is what resume's lookup of
+		// PT1 finds.
+		fail  error
+		pause bool
+		found engine.Lookup
+		code  int
+		// mark and tail are how the step's bar starts and ends.
+		mark, tail string
+	}{
+		{"failed before", fmt.Errorf("POST /v1/teams: 409: %w", httperr.ErrConflict), true, engine.Lookup{},
+			messages.ExitPartial, "!", "100%  2/2  1 needs attention"},
+		{"unknown before and now", unknown, false, engine.Lookup{}, messages.ExitPartial, "!", "100%  2/2  1 needs attention"},
+		{"unknown before, done now", unknown, false, found, ExitOK, "✓", "100%  2/2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("ACCESSIBLE", "")
+			s, step := planned(t)
+			s.terminal = true
+			s.answers = [][]string{{"Casey left the company"}}
+			s.choices = []string{"yes"}
+			step.fail["teams/PT1"] = c.fail
+			step.during = func(_ context.Context, key string) error {
+				if c.pause && key == "teams/PT1" {
+					s.env.RequestInterrupt()
+				}
+				return nil
+			}
+			if r := s.run("apply", "--jsm-plan", "premium"); r.code != messages.ExitPartial {
+				t.Fatalf("apply: exit %d, stderr %q", r.code, r.stderr)
+			}
+			step.during = nil
+			step.found["teams/PT1"] = c.found
+			r := s.run("resume", "--jsm-plan", "premium")
+			if r.code != c.code {
+				t.Fatalf("resume: exit %d, want %d, stderr %q", r.code, c.code, r.stderr)
+			}
+			screen := tui.LastLines(r.stdout, 40)
+			if !slices.ContainsFunc(screen, func(line string) bool {
+				return strings.HasPrefix(line, c.mark+" teams ") && strings.HasSuffix(line, " "+c.tail)
+			}) {
+				t.Errorf("no bar of the resumed step that starts with %q and ends with %q:\n%s", c.mark, c.tail, strings.Join(screen, "\n"))
+			}
+		})
+	}
+}
+
 // A Ctrl+C before the run starts, at the prompt or during the checks, stops
 // apply before the run exists, so nothing waits for resume.
 func TestACtrlCBeforeTheRunStopsApply(t *testing.T) {
@@ -130,7 +228,7 @@ func TestACtrlCBeforeTheRunStopsApply(t *testing.T) {
 	s.choices = []string{"yes"}
 	s.onChoose = func() { s.env.RequestInterrupt() }
 	r := s.run("apply", "--jsm-plan", "premium")
-	if r.code != ExitError || !strings.Contains(r.stderr, "stopped at Ctrl+C: plan v1 was not applied") || len(step.calls) != 0 {
+	if r.code != ExitError || !strings.Contains(r.stderr, "Stopped at Ctrl+C\n  Plan v1 was not applied") || len(step.calls) != 0 {
 		t.Fatalf("exit %d, stderr %q, calls %v", r.code, r.stderr, step.calls)
 	}
 	s.onChoose = nil
@@ -139,7 +237,7 @@ func TestACtrlCBeforeTheRunStopsApply(t *testing.T) {
 	s.asked = nil
 	s.onSteps = func() { s.env.RequestInterrupt() }
 	r = s.run("apply", "--jsm-plan", "premium")
-	if r.code != ExitError || !strings.Contains(r.stderr, "stopped at Ctrl+C") || len(s.asked) != 0 {
+	if r.code != ExitError || !strings.Contains(r.stderr, "Stopped at Ctrl+C") || len(s.asked) != 0 {
 		t.Errorf("a Ctrl+C during the checks: exit %d, stderr %q, asked %v", r.code, r.stderr, s.asked)
 	}
 	s.onSteps, s.terminal = nil, false
@@ -200,7 +298,7 @@ func TestResumeWaitsForRequiredPreflight(t *testing.T) {
 	s, step := paused(t)
 	s.apis.AccessErr = fmt.Errorf("GET /v1/teams: %w", httperr.ErrUnavailable)
 	if r := s.run("resume", "--jsm-plan", "premium"); r.code != ExitError ||
-		!strings.Contains(r.stderr, "nothing was written") || !strings.Contains(r.stderr, "Atlassian email and API token") {
+		!strings.Contains(r.stderr, "Nothing was written") || !strings.Contains(r.stderr, "Atlassian email and API token") {
 		t.Errorf("resume: exit %d, stderr %q", r.code, r.stderr)
 	}
 	if strings.Join(step.calls, " ") != "teams/PT1" {

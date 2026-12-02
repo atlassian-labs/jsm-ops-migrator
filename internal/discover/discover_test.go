@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +217,48 @@ func TestAReadIsReusedOnlyByItsReaders(t *testing.T) {
 	}
 	if s, err := discover.Latest(ctx, st, review.JSM, []discover.Reader{teams}); s != nil || err != nil {
 		t.Errorf("a read without its readers was reused: %v, %v", s, err)
+	}
+}
+
+// A watched read says which step is reading and how many objects it has so
+// far, and says a step's part is done once it is saved, whether or not the
+// step read all of it.
+func TestAWatchedReadSaysHowFarItIs(t *testing.T) {
+	st := testkit.NewStore(t)
+	ctx := context.Background()
+	users := reader{"users", func(_ context.Context, w *discover.Writer) error {
+		for _, id := range []string{"PU1", "PU2"} {
+			if err := w.Put("user", id, map[string]string{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	teams := reader{"teams", func(context.Context, *discover.Writer) error { return errors.New("no answer") }}
+	readers := []discover.Reader{users, teams}
+	var got []discover.Progress
+	_, err := discover.ReadWatched(ctx, st, review.PagerDuty, pdAccount, readers, now, func(p discover.Progress) {
+		got = append(got, p)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(step string, index, objects int, done bool) discover.Progress {
+		return discover.Progress{Side: review.PagerDuty, Step: step, Index: index, Steps: 2, Objects: objects, Done: done}
+	}
+	want := []discover.Progress{
+		at("users", 1, 0, false), at("users", 1, 1, false), at("users", 1, 2, false), at("users", 1, 2, true),
+		at("teams", 2, 0, false), at("teams", 2, 0, true),
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+	// A read nobody watches is the same read.
+	plain, err := discover.Read(ctx, st, review.PagerDuty, pdAccount, readers, now)
+	if err != nil || plain.Complete() {
+		t.Errorf("an unwatched read: complete %v, %v", plain != nil && plain.Complete(), err)
+	}
+	if objects, err := plain.List(ctx, "users", "user"); err != nil || len(objects) != 2 {
+		t.Errorf("an unwatched read kept %d users, %v", len(objects), err)
 	}
 }

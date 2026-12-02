@@ -40,17 +40,17 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	if r, err := e.Unfinished(ctx); err != nil {
 		return err
 	} else if r != nil {
-		return fmt.Errorf("apply: %w", r.UnfinishedError())
+		return e.UnfinishedError(r)
 	}
 	v, err := e.Latest(ctx)
 	if err != nil {
 		return err
 	}
 	if v == nil {
-		return errors.New("apply: there is no plan to apply yet; run 'jsm-ops-migrator plan' first")
+		return fmt.Errorf("there is no plan to apply yet; run '%s' first", env.command("plan"))
 	}
 	if f.Version != 0 && f.Version != v.Version {
-		return messages.ValidationFailed(fmt.Errorf("apply: requested plan v%d, but the latest plan is v%d", f.Version, v.Version))
+		return messages.ValidationFailed(fmt.Errorf("requested plan v%d, but the latest plan is v%d", f.Version, v.Version))
 	}
 	// Every refusal comes before the confirmation is asked for, so nobody
 	// fills in a file for a plan that can never be applied.
@@ -60,7 +60,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	}
 	e.Redactor = creds.set.Redactor()
 	if err := e.CheckPlan(ctx, v); err != nil {
-		return fmt.Errorf("apply: %w", err)
+		return err
 	}
 
 	report, err := runChecks(ctx, env, creds, preflight.All, true)
@@ -69,7 +69,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	}
 	out := applyOutput{Preflight: report}
 	if env.Output == OutputText {
-		if err := writeChecks(env.Stdout, "Pre-flight checks", report.Checks); err != nil {
+		if err := writeChecks(env.Stdout, env, "Pre-flight checks", report.Checks); err != nil {
 			return err
 		}
 	}
@@ -80,7 +80,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	// The API token runs every call, and it is personal, so its account is
 	// who confirms.
 	if report.Operator == nil || report.Operator.AccountID == "" {
-		return out.emit(env, errors.New("apply: the org admin check did not find your account, so the confirmation cannot name it"))
+		return out.emit(env, errors.New("the org admin check did not find your account, so the confirmation cannot name it"))
 	}
 	e.Accounts = migrationAccounts(report, env.Config.OrgID)
 	if err := e.CheckAccounts(v); err != nil {
@@ -95,7 +95,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	}
 	pv := planResult(env.Workspace, engine.PlanResult{Version: v})
 	if env.Output == OutputText {
-		if err := writePlan(env.Stdout, pv); err != nil {
+		if err := writePlan(env, pv); err != nil {
 			return err
 		}
 	}
@@ -104,7 +104,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	// exists, so nothing waits for resume; nobody is asked to confirm a plan
 	// after asking to stop.
 	stopped := func() error {
-		return out.emit(env, fmt.Errorf("apply: stopped at Ctrl+C: plan v%d was not applied, and nothing was written", v.Version))
+		return out.emit(env, fmt.Errorf("stopped at Ctrl+C; plan v%d was not applied, and nothing was written", v.Version))
 	}
 	if interrupted(env) {
 		return stopped()
@@ -136,7 +136,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	case f.AcceptFile != "":
 		c.Via = review.ViaFile
 	default:
-		return out.emit(env, awaitingInput(fmt.Errorf("apply: confirm plan v%d with --version %d or --accept-file PATH when running without a terminal", v.Version, v.Version)))
+		return out.emit(env, awaitingInput(fmt.Errorf("confirm plan v%d with --version %d or --accept-file PATH when running without a terminal", v.Version, v.Version)))
 	}
 	c.At = env.Now()
 	if interrupted(env) {
@@ -144,9 +144,10 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	}
 
 	view := startRunView(env, e)
+	view.begin(v.Plan, false)
 	res, err := e.Apply(ctx, v, c)
 	view.close()
-	return finishRun(env, "apply", out, res, err)
+	return finishRun(env, out, res, err)
 }
 
 // writeNeeds are the checks apply and resume write on: the API token makes every call,
@@ -161,7 +162,7 @@ func writePreflightError(command string, report preflight.Report) error {
 }
 
 func requiredChecksError(command string, report preflight.Report, required []preflight.ID) error {
-	if err := checksError(command, report); err != nil {
+	if err := checksError(report); err != nil {
 		return err
 	}
 	var titles []string
@@ -177,8 +178,8 @@ func requiredChecksError(command string, report preflight.Report, required []pre
 	if len(titles) == 1 {
 		again = "it can"
 	}
-	return fmt.Errorf("%s: nothing was written, because %s could not run: %s; run %s again once %s",
-		command, count(len(titles), "check"), strings.Join(titles, ", "), command, again)
+	return fmt.Errorf("nothing was written, because %s could not run: %s; run %s again once %s",
+		count(len(titles), "check"), strings.Join(titles, ", "), command, again)
 }
 
 func acceptWarnings(ctx context.Context, env *Env, v *engine.PlanVersion, override string) ([]review.Accepted, error) {
@@ -188,19 +189,19 @@ func acceptWarnings(ctx context.Context, env *Env, v *engine.PlanVersion, overri
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) && override == "" {
-		return nil, messages.ValidationFailed(fmt.Errorf("apply: %s is missing; run plan again or supply --accept-file", displayPath(path)))
+		return nil, messages.ValidationFailed(fmt.Errorf("%s is missing; run plan again or supply --accept-file", displayPath(path)))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("apply: reading the acceptance file: %w", err)
+		return nil, fmt.Errorf("reading the acceptance file: %w", err)
 	}
 	a, err := review.ParseAcceptance(data)
 	if err != nil {
-		return nil, messages.ValidationFailed(fmt.Errorf("apply: %s: %w", displayPath(path), err))
+		return nil, messages.ValidationFailed(fmt.Errorf("%s: %w", displayPath(path), err))
 	}
 	accepted, err := a.Accept(v.Plan, v.Hash)
 	if override == "" && errors.Is(err, review.ErrMissingReasons) {
 		if !env.Interactive {
-			return nil, awaitingInput(fmt.Errorf("apply: fill in the missing warning reasons in %s and run apply --version %d: %w", displayPath(path), v.Version, err))
+			return nil, awaitingInput(fmt.Errorf("fill in the missing warning reasons in %s and run '%s': %w", displayPath(path), env.command(fmt.Sprintf("apply --version %d", v.Version)), err))
 		}
 		if err := askMissingReasons(ctx, env, v, &a); err != nil {
 			return nil, err
@@ -208,7 +209,7 @@ func acceptWarnings(ctx context.Context, env *Env, v *engine.PlanVersion, overri
 		accepted, err = a.Accept(v.Plan, v.Hash)
 	}
 	if err != nil {
-		return nil, messages.ValidationFailed(fmt.Errorf("apply: %s: %w", displayPath(path), err))
+		return nil, messages.ValidationFailed(fmt.Errorf("%s: %w", displayPath(path), err))
 	}
 	return accepted, nil
 }
@@ -331,12 +332,19 @@ func runResult(ws *store.Workspace, res engine.RunResult) *runOutput {
 // run.md lists every one.
 const maxNotDone = 20
 
-func writeRun(w io.Writer, r *runOutput) error {
+func writeRun(env *Env, r *runOutput) error {
+	t := env.theme()
+	// The mark says at a glance what the line says in words: every item
+	// done, or something left for the operator.
+	tone, mark := tui.Caution, tui.MarkCaution
+	if r.Counts != nil && r.State == review.Completed && r.Counts.Done == r.Counts.Total {
+		tone, mark = tui.Good, tui.MarkGood
+	}
 	var b strings.Builder
-	b.WriteString("\n" + runLine(r) + ".\n")
+	b.WriteString("\n" + env.marked(tone, mark, t.Strong(runLine(r)+".")) + "\n")
 	if len(r.NotDone) > 0 {
-		b.WriteString("\nNot done:\n")
-		if err := messages.WriteText(&b, r.NotDone[:min(len(r.NotDone), maxNotDone)]); err != nil {
+		b.WriteString("\n" + t.Strong("Not done:") + "\n")
+		if err := writeMessages(&b, env, r.NotDone[:min(len(r.NotDone), maxNotDone)]); err != nil {
 			return err
 		}
 		if len(r.NotDone) > maxNotDone {
@@ -346,9 +354,9 @@ func writeRun(w io.Writer, r *runOutput) error {
 	if r.Record == "" {
 		b.WriteString("The run record could not be written; state.db keeps every result.\n")
 	} else {
-		fmt.Fprintf(&b, "Record: %s (with run.json and mapping.csv beside it).\n", displayPath(r.Record))
+		fmt.Fprintf(&b, "Record: %s (with run.json and mapping.csv beside it).\n", t.Paint(tui.Note, displayPath(r.Record)))
 	}
-	_, err := io.WriteString(w, b.String())
+	_, err := io.WriteString(env.Stdout, env.wrapped(b.String()))
 	return err
 }
 
@@ -394,22 +402,23 @@ func have(n int) string {
 }
 
 // runError is the command's error for a run: nil when every item is done,
-// and otherwise one that exits with ExitPartial.
-func runError(command string, r *runOutput) error {
+// and otherwise one that exits with ExitPartial. resume is the command that
+// goes on with an unfinished run.
+func runError(r *runOutput, resume string) error {
 	if r.Counts == nil {
-		return messages.PartiallyComplete(fmt.Errorf("%s: the journal of run %s could not be read, so what it did is not known", command, r.ID))
+		return messages.PartiallyComplete(fmt.Errorf("the journal of run %s could not be read, so what it did is not known", r.ID))
 	}
 	switch {
 	case r.State == review.Interrupted && r.Counts.Pending == 0 && r.Counts.Unknown > 0:
-		return messages.PartiallyComplete(fmt.Errorf("%s: %s an unknown outcome, so run %s is unfinished; "+
-			"run 'jsm-ops-migrator resume' to look them up before anything else",
-			command, count(r.Counts.Unknown, "call")+have(r.Counts.Unknown), r.ID))
+		return messages.PartiallyComplete(fmt.Errorf("%s an unknown outcome, so run %s is unfinished; "+
+			"run '%s' to look them up before anything else",
+			count(r.Counts.Unknown, "call")+have(r.Counts.Unknown), r.ID, resume))
 	case r.State != review.Completed:
-		return messages.PartiallyComplete(fmt.Errorf("%s: run %s was %s after %d of %d items; run 'jsm-ops-migrator resume' to finish it",
-			command, r.ID, r.State, r.Counts.Total-r.Counts.Pending, r.Counts.Total))
+		return messages.PartiallyComplete(fmt.Errorf("run %s was %s after %d of %d items; run '%s' to finish it",
+			r.ID, r.State, r.Counts.Total-r.Counts.Pending, r.Counts.Total, resume))
 	case r.Counts.Done < r.Counts.Total:
-		return messages.PartiallyComplete(fmt.Errorf("%s: %d of %d items are not done (%s); see %s",
-			command, r.Counts.Total-r.Counts.Done, r.Counts.Total, notDone(*r.Counts), displayPath(r.Record)))
+		return messages.PartiallyComplete(fmt.Errorf("%d of %d items are not done (%s); see %s",
+			r.Counts.Total-r.Counts.Done, r.Counts.Total, notDone(*r.Counts), displayPath(r.Record)))
 	}
 	return nil
 }

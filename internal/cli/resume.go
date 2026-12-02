@@ -67,7 +67,7 @@ func runResume(ctx context.Context, env *Env, f ResumeFlags) (err error) {
 	}
 	r, err := e.CheckResume(ctx)
 	if err != nil {
-		return fmt.Errorf("resume: %w", err)
+		return err
 	}
 
 	report, err := runChecks(ctx, env, creds, preflight.All, true)
@@ -76,7 +76,7 @@ func runResume(ctx context.Context, env *Env, f ResumeFlags) (err error) {
 	}
 	out := applyOutput{Preflight: report}
 	if env.Output == OutputText {
-		if err := writeChecks(env.Stdout, "Pre-flight checks", report.Checks); err != nil {
+		if err := writeChecks(env.Stdout, env, "Pre-flight checks", report.Checks); err != nil {
 			return err
 		}
 	}
@@ -88,22 +88,22 @@ func runResume(ctx context.Context, env *Env, f ResumeFlags) (err error) {
 	// calls; another account's token would make it untrue.
 	switch {
 	case report.Operator == nil || report.Operator.AccountID == "":
-		return out.emit(env, errors.New("resume: the org admin check did not find your account, so it cannot be matched with the confirmation"))
+		return out.emit(env, errors.New("the org admin check did not find your account, so it cannot be matched with the confirmation"))
 	case report.Operator.AccountID != r.Confirmation.AccountID:
 		return out.emit(env, messages.ValidationFailed(fmt.Errorf(
-			"resume: run %s was confirmed for the API token of account %s, and this token is account %s's; "+
+			"run %s was confirmed for the API token of account %s, and this token is account %s's; "+
 				"resume it with the token of the account that confirmed it", r.Run.ID, r.Confirmation.AccountID, report.Operator.AccountID)))
 	}
 	e.Accounts = migrationAccounts(report, env.Config.OrgID)
 	if err := e.CheckAccounts(r.Version); err != nil {
-		return out.emit(env, fmt.Errorf("resume: %w", err))
+		return out.emit(env, err)
 	}
 	env.Config.CloudID = report.CloudID
 	if e.Steps, err = env.Steps(creds.set); err != nil {
 		return out.emit(env, err)
 	}
 	if err := e.CheckResumeSteps(r); err != nil {
-		return out.emit(env, fmt.Errorf("resume: %w", err))
+		return out.emit(env, err)
 	}
 	if env.Output == OutputText {
 		if _, err := fmt.Fprintf(env.Stdout, "\nResuming run %s of plan v%d: %d of %d items have a result.\n",
@@ -112,13 +112,14 @@ func runResume(ctx context.Context, env *Env, f ResumeFlags) (err error) {
 		}
 	}
 	if interrupted(env) {
-		return out.emit(env, fmt.Errorf("resume: stopped at Ctrl+C before run %s went on", r.Run.ID))
+		return out.emit(env, fmt.Errorf("stopped at Ctrl+C before run %s went on", r.Run.ID))
 	}
 
 	view := startRunView(env, e)
+	view.begin(r.Version.Plan, true)
 	res, err := e.ResumeWithSkips(ctx, f.SkipCreates, f.SkipVerifies)
 	view.close()
-	return finishRun(env, "resume", out, res, err)
+	return finishRun(env, out, res, err)
 }
 
 // runPause asks the apply or resume running in another window to stop
@@ -142,7 +143,7 @@ func runPause(ctx context.Context, env *Env, _ PauseFlags) error {
 	if r := status.Run; r != nil {
 		out.Run = &pausedRun{ID: r.ID, PlanVersion: r.PlanVersion, State: r.State, Written: r.Written, Total: r.Total, Failed: r.Failed}
 	}
-	lines := pauseLines(out)
+	lines := pauseLines(out, env.command("resume"))
 	env.summarize(lines)
 	if env.Output == OutputJSON {
 		return writeJSON(env.Stdout, out)
@@ -168,22 +169,24 @@ type pausedRun struct {
 	Failed      int             `json:"failed"`
 }
 
-func pauseLines(o pauseOutput) []string {
+// pauseLines say what pause did. resume is the command that goes on with
+// the run.
+func pauseLines(o pauseOutput, resume string) []string {
 	r := o.Run
 	switch {
 	case o.Requested && r != nil:
 		return []string{
 			fmt.Sprintf("Asked run %s of plan v%d to pause after its current call; %d of %d items have a result so far.",
 				r.ID, r.PlanVersion, r.Written, r.Total),
-			"A call that waits on JSM, such as turning on Operations, can take a few minutes. Then run 'jsm-ops-migrator resume' to continue.",
+			"A call that waits on JSM, such as turning on Operations, can take a few minutes. Then run '" + resume + "' to continue.",
 		}
 	case o.Requested:
 		return []string{"Asked the running apply to pause after its current call."}
 	case r != nil && r.State != review.Completed:
 		return []string{
 			"No apply is running, so there is nothing to pause.",
-			fmt.Sprintf("Run %s of plan v%d is %s after %d of %d items; run 'jsm-ops-migrator resume' to continue it.",
-				r.ID, r.PlanVersion, r.State, r.Written, r.Total),
+			fmt.Sprintf("Run %s of plan v%d is %s after %d of %d items; run '%s' to continue it.",
+				r.ID, r.PlanVersion, r.State, r.Written, r.Total, resume),
 		}
 	}
 	return []string{"No apply is running, so there is nothing to pause."}

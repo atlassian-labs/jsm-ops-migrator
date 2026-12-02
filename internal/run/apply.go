@@ -49,12 +49,12 @@ func (e *Engine) CheckPlan(ctx context.Context, v *PlanVersion) error {
 	if r, err := e.Unfinished(ctx); err != nil {
 		return err
 	} else if r != nil {
-		return r.UnfinishedError()
+		return e.UnfinishedError(r)
 	}
 	if r, err := e.RunOf(ctx, v.Version); err != nil {
 		return err
 	} else if r != nil {
-		return fmt.Errorf("%w: plan v%d was applied by run %s; run plan to plan what changed since", ErrApplied, v.Version, r.ID)
+		return fmt.Errorf("%w: plan v%d was applied in an earlier run; run plan to plan what changed since", ErrApplied, v.Version)
 	}
 	latest, err := e.Latest(ctx)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -36,7 +37,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	if r, err := e.Unfinished(ctx); err != nil {
 		return err
 	} else if r != nil {
-		return fmt.Errorf("plan: %w", r.UnfinishedError())
+		return e.UnfinishedError(r)
 	}
 	creds, err := env.credentials(st)
 	if err != nil {
@@ -56,14 +57,14 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	}
 	out := planOutput{Preflight: report}
 	if env.Output == OutputText {
-		if err := writeChecks(env.Stdout, "Pre-flight checks", report.Checks); err != nil {
+		if err := writeChecks(env.Stdout, env, "Pre-flight checks", report.Checks); err != nil {
 			return err
 		}
 	}
 	summary := checksSummary(report.Checks)
 	if len(report.With(preflight.Failed)) > 0 {
 		env.summarize(summary)
-		return out.emit(env, checksError("plan", report))
+		return out.emit(env, checksError(report))
 	}
 	if report.CloudID != "" {
 		env.Config.CloudID = report.CloudID
@@ -78,7 +79,19 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		if (f.Only != "" && f.Only != string(side)) || sideMissing(report, side) || !e.Accounts[side].Valid(side) {
 			continue
 		}
+		// A read of a large account takes minutes, with nothing to count
+		// down to: the pages of a list do not say how many follow. So the
+		// spinner says which step is reading and how much it has so far.
+		act := env.activity("Reading " + side.Label())
+		e.Reading = func(p discover.Progress) {
+			if p.Done {
+				env.Logger.Info("step read", slog.String("side", string(p.Side)), slog.String("step", p.Step), slog.Int("objects", p.Objects))
+				return
+			}
+			act.Say(readingLabel(p))
+		}
 		s, err := e.Read(ctx, side)
+		act.Done()
 		if err != nil {
 			return out.emit(env, fmt.Errorf("reading %s: %w", side.Label(), err))
 		}
@@ -87,7 +100,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	}
 	// A side that could not be read for a missing credential is saved for
 	// the next plan: the operator gives the credential and plans again.
-	if err := checksError("plan", report); err != nil {
+	if err := checksError(report); err != nil {
 		if err := out.writeReads(env); err != nil {
 			return err
 		}
@@ -99,15 +112,15 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 			continue
 		}
 		if f.Only == "" || f.Only == string(side) {
-			return out.emit(env, fmt.Errorf("plan: could not verify the %s migration account; check the pre-flight report", side.Label()))
+			return out.emit(env, fmt.Errorf("could not verify the %s migration account; check the pre-flight report", side.Label()))
 		}
 		s, err := e.LatestRead(ctx, side)
 		if err != nil {
 			return out.emit(env, err)
 		}
 		if s == nil {
-			return out.emit(env, fmt.Errorf("plan --only %s: there is no %s read to build on yet, as only one made by this build's steps "+
-				"can be; run 'jsm-ops-migrator plan' without --only first", f.Only, side.Label()))
+			return out.emit(env, fmt.Errorf("there is no %s read for --only %s to build on yet, as only one made by this build's steps "+
+				"can be; run '%s' without --only first", side.Label(), f.Only, env.command("plan")))
 		}
 		reads[side] = s
 		out.Reads = append(out.Reads, readResult(s, true))
@@ -116,9 +129,11 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		return err
 	}
 
+	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])
+	act.Done()
 	if err != nil {
-		return out.emit(env, fmt.Errorf("plan: %w", err))
+		return out.emit(env, err)
 	}
 	out.Plan = planResult(env.Workspace, res)
 	if res.Unchanged {
@@ -131,21 +146,35 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		}
 	}
 	if env.Output == OutputText {
-		if err := writePlan(env.Stdout, out.Plan); err != nil {
+		if err := writePlan(env, out.Plan); err != nil {
 			return err
 		}
 		if res.Version.Plan.HasUserMappings() && res.Version.Blockers == 0 {
 			path := displayPath(filepath.Join(out.Plan.Dir, review.MappingFile))
-			if _, err := fmt.Fprintf(env.Stdout, "Edit %s and enter one choice in review_decision for every user row. Then run 'jsm-ops-migrator plan approve-mappings'.\n", path); err != nil {
+			if _, err := fmt.Fprintf(env.Stdout, "Edit %s and enter one choice in review_decision for every user row. Then run '%s'.\n", path, env.command("plan approve-mappings")); err != nil {
 				return err
 			}
 		}
 	}
 	env.summarize(planSummary(out.Plan))
 	if res.Version.Blockers > 0 {
-		return out.emit(env, fmt.Errorf("plan: %w", res.Version.Blocked()))
+		return out.emit(env, res.Version.Blocked())
 	}
 	return out.emit(env, nil)
+}
+
+// readingLabel is what the spinner of a read says: the side, the step that
+// is reading, where it comes among the steps when there are several, and how
+// many objects it has read.
+func readingLabel(p discover.Progress) string {
+	label := "Reading " + p.Side.Label() + ": " + p.Step
+	if p.Steps > 1 {
+		label += fmt.Sprintf(" (%d of %d)", p.Index, p.Steps)
+	}
+	if p.Objects > 0 {
+		label += fmt.Sprintf(", %d read", p.Objects)
+	}
+	return label
 }
 
 // sideChecks are the checks only one side needs; the secret storage check
@@ -222,6 +251,8 @@ func runChecks(ctx context.Context, env *Env, creds resolved, checks []preflight
 	if err != nil {
 		return preflight.Report{}, err
 	}
+	act := env.activity("Running the pre-flight checks")
+	defer act.Done()
 	return preflight.Run(ctx, clients, preflight.Input{
 		Credentials:   creds.set,
 		Sources:       creds.sources,
@@ -314,23 +345,36 @@ func (o planOutput) writeReads(env *Env) error {
 	if env.Output != OutputText || len(o.Reads) == 0 {
 		return nil
 	}
-	_, err := io.WriteString(env.Stdout, "\n"+strings.Join(o.readLines(), "\n")+"\n")
+	lines := o.readLines()
+	for i, r := range o.Reads {
+		tone, mark := tui.Good, tui.MarkGood
+		if !r.Complete {
+			tone, mark = tui.Caution, tui.MarkCaution
+		}
+		lines[i] = env.marked(tone, mark, lines[i])
+	}
+	_, err := io.WriteString(env.Stdout, "\n"+strings.Join(lines, "\n")+"\n")
 	return err
 }
 
 // writePlan prints the plan: its counts per step, what needs the operator,
 // and where its review files are. Every blocker is listed, because nothing
-// can go on until each one is fixed.
-func writePlan(w io.Writer, v *planVersion) error {
+// can go on until each one is fixed. On a screen the steps line up, and the
+// counts of what needs the operator have the color of their class.
+func writePlan(env *Env, v *planVersion) error {
+	t := env.theme()
 	var b strings.Builder
+	var head string
 	switch {
 	case v.AppliedBy != "":
-		fmt.Fprintf(&b, "\nPlan v%d is unchanged since run %s applied it: there is nothing new to apply.\n", v.Version, v.AppliedBy)
+		head = fmt.Sprintf("Plan v%d is unchanged since run %s applied it: there is nothing new to apply.", v.Version, v.AppliedBy)
 	case v.Unchanged:
-		fmt.Fprintf(&b, "\nPlan v%d is unchanged, so no new version was written.\n", v.Version)
+		head = fmt.Sprintf("Plan v%d is unchanged, so no new version was written.", v.Version)
 	default:
-		fmt.Fprintf(&b, "\nPlan v%d: %s.\n", v.Version, count(v.Summary.Calls, "call"))
+		head = fmt.Sprintf("Plan v%d: %s.", v.Version, count(v.Summary.Calls, "call"))
 	}
+	b.WriteString("\n" + t.Strong(head) + "\n")
+	var steps [][]string
 	for _, s := range v.Summary.Steps {
 		var parts []string
 		for _, a := range review.Actions {
@@ -338,10 +382,15 @@ func writePlan(w io.Writer, v *planVersion) error {
 				parts = append(parts, fmt.Sprintf("%d %s", n, a))
 			}
 		}
+		if t.Rich() {
+			steps = append(steps, []string{s.Step, strings.Join(parts, ", ")})
+			continue
+		}
 		fmt.Fprintf(&b, "  %s: %s\n", s.Step, strings.Join(parts, ", "))
 	}
-	fmt.Fprintf(&b, "Messages: %s.\n", v.Summary.Messages)
-	fmt.Fprintf(&b, "Review files: %s (plan.md lists every call, risk-queue.md every message).\n", displayPath(v.Dir))
+	b.WriteString(env.columns(steps, "  "))
+	fmt.Fprintf(&b, "Messages: %s.\n", messageCounts(t, v.Summary.Messages))
+	fmt.Fprintf(&b, "Review files: %s (plan.md lists every call, risk-queue.md every message).\n", t.Paint(tui.Note, displayPath(v.Dir)))
 	var blockers []messages.Message
 	for _, m := range v.Messages {
 		if m.Class == messages.Blocker {
@@ -349,13 +398,27 @@ func writePlan(w io.Writer, v *planVersion) error {
 		}
 	}
 	if len(blockers) > 0 {
-		b.WriteString("\nTo fix before apply can run:\n")
-		if err := messages.WriteText(&b, blockers); err != nil {
+		b.WriteString("\n" + t.Strong("To fix before apply can run:") + "\n")
+		if err := writeMessages(&b, env, blockers); err != nil {
 			return err
 		}
 	}
-	_, err := io.WriteString(w, b.String())
+	_, err := io.WriteString(env.Stdout, env.wrapped(b.String()))
 	return err
+}
+
+// messageCounts is c as Counts.String gives it, "0 blockers, 2 warnings, …",
+// with each count that is not zero in the color of its class: what needs the
+// operator stands out, and a plan that needs nothing stays quiet.
+func messageCounts(t tui.Theme, c messages.Counts) string {
+	parts := make([]string, len(messages.Classes))
+	for i, class := range messages.Classes {
+		parts[i] = messages.Quantity(c.Of(class), class)
+		if c.Of(class) > 0 {
+			parts[i] = t.Paint(classTones[class], parts[i])
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func planSummary(v *planVersion) []string {
@@ -411,17 +474,17 @@ func statedJSMPlan(ctx context.Context, env *Env) (string, error) {
 
 // checksError is the command's error for the report: a failed check is an
 // error, and a missing credential or answer exits with ExitAwaitingInput.
-func checksError(command string, report preflight.Report) error {
+func checksError(report preflight.Report) error {
 	failedChecks, missingChecks := report.With(preflight.Failed), report.With(preflight.Missing)
 	switch {
 	case len(failedChecks) > 0:
-		msg := fmt.Sprintf("%s: %s failed: %s", command, count(len(failedChecks), "check"), checkTitles(failedChecks))
+		msg := fmt.Sprintf("%s failed: %s", count(len(failedChecks), "check"), checkTitles(failedChecks))
 		if len(missingChecks) > 0 {
 			msg += "; missing: " + checkTitles(missingChecks)
 		}
 		return errors.New(msg)
 	case len(missingChecks) > 0:
-		return awaitingInput(fmt.Errorf("%s: missing: %s", command, checkTitles(missingChecks)))
+		return awaitingInput(fmt.Errorf("missing: %s", checkTitles(missingChecks)))
 	}
 	return nil
 }
@@ -435,5 +498,5 @@ func checkTitles(checks []preflight.Check) string {
 }
 
 func (e *Env) newEngine(st *store.Store) *engine.Engine {
-	return &engine.Engine{Store: st, Workspace: e.Workspace, Now: e.Now}
+	return &engine.Engine{Store: st, Workspace: e.Workspace, Now: e.Now, Command: e.command}
 }
