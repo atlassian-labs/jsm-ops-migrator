@@ -127,7 +127,7 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 		}
 		code, ran := executeOnce(ctx, append(slices.Clone(args), command...), stdin,
 			tui.Tee(stdout, &captured), tui.Tee(stderr, &captured), opts, b, h)
-		last = lastResult(choice, code, ran.summary, ran.failure, captured.String())
+		last = lastResult(choice, code, ran.unfinished, ran.summary, ran.failure, captured.String())
 	}
 }
 
@@ -136,13 +136,19 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 // stopped it, as the command printed it, or else the end of what it printed.
 // The block is only ever about that one action, so it carries no label that
 // says so.
-func lastResult(choice string, code int, summary, failure []string, output string) []tui.Line {
+func lastResult(choice string, code int, unfinished bool, summary, failure []string, output string) []tui.Line {
 	head := tui.Line{Text: menuLabel(choice) + " finished", Tone: tui.Good}
-	if code != ExitOK {
+	switch {
+	case unfinished:
+		// A run that was paused or is waiting did not fail.
+		head = tui.Line{Text: menuLabel(choice) + " stopped", Tone: tui.Caution}
+	case code != ExitOK:
 		head = tui.Line{Text: menuLabel(choice) + " failed", Tone: tui.Bad}
 	}
 	switch {
 	case summary != nil:
+	case unfinished && len(failure) > 0:
+		summary = failure
 	case code != ExitOK && len(failure) > 0:
 		summary = append([]string{"Error: " + failure[0]}, failure[1:]...)
 	default:
@@ -400,8 +406,27 @@ func (r *runner) hintNext(ctx context.Context) {
 	if hint == "" || command == r.ran {
 		return
 	}
+	// pause names the command that goes on with a run it found, so a hint to
+	// run that command would say it a second time. Where it found no such
+	// run its lines name no command, and the hint is all that says what is
+	// next.
+	if r.ran == specPause.name && namesAll(r.summary, suggested(hint, s.Workspace)) {
+		return
+	}
 	look := tui.NewTheme(r.rich(), r.color())
 	_, _ = fmt.Fprintf(r.stdout, "\n%s\n", hintLine(look, hint, s.Workspace, tui.NewScreen(r.stdout, look).Width()))
+}
+
+// namesAll reports whether lines name every one of commands, and there is
+// one at least.
+func namesAll(lines, commands []string) bool {
+	text := strings.Join(lines, "\n")
+	for _, c := range commands {
+		if !strings.Contains(text, c) {
+			return false
+		}
+	}
+	return len(commands) > 0
 }
 
 // hintLine is hint as a terminal of width columns shows it. A hint that fits
