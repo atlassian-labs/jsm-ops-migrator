@@ -14,12 +14,14 @@ exec jsm-ops-migrator login --site acme --org-id org-1
 # apply has nothing to run before plan.
 ! exec jsm-ops-migrator apply
 stderr 'there is no plan to apply yet'
+! exec jsm-ops-migrator plan approve-mappings
+stderr 'there is no plan to approve yet'
 
 exec jsm-ops-migrator plan
 stdout 'Read PagerDuty: complete'
 stdout 'Read JSM: complete'
 stdout 'Plan v1: 0 calls'
-stdout 'copy .*mapping[.]csv and enter one choice in review_decision for every user row'
+stdout 'Edit .*mapping[.]csv and enter one choice in review_decision for every user row'
 stdout 'Messages: 0 blockers, 0 warnings, 0 manual tasks, 0 information'
 exists $W/plans/v1/plan.json
 exists $W/plans/v1/plan.md
@@ -48,7 +50,7 @@ stdout 'Plan v1 is unchanged'
 ! exec jsm-ops-migrator apply --accept-file $W/plans/v1/acceptance-template.yaml
 stderr 'needs reviewed user mappings'
 cp $W/plans/v1/mapping.csv reviewed.csv
-! exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+! exec jsm-ops-migrator plan approve-mappings
 stderr 'record 3: set review_decision to one of accept / defer / skip'
 ! exists $W/plans/v1/mapping-approval.json
 review-all reviewed.csv ' Defer '
@@ -79,15 +81,16 @@ cmp first.json $W/plans/v1/mapping-approval.json
 env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
 ! exists $W/runs
 
-# Without a terminal, the acceptance file is the confirmation.
-! exec jsm-ops-migrator apply --pagerduty-region EU
-stderr 'plan v1 needs a confirmation: fill in .*acceptance-template.yaml and give it with --accept-file'
+# The generated file has no warnings, but starting a run still needs confirmation.
+! exec jsm-ops-migrator apply
+stderr 'confirm plan v1 with --version 1 or --accept-file'
 ! exists $W/runs
-
-exec jsm-ops-migrator apply --accept-file $W/plans/v1/acceptance-template.yaml
+! exists $W/plans/v1/confirmation.md
+exec jsm-ops-migrator apply --version 1
 stdout 'of plan v1: 7 of 7 items done'
 exists $W/plans/v1/confirmation.md
 grep 'account-of-org-1' $W/plans/v1/confirmation.md
+grep 'through the --version flag' $W/plans/v1/confirmation.md
 grep 'directory confirmed the active organization admin role' $W/plans/v1/confirmation.md
 ! exists $WORK/home/jsm-ops-migrator/active-run.json
 
@@ -121,7 +124,7 @@ grep 'P1,changed@example.com,admin,,,review_directory_miss' $W/plans/v3/mapping.
 
 ! exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
 stderr 'not the latest'
-! exec jsm-ops-migrator plan approve-mappings --version 3 --csv reviewed.csv
+! exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
 stderr 'mapping CSV plan identifier differs from plan v3'
 ! exists $W/plans/v3/mapping-approval.json
 
@@ -142,8 +145,15 @@ same-mapping-proposals $W/plans/v1/mapping.csv $W/plans/v5/mapping.csv
 ! exec jsm-ops-migrator plan approve-mappings --version 5 --csv reviewed.csv
 stderr 'mapping CSV plan identifier differs from plan v5'
 ! exists $W/plans/v5/mapping-approval.json
-cp $W/plans/v5/mapping.csv approved-by-ops.csv
-review-all approved-by-ops.csv defer
-exec jsm-ops-migrator plan approve-mappings --version 5 --csv approved-by-ops.csv
+! exec jsm-ops-migrator plan approve-mappings --version 0
+stderr 'positive plan version'
+! exec jsm-ops-migrator plan approve-mappings --version 1
+stderr 'not the latest'
+review-all $W/plans/v5/mapping.csv defer
+exec jsm-ops-migrator plan
+stdout 'Plan v5 is unchanged'
+exec jsm-ops-migrator plan approve-mappings
 stdout 'Recorded 7 mapping decisions for plan v5'
 grep '"plan_version": 5' $W/plans/v5/mapping-approval.json
+exec jsm-ops-migrator plan approve-mappings --version 5
+stdout 'Recorded 7 mapping decisions for plan v5'

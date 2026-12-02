@@ -255,7 +255,7 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 		}), "Plan v2 has 1 blocker to fix first", "plan"},
 		{"pending mapping review", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
-		}), "plan approve-mappings --version 3", "quit"},
+		}), "plan approve-mappings with the same workspace", "quit"},
 		{"old export", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, LegacyMappingExport: true} }), "Choose Plan to refresh", "plan"},
 		{"plan ready", with(func(s *MenuState) { s.Plan = ready }), "Plan v3 is ready: 228 changes, 6 warnings to accept", "apply"},
 		{"apply running", with(func(s *MenuState) {

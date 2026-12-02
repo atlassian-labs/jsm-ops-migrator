@@ -113,7 +113,7 @@ func (e *Engine) checkMappingApproval(ctx context.Context, v *PlanVersion) error
 		if v.LegacyMappingExport {
 			return messages.AwaitingInput(errors.New("run plan again to export a CSV with a review_decision field for each user"))
 		}
-		return messages.AwaitingInput(fmt.Errorf("plan v%d needs reviewed user mappings: run plan approve-mappings --version %d --csv <reviewed.csv>", v.Version, v.Version))
+		return messages.AwaitingInput(fmt.Errorf("plan v%d needs reviewed user mappings: edit its mapping.csv and run plan approve-mappings", v.Version))
 	}
 	return nil
 }

@@ -32,8 +32,9 @@ type PlanFlags struct{ Only string }
 
 // ApplyFlags are the apply command's own flags.
 type ApplyFlags struct {
-	// AcceptFile is the acceptance file that confirms the plan without a
-	// prompt: its version, its hash and a reason for each warning.
+	// Version pins the latest plan and confirms it when apply cannot prompt.
+	Version int
+	// AcceptFile overrides the acceptance file in the latest plan's directory.
 	AcceptFile string
 }
 
@@ -69,7 +70,9 @@ func (r *runner) newRootCommand() *cobra.Command {
 		Short: "Migrate a PagerDuty configuration into JSM Operations",
 		Long: "Migrate a PagerDuty configuration into JSM Operations.\n\n" +
 			"Run jsm-ops-migrator without a command to choose from a menu. Your files are kept in\n" +
-			"~/jsm-ops-migrator unless you give another folder with --workspace.",
+			"~/jsm-ops-migrator unless you give another folder with --workspace.\n\n" +
+			"Start with login, then plan. Review the exported user mappings and record your\n" +
+			"decisions with plan approve-mappings before confirming the run with apply.",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		// Without a command: the menu in a terminal, the help everywhere else,
@@ -112,8 +115,10 @@ func (r *runner) newRootCommand() *cobra.Command {
 			envVarHelp() + "\n\n" +
 			"Each credential is checked before it is stored in the OS keychain. On a machine\n" +
 			"without one, the workspace is protected by a passphrase (" + PassphraseEnvVar + ")\n" +
-			"and the credentials are kept in an encrypted file. Credentials are never flags.",
-		Args: cobra.NoArgs,
+			"and the credentials are kept in an encrypted file. Login also discovers the\n" +
+			"PagerDuty region and the site's cloud ID. Use --clear to remove stored credentials.",
+		Example: "  jsm-ops-migrator login --site example.atlassian.net",
+		Args:    cobra.NoArgs,
 		PreRunE: func(*cobra.Command, []string) error {
 			if r.login.Clear && r.login.Stdin {
 				return errors.New("--clear and --stdin cannot be used together")
@@ -135,8 +140,15 @@ func (r *runner) newRootCommand() *cobra.Command {
 
 	plan := &cobra.Command{
 		Use:   "plan",
-		Short: "Run the pre-flight checks, read both systems and build the migration plan, without writing anything",
-		Args:  cobra.NoArgs,
+		Short: "Read PagerDuty and JSM and save a migration plan for review",
+		Long: "Read both accounts and save the proposed actions under artifacts/plans/v<N>/.\n" +
+			"Open plan.md for actions, risk-queue.md for blockers and warnings, and mapping.csv\n" +
+			"for user decisions. Planning makes no changes to either account.\n\n" +
+			"The default user plan is review only. Choose --user-provisioning scim for access\n" +
+			"managed by an identity provider, or non-scim to propose direct invitations.\n" +
+			"Use --only to refresh one side when the workspace has a compatible read of the other.",
+		Example: "  jsm-ops-migrator plan\n  jsm-ops-migrator plan --only jsm",
+		Args:    cobra.NoArgs,
 		PreRunE: func(*cobra.Command, []string) error {
 			return oneOf("--only", r.plan.Only, onlyValues)
 		},
@@ -149,11 +161,19 @@ func (r *runner) newRootCommand() *cobra.Command {
 	var mappingFile string
 	var version int
 	approve := &cobra.Command{
-		Use: "approve-mappings", Short: "Import reviewed user mappings and approve them for one plan version",
-		Args: cobra.NoArgs,
-		PreRunE: func(*cobra.Command, []string) error {
-			if version < 1 || mappingFile == "" {
-				return errors.New("give --version and --csv for the plan you reviewed")
+		Use:   "approve-mappings",
+		Short: "Record reviewed user mappings for the latest plan",
+		Long: "Edit review_decision for every user in the latest plan's mapping.csv.\n" +
+			"Run this command as an active organization admin to record the decisions\n" +
+			"in mapping-approval.json beside the plan. Apply executes the approved actions.",
+		Example: "  jsm-ops-migrator plan approve-mappings",
+		Args:    cobra.NoArgs,
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("version") && version < 1 {
+				return errors.New("--version must be a positive plan version")
+			}
+			if cmd.Flags().Changed("csv") && mappingFile == "" {
+				return errors.New("--csv requires a file path")
 			}
 			return nil
 		},
@@ -161,24 +181,43 @@ func (r *runner) newRootCommand() *cobra.Command {
 			return runApproveMappings(ctx, env, version, mappingFile)
 		}),
 	}
-	approve.Flags().IntVar(&version, "version", 0, "plan version reviewed")
-	approve.Flags().StringVar(&mappingFile, "csv", "", "reviewed mapping CSV for this plan")
+	approve.Flags().IntVar(&version, "version", 0, "require this version to be the latest plan in the workspace")
+	approve.Flags().StringVar(&mappingFile, "csv", "", "reviewed CSV to import (default: the latest plan's mapping.csv)")
 	plan.AddCommand(approve)
 
 	apply := &cobra.Command{
 		Use:   "apply",
-		Short: "Write the confirmed plan to JSM Operations",
-		Args:  cobra.NoArgs,
+		Short: "Confirm the latest plan and run its approved actions",
+		Long: "Apply the latest unblocked plan after the user mappings have been approved.\n" +
+			"Fill in the plan's acceptance-template.yaml or use --accept-file for another file.\n" +
+			"In a terminal, supply any remaining reasons and confirm the destination.\n" +
+			"Without a terminal, confirm the reviewed plan with --version N or --accept-file PATH.\n" +
+			"Read artifacts/runs/<run-id>/run.md for results and pending work.",
+		Example: "  jsm-ops-migrator apply\n  jsm-ops-migrator apply --non-interactive --version 3",
+		Args:    cobra.NoArgs,
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("version") && r.apply.Version < 1 {
+				return errors.New("--version must be a positive plan version")
+			}
+			if cmd.Flags().Changed("accept-file") && r.apply.AcceptFile == "" {
+				return errors.New("--accept-file requires a file path")
+			}
+			return nil
+		},
 		RunE: r.wrap(specApply, func(ctx context.Context, env *Env) error {
 			return r.bodies.apply(ctx, env, r.apply)
 		}),
 	}
+	apply.Flags().IntVar(&r.apply.Version, "version", 0, "require this plan version and confirm it when running without a prompt")
 	apply.Flags().StringVar(&r.apply.AcceptFile, "accept-file", "",
-		"confirm the plan with this acceptance file instead of a prompt (start from the plan's acceptance-template.yaml)")
+		"use this acceptance file (default: the latest plan's acceptance-template.yaml)")
 	pause := &cobra.Command{
 		Use:   "pause",
-		Short: "Ask a running apply to stop after the write it is making",
-		Args:  cobra.NoArgs,
+		Short: "Ask an active apply or resume to pause after its current call",
+		Long: "Run pause from another terminal against the same workspace. The active run\n" +
+			"finishes its current call and saves progress. Continue it with resume.",
+		Example: "  jsm-ops-migrator pause",
+		Args:    cobra.NoArgs,
 		RunE: r.wrap(specPause, func(ctx context.Context, env *Env) error {
 			return r.bodies.pause(ctx, env, r.pause)
 		}),
@@ -186,7 +225,11 @@ func (r *runner) newRootCommand() *cobra.Command {
 	resume := &cobra.Command{
 		Use:   "resume",
 		Short: "Continue a paused or interrupted apply",
-		Args:  cobra.NoArgs,
+		Long: "Continue the unfinished run in this workspace with the account that confirmed it.\n" +
+			"Resume looks up uncertain creates and retries pending readiness checks.\n" +
+			"Use item keys from run.md to skip an eligible create or pending check.",
+		Example: "  jsm-ops-migrator resume",
+		Args:    cobra.NoArgs,
 		PreRunE: func(*cobra.Command, []string) error {
 			if slices.Contains(r.resume.SkipCreates, "") {
 				return errors.New("--skip-create requires the item key")
@@ -198,10 +241,10 @@ func (r *runner) newRootCommand() *cobra.Command {
 		}),
 	}
 	resume.Flags().StringArrayVar(&r.resume.SkipCreates, "skip-create", nil,
-		"skip an unsent approved invitation, or a journaled create verified absent in JSM (item key, repeatable)")
+		"skip an eligible unsent create, or an attempted create verified absent in JSM (item key, repeatable)")
 	resume.Flags().StringArrayVar(&r.resume.SkipVerifies, "skip-verify", nil,
-		"decline a pending readiness check and leave the user for a new plan (item key, repeatable)")
-	root.AddCommand(login, plan, apply, pause, resume)
+		"decline a pending readiness check (item key, repeatable)")
+	root.AddCommand(login, plan, apply, pause, resume, r.newDocsCommand())
 
 	return root
 }
