@@ -15,7 +15,8 @@ type targetInventory struct {
 	RuleState        string
 	HasPrimaryEmail  bool
 	NewAlertID       string
-	NewAlertDisabled bool
+	AlertRuleEnabled map[string]bool
+	protectedRuleID  string // Set from a prior run’s mapping when planning.
 	Existing         map[string][]existingContact
 }
 type existingContact struct {
@@ -104,11 +105,11 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 	if err != nil {
 		return nil, safeReadError("target user's JSM contacts", err)
 	}
-	rules, err := ops.List[opsRule](ctx, s.ops, ops.ListRequest{Path: "/v1/notification-rules", Query: q})
+	rules, states, err := s.readAlertRules(ctx, u)
 	if err != nil {
-		return nil, safeReadError("target user's JSM rules; check admin-on-behalf access", err)
+		return nil, err
 	}
-	out := &targetInventory{Existing: map[string][]existingContact{}}
+	out := &targetInventory{Existing: map[string][]existingContact{}, AlertRuleEnabled: states}
 	primary := ""
 	for _, c := range contacts {
 		var value string
@@ -152,11 +153,43 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 			enabled := true
 			rules[i].Enabled = &enabled
 			if classifyRules(rules, primary) == "defaults" {
-				out.NewAlertID, out.NewAlertDisabled = r.ID, true
+				out.NewAlertID = r.ID
 			}
 			rules[i].Enabled = r.Enabled
 		}
 	}
 	out.HasPrimaryEmail = primary != ""
 	return out, nil
+}
+
+// Keep the create-alert IDs and their enabled state independently of the
+// default fingerprint. A guard lookup only needs the rule it changed.
+func (s *Step) readAlertRules(ctx context.Context, u identity) ([]opsRule, map[string]bool, error) {
+	q := url.Values{"targetAccountId": {u.target}}
+	rules, err := ops.List[opsRule](ctx, s.ops, ops.ListRequest{Path: "/v1/notification-rules", Query: q})
+	if err != nil {
+		return nil, nil, safeReadError("target user's JSM rules; check admin-on-behalf access", err)
+	}
+	states := make(map[string]bool)
+	for _, rule := range rules {
+		if rule.ActionType != "create-alert" || !safeSegment(rule.ID) || rule.Enabled == nil {
+			continue
+		}
+		if _, duplicate := states[rule.ID]; duplicate {
+			return nil, nil, errors.New("duplicate target alert rule ID")
+		}
+		states[rule.ID] = *rule.Enabled
+	}
+	return rules, states, nil
+}
+
+// Only a recorded update identifies a disabled rule as ours. A user can edit
+// the surrounding rules after that update; keep those rules classified as custom.
+func (t *targetInventory) recognizeGuard(id string) {
+	if enabled, found := t.AlertRuleEnabled[id]; found && !enabled {
+		t.protectedRuleID = id
+		if t.NewAlertID == id {
+			t.RuleState = "protected"
+		}
+	}
 }

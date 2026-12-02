@@ -136,10 +136,17 @@ func TestCreateContactAndReuse(t *testing.T) {
 					t.Fatalf("reuse: %+v, %v", got, err)
 				}
 			}
-			found["id"] = "different"
-			f.target(found)
+			// An eventually consistent list may still lack the completed create.
+			f.target()
+			before := len(f.j.Requests())
+			aliasOut, err := f.s.Apply(t.Context(), duplicate, deps)
+			if err != nil || aliasOut.JSM == nil || *aliasOut.JSM != wantRef || len(f.j.Requests()) != before {
+				t.Fatalf("alias did not use the confirmed create: %+v, %v", aliasOut, err)
+			}
+			alias.Address = "changed@example.org"
+			f.contacts(c, alias)
 			if _, err := f.s.Apply(t.Context(), duplicate, deps); !errors.Is(err, httperr.ErrInvalid) {
-				t.Fatal("alias accepted a replacement contact")
+				t.Fatal("alias accepted a changed PagerDuty destination")
 			}
 			if len(f.writes(t)) != 1 {
 				t.Fatal("a matching destination was posted twice")

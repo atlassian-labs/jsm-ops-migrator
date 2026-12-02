@@ -48,8 +48,10 @@ type pdRule struct {
 func safeReadError(operation string, err error) error {
 	var resp *httperr.Error
 	if errors.As(err, &resp) && resp.Status != 0 {
-		if errors.Is(err, httperr.ErrBadResponse) {
-			return fmt.Errorf("could not read %s (HTTP %d, incomplete or invalid response)", operation, resp.Status)
+		// Wrap only the HTTP layer's classification. Its cause and response
+		// body may contain the private destination or device label.
+		if resp.Kind != nil {
+			return fmt.Errorf("could not read %s (HTTP %d): %w", operation, resp.Status, resp.Kind)
 		}
 		return fmt.Errorf("could not read %s (HTTP %d)", operation, resp.Status)
 	}

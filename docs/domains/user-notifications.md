@@ -20,9 +20,13 @@ Contact plans compare with the previous contact plan. An unchanged plan can reus
 
 Apply can reuse a matching contact or create a supported email, SMS or voice contact. Review the warnings in `risk-queue.md` before accepting the plan. When the plan includes disabling an untouched New Alert rule, **alert delivery through that rule stops until you re-enable it or activate replacement rules**. The CLI disables the rule before creating contacts and requests that JSM leave them out of the default rule. If the plan preserves the existing rules, adding email or voice may add an immediate notification step.
 
+Set `VERSION` to the version you reviewed. Open that version’s `acceptance-template.yaml` and fill in a reason for each warning. Keep the plan hash and warning IDs. Apply reads the completed file from the plan directory. Use the same JSM tier for plan, apply and resume.
+
 ```sh
-jsm-ops-migrator apply --workspace "$WORKSPACE" --accept-file "$WORKSPACE/artifacts/plans/v$VERSION/acceptance-template.yaml"
+jsm-ops-migrator apply --workspace "$WORKSPACE" --version "$VERSION"
 ```
+
+If all contact creates fail after the CLI disables New Alert, the run report identifies the affected user. Check the user’s alert delivery and re-enable New Alert in JSM if replacement rules are not ready.
 
 Apply checks the mapped account, rereads the source destination and checks JSM for a match before creating a contact. After an interrupted create, run `resume` in the same workspace to look up that contact. Users complete any required phone verification in JSM. Notification-rule creation and activation are separate steps.
 

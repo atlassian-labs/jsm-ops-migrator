@@ -18,7 +18,11 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 	}
 	switch dst.RuleState {
 	case "custom":
-		add("rules", review.Manual, "Preserve existing JSM rules. Adding an email or voice contact may add an immediate step to the default New Alert rule.")
+		if dst.protectedRuleID != "" {
+			add("rules", review.Manual, "Preserve the user's customized rules. The New Alert rule disabled by a previous run is still off. Check delivery before cutover.")
+		} else {
+			add("rules", review.Manual, "Preserve existing JSM rules. Adding an email or voice contact may add an immediate step to the default New Alert rule.")
+		}
 	case "defaults":
 		add("rules", review.Manual, "Untouched JSM defaults. When replacing create-alert rules, disable the default New Alert rule before adding contacts. Review the proposed rules while disabled.")
 	case "protected":
@@ -106,7 +110,7 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 		if !safeSegment(dst.NewAlertID) {
 			return run.Planned{}, fmt.Errorf("default New Alert rule needs a fresh read")
 		}
-		spec := contactWrite{User: u.source, Account: u.target, RuleID: dst.NewAlertID}
+		spec := contactWrite{User: u.source, Account: u.target, RuleID: dst.NewAlertID, Tier: tier}
 		for _, wr := range writes {
 			if items[wr.index].Action == review.Create {
 				spec.Candidates = append(spec.Candidates, wr.contact)
@@ -122,10 +126,8 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 	}
 	for _, wr := range writes {
 		i, c := wr.index, wr.contact
-		spec := contactWrite{User: u.source, Account: u.target, Method: c.Method, Match: c.Match, ReplaceAlerts: replaceAlerts}
-		if replaceAlerts && dst.RuleState == "protected" {
-			spec.RuleID = dst.NewAlertID
-		}
+		spec := contactWrite{User: u.source, Account: u.target, Method: c.Method, Match: c.Match, Tier: tier,
+			RuleID: dst.protectedRuleID, ReplaceAlerts: replaceAlerts || dst.protectedRuleID != ""}
 		if guard != nil && items[i].Action == review.Create {
 			spec.RuleID = dst.NewAlertID
 			items[i].DependsOn = []string{guardKey}
@@ -135,7 +137,7 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 			return run.Planned{}, err
 		}
 		items[i].Payload = payload
-		if !replaceAlerts && items[i].Action == review.Create && (c.Method == "email" || c.Method == "voice") {
+		if !spec.ReplaceAlerts && items[i].Action == review.Create && (c.Method == "email" || c.Method == "voice") {
 			warnings = append(warnings, messages.Message{Class: messages.Warning, Code: "default_contact_step", Item: items[i].Key, Text: "JSM may immediately add a notification step to this user's default New Alert rule when the contact is created."})
 		}
 	}

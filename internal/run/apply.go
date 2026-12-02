@@ -149,8 +149,17 @@ func (e *Engine) planRead(ctx context.Context, v *PlanVersion) (*discover.Snapsh
 
 func (e *Engine) checkKnownSteps(v *PlanVersion, then string) error {
 	for _, it := range v.Plan.Items {
-		if it.Action.Calls() && e.step(it.Step()) == nil {
+		if !it.Action.Calls() {
+			continue
+		}
+		step := e.step(it.Step())
+		if step == nil {
 			return fmt.Errorf("%w: %s; %s", ErrUnknownStep, review.Quote(it.Step()), then)
+		}
+		if checker, ok := step.(interface{ CheckItemConfig(review.Item) error }); ok {
+			if err := checker.CheckItemConfig(it); err != nil {
+				return messages.ValidationFailed(fmt.Errorf("plan v%d: %w", v.Version, err))
+			}
 		}
 	}
 	return nil
