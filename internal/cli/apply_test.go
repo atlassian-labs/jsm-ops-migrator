@@ -201,6 +201,9 @@ func TestApplyPromptsOnlyForMissingReasonsInTheCurrentTemplate(t *testing.T) {
 	if len(s.asks) != 1 || len(s.asks[0]) != 1 || s.asks[0][0].Title != "teams/PT2/member_dropped" {
 		t.Fatalf("unexpected warning prompts: %v", s.asks)
 	}
+	if !strings.Contains(s.asked[0], filepath.Join("artifacts", "plans", "v2", "confirmation.md")) {
+		t.Errorf("prompt does not name this plan's confirmation file: %q", s.asked[0])
+	}
 	conf, err := os.ReadFile(s.artifact("plans", "v2", review.ConfirmationFile))
 	if err != nil || !bytes.Contains(conf, []byte("Already reviewed")) || !bytes.Contains(conf, []byte("Reviewed in terminal")) {
 		t.Errorf("confirmation: %v\n%s", err, conf)
@@ -412,6 +415,14 @@ func TestApplyAsksInATerminal(t *testing.T) {
 	if q := s.asks[0]; len(q) != 1 || q[0].Title != "teams/PT1/member_dropped" || q[0].Validate("  ") == nil {
 		t.Errorf("questions %+v", q)
 	}
+	for _, guidance := range []string{"why you accepted the risk", "Ctrl+C to stop", "Enter submits each note", "confirm separately"} {
+		if !strings.Contains(s.asked[0], guidance) {
+			t.Errorf("warning prompt omits %q: %s", guidance, s.asked[0])
+		}
+	}
+	if _, err := os.Stat(s.artifact("plans", "v1", review.ConfirmationFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("declining apply should leave no confirmation file, got %v", err)
+	}
 
 	s.answers = [][]string{{"Casey left the company"}}
 	s.choices = []string{"yes"}
@@ -442,6 +453,29 @@ func TestApplyAsksInATerminal(t *testing.T) {
 		"Messages: 0 blockers, 1 warning, 0 manual tasks, 0 information."} {
 		if !slices.Contains(screen, line) {
 			t.Errorf("no line %q on the screen:\n%s", line, strings.Join(screen, "\n"))
+		}
+	}
+}
+
+func TestWarningNotesOnALineOnlyTerminal(t *testing.T) {
+	s, step := planned(t)
+	step.extraWarnings = []messages.Message{{Class: messages.Warning, Code: "member_dropped", Item: "teams/PT2", Text: "A second member is excluded."}}
+	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitOK {
+		t.Fatal(r.stderr)
+	}
+	s.terminal, s.term = true, "dumb"
+	s.onSteps = func() { s.env.choose = tui.Choose }
+	// A blank note needs a reason. After both notes, Enter takes the
+	// default at the separate confirmation and declines the run.
+	s.stdin = "\nFirst reason\nSecond reason\n\n"
+	r := s.run("apply", "--jsm-plan", "premium")
+	if r.code != ExitOK || len(step.calls) != 0 {
+		t.Fatalf("exit %d, calls %v, stderr %s", r.code, step.calls, r.stderr)
+	}
+	for _, line := range []string{"Review 2 warnings for plan v2", "Casey is not migrated.", "enter a short reason",
+		"A second member is excluded.", "Apply plan v2 to acme.atlassian.net?", "nothing was written"} {
+		if !strings.Contains(r.stdout, line) {
+			t.Errorf("missing %q:\n%s", line, r.stdout)
 		}
 	}
 }

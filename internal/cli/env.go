@@ -121,19 +121,12 @@ func (e *Env) Ask(ctx context.Context, heading string, qs []tui.Question) ([]str
 	return e.ask(ctx, e.Stdin, e.promptOut, e.Color, heading, qs)
 }
 
-// Choose asks for one of the options in the terminal. Callers check
-// Interactive first.
-func (e *Env) Choose(ctx context.Context, title, description string, options []tui.Option, selected string) (string, error) {
-	if !e.Interactive || e.choose == nil {
-		return "", errors.New("cannot ask: not running in a terminal")
-	}
+// A line-only terminal delivers Ctrl+C as an interrupt. Apply and resume
+// keep their main context alive at the first one to finish in-flight writes,
+// but a question waiting for input can stop immediately.
+func (e *Env) promptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	asking, cancel := context.WithCancel(ctx)
 	if e.linesOnly && e.Interrupted != nil {
-		// On a screen Ctrl+C is a key of the question and leaves it. Here
-		// it comes as the command's interrupt, and apply and resume cancel
-		// their context only at the second one, so the question would wait
-		// on for an answer after the operator asked to stop.
-		asking, cancel := context.WithCancel(ctx)
-		defer cancel()
 		go func() {
 			select {
 			case <-e.Interrupted:
@@ -141,8 +134,27 @@ func (e *Env) Choose(ctx context.Context, title, description string, options []t
 			case <-asking.Done():
 			}
 		}()
-		ctx = asking
 	}
+	return asking, cancel
+}
+
+func (e *Env) askWarningNotes(ctx context.Context, heading string, qs []tui.Question) ([]string, error) {
+	if !e.linesOnly {
+		return e.Ask(ctx, heading, qs)
+	}
+	ctx, cancel := e.promptContext(ctx)
+	defer cancel()
+	return tui.ReadWarningNotes(ctx, e.Stdin, e.promptOut, heading, qs)
+}
+
+// Choose asks for one of the options in the terminal. Callers check
+// Interactive first.
+func (e *Env) Choose(ctx context.Context, title, description string, options []tui.Option, selected string) (string, error) {
+	if !e.Interactive || e.choose == nil {
+		return "", errors.New("cannot ask: not running in a terminal")
+	}
+	ctx, cancel := e.promptContext(ctx)
+	defer cancel()
 	return e.choose(ctx, e.Stdin, e.promptOut, e.Color, title, description, options, selected)
 }
 
