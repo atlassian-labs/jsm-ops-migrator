@@ -104,6 +104,9 @@ func (e *Engine) SaveMappingApproval(ctx context.Context, v *PlanVersion, accoun
 	if err := e.Workspace.WriteArtifact(a.Artifact, append(data, '\n')); err != nil {
 		return nil, err
 	}
+	if err := e.selectVersion(ctx, v.Version); err != nil {
+		return nil, err
+	}
 	return &a, nil
 }
 

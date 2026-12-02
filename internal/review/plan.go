@@ -134,11 +134,12 @@ type Read struct {
 // Plan is one plan version: what apply does, in the order it does it, and
 // every message the steps raised.
 type Plan struct {
-	Version   int                `json:"version"`
-	CreatedAt time.Time          `json:"created_at"`
-	Reads     []Read             `json:"reads"`
-	Items     []Item             `json:"items"`
-	Messages  []messages.Message `json:"messages"`
+	ContactPreview bool               `json:"contact_preview,omitempty"`
+	Version        int                `json:"version"`
+	CreatedAt      time.Time          `json:"created_at"`
+	Reads          []Read             `json:"reads"`
+	Items          []Item             `json:"items"`
+	Messages       []messages.Message `json:"messages"`
 }
 
 var (
