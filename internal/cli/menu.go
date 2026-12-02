@@ -51,6 +51,7 @@ type MenuState struct {
 // PlanStatus describes the latest plan version.
 type PlanStatus struct {
 	NeedsMappingApproval, LegacyMappingExport bool
+	ContactPreview                            bool
 	Version, Changes, Blockers, Warnings      int
 	Dir                                       string // its review files
 	// UnusableRead means apply would refuse the plan because other steps or
@@ -252,7 +253,7 @@ func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *Me
 		return
 	}
 	if p := st.Plan; p != nil {
-		s.Plan = &PlanStatus{Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
+		s.Plan = &PlanStatus{ContactPreview: p.ContactPreview, Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
 			Dir: filepath.Join(ws.ArtifactsDir(), p.Dir), NeedsMappingApproval: p.NeedsMappingApproval, LegacyMappingExport: p.LegacyMappingExport,
 			UnusableRead: s.stepFormats != "" && p.UnusableRead(s.stepFormats)}
 	}
@@ -308,6 +309,9 @@ func describeMenu(s MenuState) (lines []tui.Line, selected string) {
 	case p == nil:
 		say(tui.Note, "Next: choose Plan to read PagerDuty and JSM")
 		return lines, "plan"
+	case p.ContactPreview:
+		say(tui.Note, fmt.Sprintf("Read-only contact preview v%d", p.Version), previewHint(s, p))
+		return lines, "plan"
 	case p.Blockers > 0:
 		say(tui.Bad, fmt.Sprintf("Plan v%d has %s to fix first", p.Version, count(p.Blockers, "blocker")),
 			"See "+displayPath(filepath.Join(p.Dir, "risk-queue.md"))+", then choose Plan again")
@@ -340,6 +344,13 @@ func describeMenu(s MenuState) (lines []tui.Line, selected string) {
 	}
 }
 
+func previewHint(s MenuState, p *PlanStatus) string {
+	if p.Blockers > 0 {
+		return fmt.Sprintf("Review %s and refresh the preview with '%s'", displayPath(filepath.Join(p.Dir, "risk-queue.md")), s.command("plan --contacts"))
+	}
+	return "Review " + displayPath(filepath.Join(p.Dir, "plan.md")) + " for contact and notification rule proposals"
+}
+
 // nextStep is the command to run next in a workspace in state s, and the
 // hint that says so, in the words the menu has for the same state. Both are
 // empty where there is nothing to run next: before a login, which the
@@ -357,6 +368,8 @@ func nextStep(s MenuState) (command, hint string) {
 		return "resume", run("resume") + " to continue where it stopped"
 	case p == nil:
 		return "plan", run("plan") + " to read PagerDuty and JSM"
+	case p.ContactPreview:
+		return "contacts", previewHint(s, p)
 	case p.Blockers > 0:
 		return "plan", "fix what " + displayPath(filepath.Join(p.Dir, "risk-queue.md")) + " lists, then " + run("plan") + " again"
 	case r != nil && r.State == RunCompleted && r.PlanVersion == p.Version:

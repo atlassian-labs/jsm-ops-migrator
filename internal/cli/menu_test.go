@@ -274,6 +274,9 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
 		}), `quit the menu and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`, "review"},
 		{"old export", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, LegacyMappingExport: true} }), "Choose Plan to refresh", "plan"},
+		{"contact preview", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, ContactPreview: true, Dir: "/w/artifacts/plans/v3"}
+		}), "Read-only contact preview v3", "plan"},
 		{"plan ready", with(func(s *MenuState) { s.Plan = ready }), "Plan v3 is ready: 228 changes, 6 warnings to accept", "apply"},
 		{"apply running", with(func(s *MenuState) {
 			s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunRunning, Written: 98, Total: 228}
@@ -469,6 +472,12 @@ func TestNextStep(t *testing.T) {
 		{"a new plan after an applied one", with(func(s *MenuState) {
 			s.Plan, s.Run = &PlanStatus{Version: 4, Dir: "/w/artifacts/plans/v4"}, &RunStatus{PlanVersion: 3, State: RunCompleted}
 		}), "apply", "review " + displayPath("/w/artifacts/plans/v4/plan.md") + ", then run 'jsm-ops-migrator apply'"},
+		{"read-only preview", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, ContactPreview: true, Dir: "/w/artifacts/plans/v3"}
+		}), "contacts", "Review " + displayPath("/w/artifacts/plans/v3/plan.md") + " for contact and notification rule proposals"},
+		{"incomplete preview", with(func(s *MenuState) {
+			s.Workspace, s.Plan = "/w", &PlanStatus{Version: 3, ContactPreview: true, Blockers: 1, Dir: "/w/artifacts/plans/v3"}
+		}), "contacts", "Review " + displayPath("/w/artifacts/plans/v3/risk-queue.md") + " and refresh the preview with 'jsm-ops-migrator --workspace /w plan --contacts'"},
 		// A workspace named with --workspace is named in each command.
 		{"after login, with a flag", with(func(s *MenuState) { s.Workspace = "/c d/w" }),
 			"plan", `run 'jsm-ops-migrator --workspace "/c d/w" plan' to read PagerDuty and JSM`},

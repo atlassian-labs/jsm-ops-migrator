@@ -51,12 +51,15 @@ func (e *Engine) CheckPlan(ctx context.Context, v *PlanVersion) error {
 	} else if r != nil {
 		return e.UnfinishedError(r)
 	}
+	if v.ContactPreview || v.Plan.ContactPreview {
+		return messages.ValidationFailed(fmt.Errorf("plan v%d is a read-only contact preview; review %s", v.Version, filepath.Join(e.Workspace.ArtifactsDir(), v.Dir, review.PlanMarkdownFile)))
+	}
 	if r, err := e.RunOf(ctx, v.Version); err != nil {
 		return err
 	} else if r != nil {
 		return fmt.Errorf("%w: plan v%d was applied in an earlier run; run plan to plan what changed since", ErrApplied, v.Version)
 	}
-	latest, err := e.Latest(ctx)
+	latest, err := e.LatestMigration(ctx)
 	if err != nil {
 		return err
 	}
@@ -65,7 +68,7 @@ func (e *Engine) CheckPlan(ctx context.Context, v *PlanVersion) error {
 	}
 	// A plan that crashed after writing its folder left files the operator
 	// may have reviewed instead of v's; the next plan gets past them.
-	if onDisk, err := e.highestFolder(); err != nil {
+	if onDisk, err := e.unrecordedFolderAfter(ctx, v.Version); err != nil {
 		return err
 	} else if onDisk > v.Version {
 		return messages.ValidationFailed(fmt.Errorf("%s was written by a plan that did not finish, so plan v%d may not be what you reviewed; run plan again",

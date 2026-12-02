@@ -41,7 +41,11 @@ func count(n int, one, many string) string {
 func RenderPlan(p Plan) []byte {
 	var b strings.Builder
 	s := Summarize(p)
-	fmt.Fprintf(&b, "# Plan v%d\n\n", p.Version)
+	if p.ContactPreview {
+		fmt.Fprintf(&b, "# Contact and notification rule preview v%d\n\n", p.Version)
+	} else {
+		fmt.Fprintf(&b, "# Plan v%d\n\n", p.Version)
+	}
 	fmt.Fprintf(&b, "Created %s.\n\n", stamp(p.CreatedAt))
 	if len(p.Reads) > 0 {
 		b.WriteString("Built from these reads:\n\n")
@@ -54,8 +58,12 @@ func RenderPlan(p Plan) []byte {
 		}
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "`apply` makes %s. The plan raises %s: see `risk-queue.md`.\n\n",
-		count(s.Calls, "call", "calls"), s.Messages)
+	if p.ContactPreview {
+		b.WriteString("This preview is read-only. Review the proposals below and check `risk-queue.md` for incomplete reads.\n\n")
+	} else {
+		fmt.Fprintf(&b, "`apply` makes %s. The plan raises %s: see `risk-queue.md`.\n\n",
+			count(s.Calls, "call", "calls"), s.Messages)
+	}
 
 	b.WriteString("## By step\n\n")
 	if len(s.Steps) == 0 {
@@ -76,7 +84,11 @@ func RenderPlan(p Plan) []byte {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("## Items in the order apply takes them\n\n")
+	if p.ContactPreview {
+		b.WriteString("## Contact and notification rule proposals\n\n")
+	} else {
+		b.WriteString("## Items in the order apply takes them\n\n")
+	}
 	if len(p.Items) == 0 {
 		b.WriteString("None.\n")
 		return []byte(b.String())
@@ -84,8 +96,10 @@ func RenderPlan(p Plan) []byte {
 	if slices.ContainsFunc(p.Items, func(it Item) bool { return it.ApprovalFor != "" }) {
 		b.WriteString("Only approved access calls are executed. A `verify` item links the user after their Operations account is ready.\n\n")
 	}
-	b.WriteString("`create` and `update` make a call. `map` records the link to an object that is already in JSM, " +
-		"and `skip` and `manual` are reported: none of these three makes a call.\n\n")
+	if !p.ContactPreview {
+		b.WriteString("`create` and `update` make a call. `map` records the link to an object that is already in JSM, " +
+			"and `skip` and `manual` are reported: none of these three makes a call.\n\n")
+	}
 	for i, it := range p.Items {
 		fmt.Fprintf(&b, "%d. %s %s", i+1, code(it.Key), text(string(it.Action)))
 		if it.JSM != nil {
@@ -131,7 +145,11 @@ func RenderRiskQueue(p Plan) []byte {
 				continue
 			}
 			if !listed {
-				b.WriteString(classIntro[class] + "\n\n")
+				if p.ContactPreview && class == messages.Blocker {
+					b.WriteString("Resolve these issues and refresh the contact preview.\n\n")
+				} else if !p.ContactPreview || class != messages.Warning {
+					b.WriteString(classIntro[class] + "\n\n")
+				}
 				listed = true
 			}
 			fmt.Fprintf(&b, "- %s: %s\n", code(m.ID()), text(m.Text))
@@ -146,6 +164,10 @@ func RenderRiskQueue(p Plan) []byte {
 // RenderDiff returns diff.md.
 func RenderDiff(d Diff) []byte {
 	var b strings.Builder
+	if d.From == 0 && d.ContactPreview {
+		fmt.Fprintf(&b, "# Contact preview v%d\n\nThis is the first contact preview.\n", d.To)
+		return []byte(b.String())
+	}
 	if d.From == 0 {
 		fmt.Fprintf(&b, "# Plan v%d\n\nThis is the first plan, so there is nothing to compare it with.\n", d.To)
 		return []byte(b.String())
@@ -161,7 +183,11 @@ func RenderDiff(d Diff) []byte {
 	if d.ItemsReordered || d.MessagesReordered {
 		b.WriteString("\n## Order\n\n")
 		if d.ItemsReordered {
-			b.WriteString("- The items are in another order: `plan.md` lists them in the order `apply` takes them.\n")
+			if d.ContactPreview {
+				b.WriteString("- The proposals appear in a different order in `plan.md`.\n")
+			} else {
+				b.WriteString("- The items are in another order: `plan.md` lists them in the order `apply` takes them.\n")
+			}
 		}
 		if d.MessagesReordered {
 			b.WriteString("- The messages are in another order.\n")

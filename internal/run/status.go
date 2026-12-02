@@ -25,6 +25,7 @@ type Status struct {
 // PlanSummary is a plan version without its plan, which is sealed.
 type PlanSummary struct {
 	NeedsMappingApproval, LegacyMappingExport bool
+	ContactPreview                            bool
 	Version, Calls, Blockers, Warnings        int
 	// Dir is the version's folder, relative to artifacts/.
 	Dir string
@@ -73,8 +74,17 @@ func ReadStatus(ctx context.Context, ws *store.Workspace) (Status, error) {
 	var s Status
 	var p PlanSummary
 	var dir string
-	err = db.QueryRowContext(ctx, `SELECT version, calls, blockers, warnings, dir FROM plan_versions
-		ORDER BY version DESC LIMIT 1`).Scan(&p.Version, &p.Calls, &p.Blockers, &p.Warnings, &dir)
+	// The menu can open a workspace before a write command migrates it.
+	var tracksPreviews bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('plan_versions') WHERE name = 'contact_preview')`).Scan(&tracksPreviews); err != nil {
+		return Status{}, err
+	}
+	query := `SELECT version, calls, blockers, warnings, dir, 0 FROM plan_versions ORDER BY version DESC LIMIT 1`
+	if tracksPreviews {
+		query = `SELECT version, calls, blockers, warnings, dir, contact_preview FROM plan_versions
+			ORDER BY last_selected DESC, version DESC LIMIT 1`
+	}
+	err = db.QueryRowContext(ctx, query).Scan(&p.Version, &p.Calls, &p.Blockers, &p.Warnings, &dir, &p.ContactPreview)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
@@ -96,6 +106,12 @@ func ReadStatus(ctx context.Context, ws *store.Workspace) (Status, error) {
 				WHERE p.version = ?`, p.Version).Scan(&p.jsmReaders)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return Status{}, fmt.Errorf("reading state.db: %w", err)
+			}
+		}
+		if !tracksPreviews && p.Calls == 0 {
+			switch p.jsmReaders.String {
+			case "contacts@0", "contacts@1", "contacts@2", "contacts@3", "contacts@4":
+				p.ContactPreview = true
 			}
 		}
 		if current {

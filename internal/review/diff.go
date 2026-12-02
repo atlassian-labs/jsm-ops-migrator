@@ -13,10 +13,11 @@ import (
 // by key and messages by ID, which steps keep stable across versions.
 type Diff struct {
 	// From is the earlier version, or 0 when there is none.
-	From, To int
-	Added    []Item
-	Removed  []Item
-	Changed  []Change
+	From, To       int
+	ContactPreview bool
+	Added          []Item
+	Removed        []Item
+	Changed        []Change
 	// NewMessages are raised by To and not by From; GoneMessages the other
 	// way round. A message raised by both whose class or text differs is in
 	// ChangedMessages: a warning someone accepted before may now say more.
@@ -53,7 +54,7 @@ func (d Diff) Empty() bool {
 // version. Both are compared as plan.json holds them, so a version read back
 // from its file compares equal to the plan it was written from.
 func Compare(prev *Plan, next Plan) Diff {
-	d := Diff{To: next.Version}
+	d := Diff{To: next.Version, ContactPreview: next.ContactPreview}
 	if prev == nil {
 		return d
 	}

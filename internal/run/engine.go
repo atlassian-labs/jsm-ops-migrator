@@ -25,6 +25,8 @@ type Engine struct {
 	// Steps are every step, in the order their items are planned: a tie in
 	// the call order goes to the step that comes first.
 	Steps []Step
+	// ContactPreview selects the read-only history for plan --contacts.
+	ContactPreview bool
 	// Accounts are the identities verified by preflight for this invocation.
 	Accounts map[review.Side]review.MigrationAccount
 	// Now is the clock; nil means time.Now.
