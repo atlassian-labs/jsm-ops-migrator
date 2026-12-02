@@ -1,0 +1,136 @@
+package contacts
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+)
+
+type targetInventory struct {
+	RuleState       string
+	HasPrimaryEmail bool
+	Existing        map[string][]existingContact
+}
+type existingContact struct {
+	Match   string
+	Enabled *bool
+}
+type opsContact struct {
+	Method, To string
+	ApplyOrder *int
+	Status     struct{ Enabled *bool }
+}
+type opsRule struct {
+	Name, ActionType string
+	Enabled          *bool
+	Criteria         struct {
+		Type       string
+		Conditions []json.RawMessage
+	}
+	Repeat           *struct{ Enabled bool }
+	TimeRestriction  json.RawMessage
+	Schedules        []json.RawMessage
+	NotificationTime []string
+	Steps            []struct {
+		Contact   struct{ Method, To string }
+		SendAfter *int
+		Enabled   *bool
+	}
+}
+
+var defaultNames = map[string]string{
+	"create-alert":          "New Alert",
+	"acknowledged-alert":    "Acknowledged Alert",
+	"closed-alert":          "Closed Alert",
+	"assigned-alert":        "Assigned Alert",
+	"add-note":              "Add Note",
+	"schedule-start":        "Schedule Start",
+	"schedule-end":          "Schedule End",
+	"incoming-call-routing": "Incoming Call Routing",
+}
+
+// The API does not mark defaults. Preserve partial or unfamiliar sets: they
+// may represent a user who deliberately removed or changed a default.
+func classifyRules(rules []opsRule, primary string) string {
+	if len(rules) == 0 {
+		return "empty"
+	}
+	if len(rules) != len(defaultNames) || primary == "" {
+		return "custom"
+	}
+	seen := map[string]bool{}
+	for _, r := range rules {
+		name, known := defaultNames[r.ActionType]
+		if !known || seen[r.ActionType] || name != r.Name || r.Enabled == nil || !*r.Enabled {
+			return "custom"
+		}
+		restricted := len(r.TimeRestriction) > 0 && string(r.TimeRestriction) != "null"
+		if r.Criteria.Type != "match-all" || len(r.Criteria.Conditions) > 0 || restricted ||
+			len(r.Schedules) > 0 || (r.Repeat != nil && r.Repeat.Enabled) || len(r.Steps) != 1 {
+			return "custom"
+		}
+		handoff := r.ActionType == "schedule-start" || r.ActionType == "schedule-end"
+		if handoff && !slices.Equal(r.NotificationTime, []string{"just-before"}) || !handoff && len(r.NotificationTime) > 0 {
+			return "custom"
+		}
+		step := r.Steps[0]
+		if step.Enabled == nil || !*step.Enabled || step.Contact.Method != "email" || !strings.EqualFold(step.Contact.To, primary) {
+			return "custom"
+		}
+		// JSM reports a delay only for New Alert and Assigned Alert.
+		requiresDelay := r.ActionType == "create-alert" || r.ActionType == "assigned-alert"
+		if (requiresDelay && step.SendAfter == nil) || (step.SendAfter != nil && *step.SendAfter != 0) {
+			return "custom"
+		}
+		seen[r.ActionType] = true
+	}
+	return "defaults"
+}
+
+func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, error) {
+	if strings.TrimSpace(u.target) == "" {
+		return nil, errors.New("verified mapping has no target account ID")
+	}
+	q := url.Values{"targetAccountId": {u.target}}
+	contacts, err := ops.List[opsContact](ctx, s.ops, ops.ListRequest{Path: "/v1/users/contacts", Query: q})
+	if err != nil {
+		return nil, safeReadError("target user's JSM contacts", err)
+	}
+	rules, err := ops.List[opsRule](ctx, s.ops, ops.ListRequest{Path: "/v1/notification-rules", Query: q})
+	if err != nil {
+		return nil, safeReadError("target user's JSM rules; check admin-on-behalf access", err)
+	}
+	out := &targetInventory{Existing: map[string][]existingContact{}}
+	primary := ""
+	for _, c := range contacts {
+		var value string
+		switch c.Method {
+		case "email":
+			value = strings.ToLower(c.To)
+			if c.ApplyOrder != nil && *c.ApplyOrder == 0 {
+				primary = c.To
+			}
+		case "sms", "voice":
+			country, num, ok := strings.Cut(c.To, "-")
+			if ok {
+				value = phoneKey(country, num)
+			}
+		case "":
+			return nil, errors.New("target contact has no method")
+		default:
+			continue
+		}
+		if value == "" {
+			return nil, errors.New("target contact destination could not be compared")
+		}
+		out.Existing[c.Method] = append(out.Existing[c.Method], existingContact{s.match(u.source, c.Method, value), c.Status.Enabled})
+	}
+	out.RuleState = classifyRules(rules, primary)
+	out.HasPrimaryEmail = primary != ""
+	return out, nil
+}

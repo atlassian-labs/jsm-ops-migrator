@@ -29,6 +29,14 @@ const (
 // PlanFiles are the review files WritePlanVersion writes for each version.
 var PlanFiles = []string{PlanFile, PlanMarkdownFile, DiffFile, RiskQueueFile, AcceptanceTemplateFile, MappingFile}
 
+// ReviewFiles lists the artifacts an operator needs for this kind of plan.
+func (p Plan) ReviewFiles() []string {
+	if p.ContactPreview {
+		return []string{PlanFile, PlanMarkdownFile, DiffFile, RiskQueueFile}
+	}
+	return PlanFiles
+}
+
 // PlanDir is a plan version's folder, relative to artifacts/.
 func PlanDir(version int) string { return filepath.Join("plans", fmt.Sprintf("v%d", version)) }
 
@@ -52,24 +60,23 @@ func WritePlanVersion(ws *store.Workspace, p Plan, prev *Plan) (string, error) {
 	if err := removeUncommitted(ws); err != nil {
 		return "", fmt.Errorf("writing plan v%d: %w", p.Version, err)
 	}
-	mapping, err := proposedMappings(p, hash)
-	if err != nil {
-		return "", err
+	files := map[string][]byte{
+		PlanFile:         data,
+		PlanMarkdownFile: RenderPlan(p),
+		DiffFile:         RenderDiff(Compare(prev, p)),
+		RiskQueueFile:    RenderRiskQueue(p),
 	}
-	files := []struct {
-		name string
-		data []byte
-	}{
-		{PlanFile, data},
-		{MappingFile, mapping},
-		{PlanMarkdownFile, RenderPlan(p)},
-		{DiffFile, RenderDiff(Compare(prev, p))},
-		{RiskQueueFile, RenderRiskQueue(p)},
-		{AcceptanceTemplateFile, AcceptanceTemplate(p, hash)},
+	if !p.ContactPreview {
+		mapping, err := proposedMappings(p, hash)
+		if err != nil {
+			return "", err
+		}
+		files[MappingFile] = mapping
+		files[AcceptanceTemplateFile] = AcceptanceTemplate(p, hash)
 	}
 	tmp := filepath.Join("plans", fmt.Sprintf(".v%d.tmp-%s", p.Version, randomSuffix()))
-	for _, f := range files {
-		if err := ws.WriteArtifact(filepath.Join(tmp, f.name), f.data); err != nil {
+	for _, name := range p.ReviewFiles() {
+		if err := ws.WriteArtifact(filepath.Join(tmp, name), files[name]); err != nil {
 			_ = ws.RemoveArtifact(tmp)
 			return "", fmt.Errorf("writing plan v%d: %w", p.Version, err)
 		}

@@ -14,6 +14,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/cli"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/contacts"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm"
@@ -23,6 +24,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/pd"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/users"
 )
 
@@ -93,6 +95,13 @@ func run(kc credentials.Keychain, base *httpx.Config) int {
 // steps' formats for the menu's status, which builds no step.
 func wire(opts *cli.Options, clients *commandHTTP) {
 	opts.NewClients = clients.apiClients
+	opts.NewContactPlan = func(ctx context.Context, env *cli.Env, creds credentials.Set, st *store.Store) (engine.Step, error) {
+		h, err := clients.get(env, creds)
+		if err != nil {
+			return nil, err
+		}
+		return contacts.New(ctx, st, pd.New(h), ops.New(h, env.Config.CloudID), env.Config.JSMPlan)
+	}
 	opts.NewSteps = func(env *cli.Env, creds credentials.Set) ([]engine.Step, error) {
 		h, err := clients.get(env, creds)
 		if err != nil {

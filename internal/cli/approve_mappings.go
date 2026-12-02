@@ -23,7 +23,7 @@ func runApproveMappings(ctx context.Context, env *Env, version int, path string)
 	}
 	defer func() { _ = st.Close() }()
 	e := env.newEngine(st)
-	v, err := e.Latest(ctx)
+	v, err := e.LatestMigration(ctx)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func runReviewMappings(ctx context.Context, env *Env) error {
 	}
 	defer func() { _ = st.Close() }()
 	e := env.newEngine(st)
-	v, err := e.Latest(ctx)
+	v, err := e.LatestMigration(ctx)
 	if err != nil {
 		return err
 	}

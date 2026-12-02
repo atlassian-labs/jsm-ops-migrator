@@ -28,6 +28,7 @@ Read the guides offline with `jsm-ops-migrator docs`. For example, `jsm-ops-migr
 | Sign in, build a plan, approve mappings, apply changes, pause or resume | [Command reference](docs/commands.md) |
 | Check coverage for users, teams, schedules, escalation policies, services, and user notifications (contact methods and rules) | [Migration domains](docs/domains/README.md) |
 | Understand how a user's login, role, target access and seat requirement affect the plan | [How users migrate](docs/domains/users.md) |
+| Preview mapped users’ contact methods and notification rules | [User notifications](docs/domains/user-notifications.md) |
 | Review user mappings in the terminal or in the review CSV, and verify the approval receipt | [Review and approve user mappings](docs/review-user-mappings.md) |
 
 In a terminal, each check and result has a mark and a color beside its status, a spinner shows that checks and reads are under way, with the step that is reading and how much it has read, and `apply` draws a bar for each step. An error is marked the same way, and a command that worked ends with the next step to run. The words are the same everywhere: a pipe, a file and `--non-interactive` get them as plain lines, and `--output json` gets one JSON document. `--no-color` or a `NO_COLOR` environment variable keeps the marks and drops the colors. Set `ACCESSIBLE=1` for a screen reader: prompts are then asked one line at a time, and nothing is redrawn.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +52,16 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	case "jsm":
 		checks = preflight.JSMSide
 	}
-	report, err := runChecks(ctx, env, creds, checks, f.Only != "pagerduty")
+	if f.Contacts {
+		e.ContactPreview = true
+		// This mode exercises the actual admin-on-behalf reads for each
+		// mapped account. The general API-availability placeholder cannot.
+		checks = slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool { return id == preflight.UserNotifications })
+		if f.Only == "pagerduty" {
+			checks = append(checks, preflight.JSMPlan)
+		}
+	}
+	report, err := runChecks(ctx, env, creds, checks, slices.Contains(checks, preflight.JSMPlan))
 	if err != nil {
 		return err
 	}
@@ -69,7 +79,17 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	if report.CloudID != "" {
 		env.Config.CloudID = report.CloudID
 	}
-	if e.Steps, err = env.Steps(creds.set); err != nil {
+	if f.Contacts {
+		if env.newContactPlan == nil {
+			return out.emit(env, errors.New("contact planning is unavailable in this build"))
+		}
+		var step engine.Step
+		step, err = env.newContactPlan(ctx, env, creds.set, st)
+		e.Steps = []engine.Step{step}
+	} else {
+		e.Steps, err = env.Steps(creds.set)
+	}
+	if err != nil {
 		return out.emit(env, err)
 	}
 
@@ -119,6 +139,9 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 			return out.emit(env, err)
 		}
 		if s == nil {
+			if f.Contacts {
+				return out.emit(env, fmt.Errorf("no compatible %s contact read; run '%s' with both sides first", side.Label(), env.command("plan --contacts")))
+			}
 			return out.emit(env, fmt.Errorf("there is no %s read for --only %s to build on yet, as only one made by this build's steps "+
 				"can be; run '%s' without --only first", side.Label(), f.Only, env.command("plan")))
 		}
@@ -233,6 +256,7 @@ func runChecks(ctx context.Context, env *Env, creds resolved, checks []preflight
 		if jsmPlan, err = statedJSMPlan(ctx, env); err != nil {
 			return preflight.Report{}, err
 		}
+		env.Config.JSMPlan = jsmPlan
 	}
 	site, err := normalizeSite(env.Config.Site)
 	if err != nil {
@@ -289,8 +313,9 @@ func readResult(s *discover.Snapshot, reused bool) readOutput {
 // planVersion is a plan version as plan and apply report it. Its messages
 // are cleaned, as in the review files.
 type planVersion struct {
-	Version   int  `json:"version"`
-	Unchanged bool `json:"unchanged"`
+	ContactPreview bool `json:"contact_preview,omitempty"`
+	Version        int  `json:"version"`
+	Unchanged      bool `json:"unchanged"`
 	// AppliedBy is the run that applied an unchanged version: nothing has
 	// changed since, so there is nothing new to apply.
 	AppliedBy string             `json:"applied_by,omitempty"`
@@ -308,7 +333,7 @@ func planResult(ws *store.Workspace, res engine.PlanResult) *planVersion {
 		msgs[i].Item = messages.Clean(m.Item)
 	}
 	return &planVersion{
-		Version: v.Version, Unchanged: res.Unchanged, Dir: filepath.Join(ws.ArtifactsDir(), v.Dir), Hash: v.Hash,
+		ContactPreview: v.ContactPreview, Version: v.Version, Unchanged: res.Unchanged, Dir: filepath.Join(ws.ArtifactsDir(), v.Dir), Hash: v.Hash,
 		Summary: review.Summarize(v.Plan), Messages: msgs,
 	}
 }
@@ -366,6 +391,10 @@ func writePlan(env *Env, v *planVersion) error {
 	var b strings.Builder
 	var head string
 	switch {
+	case v.ContactPreview && v.Unchanged:
+		head = fmt.Sprintf("Contact preview v%d is unchanged.", v.Version)
+	case v.ContactPreview:
+		head = fmt.Sprintf("Contact preview v%d is ready for review.", v.Version)
 	case v.AppliedBy != "":
 		head = fmt.Sprintf("Plan v%d is unchanged since run %s applied it: there is nothing new to apply.", v.Version, v.AppliedBy)
 	case v.Unchanged:
@@ -390,7 +419,11 @@ func writePlan(env *Env, v *planVersion) error {
 	}
 	b.WriteString(env.columns(steps, "  "))
 	fmt.Fprintf(&b, "Messages: %s.\n", messageCounts(t, v.Summary.Messages))
-	fmt.Fprintf(&b, "Review files: %s (plan.md lists every call, risk-queue.md every message).\n", t.Paint(tui.Note, displayPath(v.Dir)))
+	if v.ContactPreview {
+		fmt.Fprintf(&b, "Read-only preview: open %s to review contact and notification rule proposals.\n", displayPath(filepath.Join(v.Dir, review.PlanMarkdownFile)))
+	} else {
+		fmt.Fprintf(&b, "Review files: %s (plan.md lists every call, risk-queue.md every message).\n", t.Paint(tui.Note, displayPath(v.Dir)))
+	}
 	var blockers []messages.Message
 	for _, m := range v.Messages {
 		if m.Class == messages.Blocker {
@@ -398,7 +431,11 @@ func writePlan(env *Env, v *planVersion) error {
 		}
 	}
 	if len(blockers) > 0 {
-		b.WriteString("\n" + t.Strong("To fix before apply can run:") + "\n")
+		heading := "To fix before apply can run:"
+		if v.ContactPreview {
+			heading = "To complete the preview:"
+		}
+		b.WriteString("\n" + t.Strong(heading) + "\n")
 		if err := writeMessages(&b, env, blockers); err != nil {
 			return err
 		}
@@ -422,6 +459,9 @@ func messageCounts(t tui.Theme, c messages.Counts) string {
 }
 
 func planSummary(v *planVersion) []string {
+	if v.ContactPreview {
+		return []string{fmt.Sprintf("Read-only contact preview v%d", v.Version), "Review " + displayPath(filepath.Join(v.Dir, review.PlanMarkdownFile))}
+	}
 	first := fmt.Sprintf("Plan v%d: %s; %s", v.Version, count(v.Summary.Calls, "call"), v.Summary.Messages)
 	if v.Unchanged {
 		first = fmt.Sprintf("Plan v%d is unchanged: %s; %s", v.Version, count(v.Summary.Calls, "call"), v.Summary.Messages)

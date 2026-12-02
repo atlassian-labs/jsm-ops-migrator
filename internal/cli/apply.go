@@ -49,6 +49,18 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	if v == nil {
 		return fmt.Errorf("there is no plan to apply yet; run '%s' first", env.command("plan"))
 	}
+	// An explicit confirmation may refer to a pending migration even when
+	// the operator most recently opened a read-only preview. The acceptance
+	// file is still validated against the selected migration version and hash.
+	if v.ContactPreview && f.Version != v.Version && (f.Version != 0 || f.AcceptFile != "") {
+		migration, err := e.LatestMigration(ctx)
+		if err != nil {
+			return err
+		}
+		if migration != nil {
+			v = migration
+		}
+	}
 	if f.Version != 0 && f.Version != v.Version {
 		return messages.ValidationFailed(fmt.Errorf("requested plan v%d, but the latest plan is v%d", f.Version, v.Version))
 	}
