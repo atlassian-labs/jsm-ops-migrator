@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
@@ -24,6 +25,7 @@ type contactWrite struct {
 	Account       string    `json:"account"`
 	Method        string    `json:"method,omitempty"`
 	Match         string    `json:"match,omitempty"`
+	Tier          string    `json:"tier,omitempty"`
 	RuleID        string    `json:"rule_id,omitempty"`
 	ReplaceAlerts bool      `json:"replace_alerts,omitempty"`
 	Candidates    []contact `json:"candidates,omitempty"`
@@ -114,12 +116,15 @@ func (s *Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run
 			return run.Outcome{Declined: true}, nil
 		}
 	}
-	target, err := s.readTarget(ctx, u)
-	if err != nil {
+	if err := s.checkTier(op.Tier); err != nil {
 		return run.Outcome{}, err
 	}
 	query := url.Values{"targetAccountId": {u.target}}
 	if it.Action == review.Update {
+		target, err := s.readTarget(ctx, u)
+		if err != nil {
+			return run.Outcome{}, err
+		}
 		return s.disableDefault(ctx, u, it, op, target, query)
 	}
 	source, err := s.liveSourceContacts(ctx, u)
@@ -130,23 +135,37 @@ func (s *Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run
 	if err != nil {
 		return run.Outcome{}, err
 	}
+	if it.Action == review.Verify {
+		if len(it.DependsOn) != 1 {
+			return run.Outcome{}, fmt.Errorf("contact alias needs one reviewed create: %w", httperr.ErrInvalid)
+		}
+		ref := deps[it.DependsOn[0]].JSM
+		if ref == nil || ref.Type != "contact" || !safeSegment(ref.ID) {
+			return run.Outcome{}, fmt.Errorf("the completed create has no usable contact ID: %w", httperr.ErrInvalid)
+		}
+		return reusedContact(ref), nil
+	}
+	target, err := s.targetForCreate(ctx, u, op, deps)
+	if err != nil {
+		return run.Outcome{}, err
+	}
 	ref, err := target.matching(op.Method, op.Match)
 	if err != nil {
 		return run.Outcome{}, err
 	}
-	if it.Action == review.Verify {
-		if len(it.DependsOn) != 1 || ref == nil || deps[it.DependsOn[0]].JSM == nil || *ref != *deps[it.DependsOn[0]].JSM {
-			return run.Outcome{}, fmt.Errorf("the contact to reuse changed; refresh the plan: %w", httperr.ErrInvalid)
-		}
-	}
 	if ref != nil {
-		return run.Outcome{JSM: ref, Messages: []messages.Message{{Class: messages.Information, Code: "contact_reused", Text: "Reused the matching JSM contact."}}}, nil
+		return reusedContact(ref), nil
 	}
 	if err := target.canAdd(op.Method, s.tier); err != nil {
 		return run.Outcome{}, err
 	}
 	if op.ReplaceAlerts {
-		if s.tier == "free" || (op.RuleID == "" && target.RuleState != "empty") || (op.RuleID != "" && (op.RuleID != target.NewAlertID || !target.NewAlertDisabled)) {
+		enabled, found := target.AlertRuleEnabled[op.RuleID]
+		safeRule := found && !enabled
+		if op.RuleID == "" {
+			safeRule = target.RuleState == "empty" && s.tier != "free"
+		}
+		if !safeRule || (op.Tier == "" && s.tier == "free") {
 			return run.Outcome{}, errors.New("the reviewed New Alert rule state changed; refresh the plan before creating this contact")
 		}
 		// Avoid asynchronous default steps while the migrated rules are being prepared.
@@ -173,6 +192,45 @@ func (s *Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run
 		out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: "default_contact_step", Text: "JSM may add an immediate step to the default New Alert rule."})
 	}
 	return out, nil
+}
+
+func reusedContact(ref *review.Ref) run.Outcome {
+	return run.Outcome{JSM: ref, Messages: []messages.Message{{Class: messages.Information, Code: "contact_reused", Text: "Reused the matching JSM contact."}}}
+}
+
+// CheckItemConfig catches a mismatched flag before a run consumes the plan.
+func (s *Step) CheckItemConfig(it review.Item) error {
+	var op contactWrite
+	if err := json.Unmarshal(it.Payload, &op); err != nil {
+		return errors.New("invalid contact plan payload")
+	}
+	return s.checkTier(op.Tier)
+}
+
+func (s *Step) checkTier(reviewed string) error {
+	// Older accepted runs have no saved tier. They still use the live write checks.
+	if reviewed != "" && reviewed != s.tier {
+		return fmt.Errorf("reviewed JSM plan tier %q differs from the current tier %q; use --jsm-plan %s or review a fresh contact plan", reviewed, s.tier, reviewed)
+	}
+	return nil
+}
+
+// Allow time for this run's acknowledged PATCH to appear in JSM's rules list.
+// A previously disabled rule, a different ID or a failed read gives no such assurance.
+func (s *Step) targetForCreate(ctx context.Context, u identity, op contactWrite, deps run.Results) (*targetInventory, error) {
+	guard := deps["contacts/"+u.source+"/disable-new-alert"]
+	ownPatch := op.RuleID != "" && guard.State == review.Done && guard.JSM != nil && *guard.JSM == (review.Ref{Type: defaultRuleType, ID: op.RuleID})
+	for attempt := 0; ; attempt++ {
+		target, err := s.readTarget(ctx, u)
+		if err != nil || !ownPatch || attempt == 3 || !target.AlertRuleEnabled[op.RuleID] {
+			return target, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After((250 * time.Millisecond) << attempt):
+		}
+	}
 }
 
 // Only disable delivery if both inventories still justify the reviewed
@@ -225,21 +283,19 @@ func (s *Step) Lookup(ctx context.Context, it review.Item, _ run.Results, before
 	if err != nil {
 		return run.Lookup{}, err
 	}
-	live, err := s.readTarget(ctx, u)
-	if err != nil {
-		return run.Lookup{}, err
-	}
 	if it.Action == review.Update {
-		if live.NewAlertID != op.RuleID {
+		_, states, err := s.readAlertRules(ctx, u)
+		if err != nil {
+			return run.Lookup{}, err
+		}
+		enabled, found := states[op.RuleID]
+		if !found {
 			return run.Lookup{}, nil
 		}
-		if live.NewAlertDisabled {
+		if !enabled {
 			return run.Lookup{Outcome: run.LookupFound, JSM: it.JSM}, nil
 		}
-		if live.RuleState == "defaults" {
-			return run.Lookup{Outcome: run.LookupNotFound}, nil
-		}
-		return run.Lookup{}, nil
+		return run.Lookup{Outcome: run.LookupNotFound}, nil
 	}
 	if before == nil {
 		return run.Lookup{}, nil
@@ -251,6 +307,10 @@ func (s *Step) Lookup(ctx context.Context, it review.Item, _ run.Results, before
 	}
 	prior, err := original.Target.matching(op.Method, op.Match)
 	if err != nil || prior != nil {
+		return run.Lookup{}, err
+	}
+	live, err := s.readTarget(ctx, u)
+	if err != nil {
 		return run.Lookup{}, err
 	}
 	ref, err := live.matching(op.Method, op.Match)

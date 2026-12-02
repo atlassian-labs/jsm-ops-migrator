@@ -59,7 +59,8 @@ func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Cl
 
 func (*Step) Name() string { return "contacts" }
 
-// Earlier snapshots lack validated rule coverage or the target IDs needed for reconciliation.
+// The contact IDs and fingerprints used to reconcile writes are compatible with v5.
+// Planning from a v5 read without rule states requires a JSM refresh for recorded guards.
 func (*Step) ReadVersion() int { return 5 }
 
 type inventory struct {
@@ -152,8 +153,13 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 			// A user may have disabled New Alert independently. Only a
 			// recorded update of this exact rule permits continuing cutover.
 			prior, ok := in.Mappings.Find(review.Ref{Type: "user", ID: u.source}, defaultRuleType)
-			if ok && dst.Target.NewAlertDisabled && dst.Target.NewAlertID == prior.ID {
-				dst.Target.RuleState = "protected"
+			if ok {
+				if dst.Target.AlertRuleEnabled == nil {
+					result.Messages = append(result.Messages, messages.Message{Class: messages.Blocker, Code: "refresh_contact_rules", Item: key,
+						Text: "Refresh this user’s recorded New Alert rule with plan --contacts --only jsm."})
+					continue
+				}
+				dst.Target.recognizeGuard(prior.ID)
 			}
 			planned, err := planUser(u, *src.Source, *dst.Target, s.tier)
 			if err != nil {

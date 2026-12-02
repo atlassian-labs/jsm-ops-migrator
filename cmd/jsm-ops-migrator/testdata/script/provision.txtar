@@ -97,9 +97,14 @@ stdout '1 call'
 grep 'contact/CV.*Voice notifications require a paid JSM plan' $W/plans/v6/plan.md
 
 # Reconcile an interrupted create by its destination, then apply the map-only plan.
+! exec jsm-ops-migrator apply --version 6 --jsm-plan standard
+stderr 'reviewed JSM plan tier "free" differs from the current tier "standard"'
+! exists $W/plans/v6/confirmation.md
 env TEST_CONTACT_WRITE=uncertain
 ! exec jsm-ops-migrator apply --version 6 --jsm-plan free --output json
 stdout '"state": "interrupted"'
+! exec jsm-ops-migrator resume --jsm-plan standard
+stderr 'reviewed JSM plan tier "free" differs from the current tier "standard"'
 env TEST_CONTACT_WRITE=visible
 exec jsm-ops-migrator resume --jsm-plan free --output json
 stdout '"state": "completed"'
