@@ -348,6 +348,13 @@ func Hash(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// HasContactActions includes mappings, which apply records without an HTTP write.
+func HasContactActions(items []Item) bool {
+	return slices.ContainsFunc(items, func(it Item) bool {
+		return it.Step() == "contacts" && (it.Action.Calls() || it.Action == Map)
+	})
+}
+
 // HasUserMappings reports whether apply requires the CSV review step.
 func (p Plan) HasUserMappings() bool {
 	return slices.ContainsFunc(p.Items, func(it Item) bool { return it.UserMapping != nil })

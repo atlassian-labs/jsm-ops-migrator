@@ -71,8 +71,7 @@ env TEST_JSM_SEATS=5
 exec jsm-ops-migrator plan
 exists $W/plans/v4/mapping.csv
 
-# A read-only preview can run during an identity review. Its files and history
-# do not replace the identity CSV, even after approval.
+# A contact plan can run during an identity review without replacing its CSV.
 cp $W/plans/v4/mapping.csv reviewed.csv
 review-all reviewed.csv defer
 env TEST_CONTACT_PREVIEW=1
@@ -86,7 +85,9 @@ grep 'contact/CV.*Create this' $W/plans/v5/plan.md
 ! grep 'private-device-label' $W/plans/v5/plan.json
 # The pending identity review still targets v4 after the contact plan is written.
 exec jsm-ops-migrator plan approve-mappings --version 4 --csv reviewed.csv
-exec jsm-ops-migrator apply --version 4
+exec jsm-ops-migrator plan --contacts
+stdout 'Plan v5 is unchanged'
+exec jsm-ops-migrator apply --accept-file $W/plans/v4/acceptance-template.yaml
 exec jsm-ops-migrator plan --contacts --only jsm
 stdout 'Plan v5 is unchanged'
 ! exec jsm-ops-migrator plan --contacts --only pagerduty --jsm-plan unknown
@@ -98,13 +99,13 @@ grep 'contact/CV.*Voice notifications require a paid JSM plan' $W/plans/v6/plan.
 
 # Reconcile an interrupted create by its destination, then apply the map-only plan.
 ! exec jsm-ops-migrator apply --version 6 --jsm-plan standard
-stderr 'reviewed JSM plan tier "free" differs from the current tier "standard"'
+stderr 'Reviewed JSM plan tier "free" differs from the current tier "standard"'
 ! exists $W/plans/v6/confirmation.md
 env TEST_CONTACT_WRITE=uncertain
 ! exec jsm-ops-migrator apply --version 6 --jsm-plan free --output json
 stdout '"state": "interrupted"'
 ! exec jsm-ops-migrator resume --jsm-plan standard
-stderr 'reviewed JSM plan tier "free" differs from the current tier "standard"'
+stderr 'Reviewed JSM plan tier "free" differs from the current tier "standard"'
 env TEST_CONTACT_WRITE=visible
 exec jsm-ops-migrator resume --jsm-plan free --output json
 stdout '"state": "completed"'

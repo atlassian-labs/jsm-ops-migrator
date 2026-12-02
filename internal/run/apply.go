@@ -59,7 +59,7 @@ func (e *Engine) CheckPlan(ctx context.Context, v *PlanVersion) error {
 	} else if r != nil {
 		return fmt.Errorf("%w: plan v%d was applied in an earlier run; run plan to plan what changed since", ErrApplied, v.Version)
 	}
-	latest, err := e.LatestMigration(ctx)
+	latest, err := e.LatestOfKind(ctx, v.ContactPlan)
 	if err != nil {
 		return err
 	}
