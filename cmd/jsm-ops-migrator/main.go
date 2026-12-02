@@ -95,12 +95,12 @@ func run(kc credentials.Keychain, base *httpx.Config) int {
 // steps' formats for the menu's status, which builds no step.
 func wire(opts *cli.Options, clients *commandHTTP) {
 	opts.NewClients = clients.apiClients
-	opts.NewContactPlan = func(ctx context.Context, env *cli.Env, creds credentials.Set, st *store.Store) (engine.Step, error) {
+	opts.NewContactPlan = func(ctx context.Context, env *cli.Env, creds credentials.Set, st *store.Store, flags cli.PlanFlags) (engine.Step, error) {
 		h, err := clients.get(env, creds)
 		if err != nil {
 			return nil, err
 		}
-		return contacts.New(ctx, st, pd.New(h), ops.New(h, env.Config.CloudID), env.Config.JSMPlan)
+		return contacts.New(ctx, st, pd.New(h), ops.New(h, env.Config.CloudID), env.Config.JSMPlan, flags.NotificationRules, flags.ActivateRules)
 	}
 	opts.NewSteps = func(env *cli.Env, creds credentials.Set) ([]engine.Step, error) {
 		h, err := clients.get(env, creds)

@@ -107,6 +107,12 @@ func (t *targetInventory) canAdd(method, tier string) error {
 }
 
 func (s *Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {
+	if isRuleEdit(it) {
+		return s.applyRuleEdit(ctx, it, deps)
+	}
+	if isRuleCreate(it) {
+		return s.applyRule(ctx, it, deps)
+	}
 	op, u, err := s.operation(it)
 	if err != nil {
 		return run.Outcome{}, err
@@ -278,7 +284,13 @@ func writeError(err error) error {
 	return fmt.Errorf("contact write failed: %w", httperr.ErrRefused)
 }
 
-func (s *Step) Lookup(ctx context.Context, it review.Item, _ run.Results, before *discover.Snapshot) (run.Lookup, error) {
+func (s *Step) Lookup(ctx context.Context, it review.Item, deps run.Results, before *discover.Snapshot) (run.Lookup, error) {
+	if isRuleEdit(it) {
+		return s.lookupRuleEdit(ctx, it)
+	}
+	if isRuleCreate(it) {
+		return s.lookupRule(ctx, it, deps)
+	}
 	op, u, err := s.operation(it)
 	if err != nil {
 		return run.Lookup{}, err

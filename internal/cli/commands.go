@@ -29,8 +29,23 @@ type LoginFlags struct {
 
 // PlanFlags are the plan command's own flags.
 type PlanFlags struct {
-	Only     string
-	Contacts bool
+	Only              string
+	Contacts          bool
+	NotificationRules bool
+	ActivateRules     bool
+}
+
+func (f PlanFlags) contactDomainFlag() string {
+	switch {
+	case f.Contacts:
+		return "--contacts"
+	case f.NotificationRules:
+		return "--notification-rules"
+	case f.ActivateRules:
+		return "--activate-notification-rules"
+	default:
+		return ""
+	}
 }
 
 // ApplyFlags are the apply command's own flags.
@@ -161,6 +176,10 @@ func (r *runner) newRootCommand() *cobra.Command {
 	}
 	plan.Flags().BoolVar(&r.plan.Contacts, "contacts", false, "plan contact creation and preview notification rules for users with verified mappings")
 	plan.Flags().StringVar(&r.plan.Only, "only", "", "re-read just one side: pagerduty or jsm")
+
+	plan.Flags().BoolVar(&r.plan.NotificationRules, "notification-rules", false, "plan disabled notification rules for previously mapped contacts")
+	plan.Flags().BoolVar(&r.plan.ActivateRules, "activate-notification-rules", false, "review activation of previously staged notification rules")
+	plan.MarkFlagsMutuallyExclusive("contacts", "notification-rules", "activate-notification-rules")
 
 	var mappingFile string
 	var version int

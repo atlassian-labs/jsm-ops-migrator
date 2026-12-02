@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -18,6 +19,11 @@ type targetInventory struct {
 	AlertRuleEnabled map[string]bool
 	protectedRuleID  string // Set from a prior run’s mapping when planning.
 	Existing         map[string][]existingContact
+	// Keyed fingerprints detect edits without retaining rules' conditions or destinations.
+	RuleDigests  map[string]string
+	Rules        map[string]ruleView
+	liveRules    []opsRule
+	liveContacts []opsContact
 }
 type existingContact struct {
 	ID      string
@@ -31,10 +37,12 @@ type opsContact struct {
 }
 type opsRule struct {
 	ID, Name, ActionType string
+	Order                *int `json:",omitempty"`
 	Enabled              *bool
 	Criteria             struct {
 		Type       string
 		Conditions []json.RawMessage
+		Query      string
 	}
 	Repeat           *struct{ Enabled bool }
 	TimeRestriction  json.RawMessage
@@ -73,27 +81,37 @@ func classifyRules(rules []opsRule, primary string) string {
 		if !known || seen[r.ActionType] || name != r.Name || r.Enabled == nil || !*r.Enabled {
 			return "custom"
 		}
-		restricted := len(r.TimeRestriction) > 0 && string(r.TimeRestriction) != "null"
-		if r.Criteria.Type != "match-all" || len(r.Criteria.Conditions) > 0 || restricted ||
-			len(r.Schedules) > 0 || (r.Repeat != nil && r.Repeat.Enabled) || len(r.Steps) != 1 {
-			return "custom"
-		}
-		handoff := r.ActionType == "schedule-start" || r.ActionType == "schedule-end"
-		if handoff && !slices.Equal(r.NotificationTime, []string{"just-before"}) || !handoff && len(r.NotificationTime) > 0 {
-			return "custom"
-		}
-		step := r.Steps[0]
-		if step.Enabled == nil || !*step.Enabled || step.Contact.Method != "email" || !strings.EqualFold(step.Contact.To, primary) {
-			return "custom"
-		}
-		// JSM reports a delay only for New Alert and Assigned Alert.
-		requiresDelay := r.ActionType == "create-alert" || r.ActionType == "assigned-alert"
-		if (requiresDelay && step.SendAfter == nil) || (step.SendAfter != nil && *step.SendAfter != 0) {
+		if !defaultContents(r, primary) {
 			return "custom"
 		}
 		seen[r.ActionType] = true
 	}
 	return "defaults"
+}
+
+func defaultContents(r opsRule, primary string) bool {
+	if primary == "" || defaultNames[r.ActionType] == "" || r.Name != defaultNames[r.ActionType] {
+		return false
+	}
+	restricted := len(r.TimeRestriction) > 0 && string(r.TimeRestriction) != "null"
+	if r.Criteria.Type != "match-all" || len(r.Criteria.Conditions) > 0 || r.Criteria.Query != "" || restricted ||
+		len(r.Schedules) > 0 || (r.Repeat != nil && r.Repeat.Enabled) || len(r.Steps) != 1 {
+		return false
+	}
+	handoff := r.ActionType == "schedule-start" || r.ActionType == "schedule-end"
+	if handoff && !slices.Equal(r.NotificationTime, []string{"just-before"}) || !handoff && len(r.NotificationTime) > 0 {
+		return false
+	}
+	step := r.Steps[0]
+	if step.Enabled == nil || !*step.Enabled || step.Contact.Method != "email" || !strings.EqualFold(step.Contact.To, primary) {
+		return false
+	}
+	// JSM reports a delay only for New Alert and Assigned Alert.
+	requiresDelay := r.ActionType == "create-alert" || r.ActionType == "assigned-alert"
+	if (requiresDelay && step.SendAfter == nil) || (step.SendAfter != nil && *step.SendAfter != 0) {
+		return false
+	}
+	return true
 }
 
 func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, error) {
@@ -136,6 +154,35 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 			return nil, errors.New("target contact has no usable ID")
 		}
 		out.Existing[c.Method] = append(out.Existing[c.Method], existingContact{ID: c.ID, Match: s.match(u.source, c.Method, value), Enabled: c.Status.Enabled})
+	}
+	out.liveRules, out.liveContacts = rules, contacts
+	out.RuleDigests = make(map[string]string, len(rules))
+	out.Rules = make(map[string]ruleView, len(rules))
+	for _, r := range rules {
+		if _, dup := out.RuleDigests[r.ID]; dup || !safeSegment(r.ID) {
+			// Contact previews can still classify rules supplied without IDs.
+			out.RuleDigests = nil
+			out.Rules = nil
+			break
+		}
+		// Inserting a rule can renumber its siblings. Exclude it from the content fingerprint.
+		r.Order = nil
+		hash, err := s.ruleDigest(u, r)
+		if err != nil {
+			return nil, err
+		}
+		out.RuleDigests[r.ID] = hash
+		view := summarizeRule(r, primary, contacts)
+		if strings.HasPrefix(view.Slug, "schedule-start-") || strings.HasPrefix(view.Slug, "schedule-end-") {
+			// A user could give an unrelated rule a migration-like name containing private text.
+			view.Slug = s.match(u.source, "rule-slug", view.Slug)
+		}
+		r.Enabled = nil
+		view.Content, err = s.ruleDigest(u, r)
+		if err != nil {
+			return nil, err
+		}
+		out.Rules[r.ID] = view
 	}
 	out.RuleState = classifyRules(rules, primary)
 	// Recognize the same default after our PATCH. A user-disabled rule
@@ -192,4 +239,13 @@ func (t *targetInventory) recognizeGuard(id string) {
 			t.RuleState = "protected"
 		}
 	}
+}
+
+func (s *Step) ruleDigest(u identity, r opsRule) (string, error) {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return "", errors.New("could not compare notification rule")
+	}
+	digest := s.cipher.Fingerprint("notification-rule/"+u.source, data)
+	return fmt.Sprintf("%x", digest), nil
 }

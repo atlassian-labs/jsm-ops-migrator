@@ -134,6 +134,20 @@ func healthyAPIs() httpx.Config {
 		}
 		account.List("/services", "services", []any{map[string]any{"id": "S1", "incident_urgency_rule": map[string]string{"type": "constant", "urgency": "low"}}})
 		site.Answer(http.MethodGet, site.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": []any{}})
+		if os.Getenv("TEST_NOTIFICATION_RULES") == "1" {
+			account.Answer("/users/P2/notification_rules", map[string]any{"notification_rules": []any{
+				map[string]any{"id": "R1", "type": "assignment_notification_rule", "urgency": "high", "start_delay_in_minutes": 5, "contact_method": map[string]string{"id": "CS"}}}})
+			site.Answer(http.MethodPost, site.OpsPath("/v1/notification-rules"), http.StatusCreated, map[string]string{"id": "JSMRuleHigh"})
+			if os.Getenv("TEST_STAGED_RULE") == "1" {
+				site.Answer(http.MethodPatch, site.OpsPath("/v1/notification-rules/JSMRuleHigh"), http.StatusOK, map[string]string{"id": "JSMRuleHigh"})
+				contact := map[string]string{"method": "sms", "to": "1-" + digits}
+				site.Answer(http.MethodGet, site.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": []any{map[string]any{
+					"id": "JSMRuleHigh", "name": "High urgency", "actionType": "create-alert", "enabled": false, "criteria": map[string]string{"type": "match-all"},
+					"steps": []any{map[string]any{"contact": contact, "enabled": true, "sendAfter": 5}},
+				}}})
+			}
+
+		}
 		switch os.Getenv("TEST_CONTACT_WRITE") {
 		case "preview-only":
 			account.Answer("/users/P2/contact_methods", map[string]any{"contact_methods": []any{
@@ -144,7 +158,7 @@ func healthyAPIs() httpx.Config {
 		case "visible":
 			// A repeated POST would get a 404 in this process.
 			site.Answer(http.MethodGet, site.OpsPath("/v1/users/contacts"), 200, map[string]any{"values": []any{
-				map[string]any{"id": "JSMCS", "method": "sms", "to": "1-" + digits}}})
+				map[string]any{"id": "JSMCS", "method": "sms", "to": "1-" + digits, "status": map[string]bool{"enabled": true}}}})
 		}
 	}
 	base := account.Config("")

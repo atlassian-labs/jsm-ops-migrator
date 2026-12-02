@@ -65,7 +65,7 @@ type Options struct {
 	// ContactStepFormats identifies the reader used by the contact executor.
 	ContactStepFormats string
 	// NewContactPlan builds the contact step from mappings saved by an identity run.
-	NewContactPlan func(context.Context, *Env, credentials.Set, *store.Store) (engine.Step, error)
+	NewContactPlan func(context.Context, *Env, credentials.Set, *store.Store, PlanFlags) (engine.Step, error)
 	// RenderError prints an error that stopped a command. The default writes
 	// "Error: " and what each layer of the error says, a line each, to
 	// stderr, so stdout carries only what a command renders. look is how

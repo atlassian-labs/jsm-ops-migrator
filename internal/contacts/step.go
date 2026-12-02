@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
@@ -23,14 +24,16 @@ import (
 type identity struct{ source, target string }
 
 type Step struct {
-	pd     *pd.Client
-	ops    *ops.Client
-	cipher store.Cipher
-	tier   string
-	users  []identity
+	pd        *pd.Client
+	ops       *ops.Client
+	cipher    store.Cipher
+	tier      string
+	users     []identity
+	rulesOnly bool
+	activate  bool
 }
 
-func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Client, tier string) (*Step, error) {
+func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Client, tier string, rulesOnly, activate bool) (*Step, error) {
 	// The users step records this mapping only after named approval and Operations readiness.
 	rows, err := st.DB().QueryContext(ctx, `
 		SELECT pagerduty_id, jsm_id FROM mappings
@@ -40,7 +43,7 @@ func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Cl
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	s := &Step{pd: source, ops: target, cipher: st.Cipher(), tier: tier}
+	s := &Step{pd: source, ops: target, cipher: st.Cipher(), tier: tier, rulesOnly: rulesOnly, activate: activate}
 	for rows.Next() {
 		var u identity
 		if err := rows.Scan(&u.source, &u.target); err != nil {
@@ -160,6 +163,21 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 					continue
 				}
 				dst.Target.recognizeGuard(prior.ID)
+			}
+			if s.rulesOnly || s.activate {
+				rows, err := s.planRules(u, *src.Source, *dst.Target, in.Mappings.Find)
+				if err != nil {
+					return result, err
+				}
+				result.Items = append(result.Items, rows...)
+				if slices.ContainsFunc(rows, func(row review.Item) bool { return row.Action == review.Update }) {
+					text := "Staging pauses this user's default handoff notifications until activation. Each selected reminder applies to every listed contact on that event."
+					if s.activate {
+						text = "Confirm this user's phones are verified in JSM. Review the High urgency priority condition and whether central notification settings override these personal rules before activating delivery."
+					}
+					result.Messages = append(result.Messages, messages.Message{Class: messages.Warning, Item: key, Code: "notification_delivery_change", Text: text})
+				}
+				continue
 			}
 			planned, err := planUser(u, *src.Source, *dst.Target, s.tier)
 			if err != nil {

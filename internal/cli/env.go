@@ -65,7 +65,7 @@ type Env struct {
 	newKeyProvider func(context.Context, *Env) (store.KeyProvider, error)
 	newClients     func(*Env, credentials.Set) (preflight.Clients, error)
 	newSteps       func(*Env, credentials.Set) ([]engine.Step, error)
-	newContactPlan func(context.Context, *Env, credentials.Set, *store.Store) (engine.Step, error)
+	newContactPlan func(context.Context, *Env, credentials.Set, *store.Store, PlanFlags) (engine.Step, error)
 	promptOut      io.Writer
 	// screen is Stdout when the command draws for a person at a terminal,
 	// and nil everywhere else.
@@ -201,8 +201,8 @@ func (e *Env) normalizeAPIConfig() error {
 	return nil
 }
 
-func (e *Env) stepsFor(ctx context.Context, creds credentials.Set, st *store.Store, contacts bool) ([]engine.Step, error) {
-	if !contacts {
+func (e *Env) stepsFor(ctx context.Context, creds credentials.Set, st *store.Store, f PlanFlags) ([]engine.Step, error) {
+	if f.contactDomainFlag() == "" {
 		return e.Steps(creds)
 	}
 	if e.newContactPlan == nil {
@@ -211,7 +211,7 @@ func (e *Env) stepsFor(ctx context.Context, creds credentials.Set, st *store.Sto
 	if err := e.normalizeAPIConfig(); err != nil {
 		return nil, err
 	}
-	step, err := e.newContactPlan(ctx, e, creds, st)
+	step, err := e.newContactPlan(ctx, e, creds, st, f)
 	if err != nil {
 		return nil, err
 	}
