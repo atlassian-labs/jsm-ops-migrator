@@ -80,7 +80,12 @@ func classifyRules(rules []opsRule, primary string) string {
 			return "custom"
 		}
 		step := r.Steps[0]
-		if step.Enabled == nil || !*step.Enabled || step.SendAfter == nil || *step.SendAfter != 0 || step.Contact.Method != "email" || !strings.EqualFold(step.Contact.To, primary) {
+		if step.Enabled == nil || !*step.Enabled || step.Contact.Method != "email" || !strings.EqualFold(step.Contact.To, primary) {
+			return "custom"
+		}
+		// JSM reports a delay only for New Alert and Assigned Alert.
+		requiresDelay := r.ActionType == "create-alert" || r.ActionType == "assigned-alert"
+		if (requiresDelay && step.SendAfter == nil) || (step.SendAfter != nil && *step.SendAfter != 0) {
 			return "custom"
 		}
 		seen[r.ActionType] = true
