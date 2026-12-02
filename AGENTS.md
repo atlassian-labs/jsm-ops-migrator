@@ -60,9 +60,9 @@ credential, and saves only a setting, whose check passed. A site in
 `config.yaml` without its cloudId was never checked and counts as not saved.
 A site under `.jira-dev.com` is an Atlassian staging site, so its JSM
 Operations and Admin calls go to `api.stg.atlassian.com`.
-The public APIs that are still being built (services, contacts and
-notification rules on behalf of other users, and global escalations) are
-reported as not available until they ship.
+The contacts preview reads contacts and notification rules on behalf of each
+mapped user and reports any access failures. General preflight still reports
+the availability placeholders for services, user notifications and global escalations.
 
 ## Rules
 

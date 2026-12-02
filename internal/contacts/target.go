@@ -12,7 +12,6 @@ import (
 )
 
 type targetInventory struct {
-	Tier            string
 	RuleState       string
 	HasPrimaryEmail bool
 	Existing        map[string][]existingContact
@@ -106,7 +105,7 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 	if err != nil {
 		return nil, safeReadError("target user's JSM rules; check admin-on-behalf access", err)
 	}
-	out := &targetInventory{Tier: s.tier, Existing: map[string][]existingContact{}}
+	out := &targetInventory{Existing: map[string][]existingContact{}}
 	primary := ""
 	for _, c := range contacts {
 		var value string

@@ -3,6 +3,7 @@ package contacts
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/pd"
@@ -55,6 +56,9 @@ func (s *Step) readServices(ctx context.Context, w *discover.Writer) error {
 	}
 	if err != nil {
 		return safeReadError("PagerDuty service urgency settings", err)
+	}
+	if coverage.Capped || (coverage.Read == pd.Window && coverage.Total > pd.Window) {
+		return w.Put("coverage", "services", fmt.Sprintf("PagerDuty's paging limit restricted service urgency guidance to %d services. Review the remaining services in PagerDuty when choosing JSM priority conditions.", coverage.Read))
 	}
 	if !coverage.Complete() {
 		return errors.New("PagerDuty returned an incomplete service list")

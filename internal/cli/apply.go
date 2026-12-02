@@ -62,6 +62,9 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	if err := e.CheckPlan(ctx, v); err != nil {
 		return err
 	}
+	if isContactPreview(v.Plan) {
+		return messages.ValidationFailed(fmt.Errorf("plan v%d is a read-only contact preview; review its plan.md", v.Version))
+	}
 
 	report, err := runChecks(ctx, env, creds, preflight.All, true)
 	if err != nil {
