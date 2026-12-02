@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -34,51 +35,87 @@ func (m UserMatch) Active() bool {
 		(m.MembershipStatus == "" || m.MembershipStatus == "active") && (m.Status == "" || m.Status == "active")
 }
 
+// SiteUser is what the directories hold for one email on the target site.
+type SiteUser struct {
+	UserMatch
+	// Candidates are the records an ambiguous match is made of, each
+	// different from the others, so a person can choose where the directory
+	// could not. They are in a fixed order, not the directory's, so the same
+	// records always read the same.
+	Candidates []UserMatch
+}
+
 // FindUsers returns one match per input email in input order. It reads every
 // page before returning any matches: partial results must never be used to
 // decide which accounts are missing.
 func (c *Client) FindUsers(ctx context.Context, orgID string, emails []credentials.Sensitive) ([]UserMatch, error) {
-	return c.findUsers(ctx, orgID, "", emails)
+	found, err := c.findUsers(ctx, orgID, "", emails)
+	if err != nil {
+		return nil, err
+	}
+	matches := make([]UserMatch, len(found))
+	for i, f := range found {
+		matches[i] = f.UserMatch
+	}
+	return matches, nil
 }
 
-// FindSiteUsers also reads each user's product access on the target JSM site.
-func (c *Client) FindSiteUsers(ctx context.Context, orgID, cloudID string, emails []credentials.Sensitive) ([]UserMatch, error) {
+// FindSiteUsers also reads each user's product access on the target JSM
+// site, and keeps the records of an ambiguous email.
+func (c *Client) FindSiteUsers(ctx context.Context, orgID, cloudID string, emails []credentials.Sensitive) ([]SiteUser, error) {
 	if err := rest.CheckSegment("cloud ID", cloudID); err != nil {
 		return nil, err
 	}
 	return c.findUsers(ctx, orgID, "ari:cloud:jira-servicedesk::site/"+cloudID, emails)
 }
 
-func (c *Client) findUsers(ctx context.Context, orgID, resource string, emails []credentials.Sensitive) ([]UserMatch, error) {
+func (c *Client) findUsers(ctx context.Context, orgID, resource string, emails []credentials.Sensitive) ([]SiteUser, error) {
 	if err := rest.CheckSegment("organization id", orgID); err != nil {
 		return nil, err
 	}
 	path := "/v2/orgs/" + orgID + "/directories/-/users/search"
-	matches := make(map[string]UserMatch)
+	// The different records the directories returned for each email.
+	records := make(map[string][]UserMatch)
 	var unique []string
 	for _, email := range emails {
 		key := email.Value()
 		if strings.TrimSpace(key) == "" {
 			return nil, fmt.Errorf("user search: %w: email is empty", httperr.ErrRefused)
 		}
-		if _, exists := matches[key]; !exists {
-			matches[key] = UserMatch{}
+		if _, exists := records[key]; !exists {
+			records[key] = nil
 			unique = append(unique, key)
 		}
 	}
 	for batch := range slices.Chunk(unique, searchLimit) {
-		if err := c.searchEmailBatch(ctx, path, resource, batch, matches); err != nil {
+		if err := c.searchEmailBatch(ctx, path, resource, batch, records); err != nil {
 			return nil, err
 		}
 	}
-	result := make([]UserMatch, len(emails))
+	result := make([]SiteUser, len(emails))
 	for i, email := range emails {
-		result[i] = matches[email.Value()]
+		switch found := records[email.Value()]; len(found) {
+		case 0:
+		case 1:
+			result[i].UserMatch = found[0]
+		default:
+			result[i].UserMatch = UserMatch{Ambiguous: true}
+			result[i].Candidates = slices.Clone(found)
+			slices.SortFunc(result[i].Candidates, compareMatches)
+		}
 	}
 	return result, nil
 }
 
-func (c *Client) searchEmailBatch(ctx context.Context, path, resource string, emails []string, matches map[string]UserMatch) error {
+func compareMatches(a, b UserMatch) int {
+	return cmp.Or(
+		cmp.Compare(a.AccountID, b.AccountID), cmp.Compare(a.AccountStatus, b.AccountStatus),
+		cmp.Compare(a.MembershipStatus, b.MembershipStatus), cmp.Compare(a.Status, b.Status),
+		cmp.Compare(a.SiteAccess, b.SiteAccess),
+	)
+}
+
+func (c *Client) searchEmailBatch(ctx context.Context, path, resource string, emails []string, records map[string][]UserMatch) error {
 	body := struct {
 		Emails []string `json:"emails"`
 		Limit  int      `json:"limit"`
@@ -117,12 +154,12 @@ func (c *Client) searchEmailBatch(ctx context.Context, path, resource string, em
 				// An unattributable row could conflict with any match in this batch.
 				// Isolate each address before trusting either a match or a miss.
 				if len(emails) == 1 {
-					matches[emails[0]] = UserMatch{Incomplete: true}
+					records[emails[0]] = []UserMatch{{Incomplete: true}}
 					return nil
 				}
 				for _, email := range emails {
-					matches[email] = UserMatch{}
-					if err := c.searchEmailBatch(ctx, path, resource, []string{email}, matches); err != nil {
+					records[email] = nil
+					if err := c.searchEmailBatch(ctx, path, resource, []string{email}, records); err != nil {
 						return err
 					}
 				}
@@ -149,12 +186,10 @@ func (c *Client) searchEmailBatch(ctx context.Context, path, resource string, em
 				match = UserMatch{Incomplete: true}
 			}
 			for _, email := range emails {
-				if strings.EqualFold(email, user.Email) {
-					if old := matches[email]; old != (UserMatch{}) && old != match {
-						matches[email] = UserMatch{Ambiguous: true}
-					} else {
-						matches[email] = match
-					}
+				// A record returned twice is one record: only a different
+				// one makes the email ambiguous.
+				if strings.EqualFold(email, user.Email) && !slices.Contains(records[email], match) {
+					records[email] = append(records[email], match)
 				}
 			}
 		}

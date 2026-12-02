@@ -18,6 +18,40 @@ jsm-ops-migrator plan --workspace "$WORKSPACE"
 
 Read the plan version and review directory printed by `plan`. Resolve any blockers it reports. Use the file under `artifacts/plans/` for review. The similarly named file under `artifacts/runs/` lists mappings recorded during a run.
 
+Review a plan with the version of `jsm-ops-migrator` that made it. After an upgrade that changes how the tool reads JSM, `apply` cannot run an earlier plan that has calls, so neither way of reviewing that plan opens: both stop and tell you to run `plan` again, and you review the new version instead.
+
+## Review in the terminal instead
+
+In a terminal, `plan review-mappings` does steps 2 and 3 on one screen and writes the same receipt. Choosing Review in the menu, which `jsm-ops-migrator` shows when it runs without a command, opens the same screen.
+
+```sh
+jsm-ops-migrator plan review-mappings --workspace "$WORKSPACE"
+```
+
+The command checks that you are an active organization admin before the screen opens, as step 3 does. The screen lists every PagerDuty user with the login email, the proposed action and a decision, and shows the reason for the user under the cursor.
+
+Every decision starts set, and saving records it as shown, so check each one before you save. A decision starts as `accept` where the plan's proposal can be accepted, which is `map_existing`, `propose_access` and `propose_invite`, and as `defer` for everyone else. In a non-SCIM provisioning plan, `apply` then acts on what you accepted: each accepted `propose_access` and `propose_invite` is an invitation that can consume an agent seat. These users need no review and can be anywhere in the list, so the preview counts them apart from the other accepts, as invitations and access grants, and names who they are for.
+
+| Key | What it does |
+| --- | --- |
+| `↑`, `↓` | Move to another user. |
+| `n`, `b` | Go to the next page of users or back to the one before. A page holds up to 20 users. `PgDn` and `PgUp` do the same. |
+| `←`, `→` | Change the decision of the user under the cursor: `accept`, `defer` or `skip`. `accept` is offered only where there is an account to accept. |
+| `enter` | For a login email that matched more than one directory record, open the candidates. Each one shows its Atlassian account ID, its account status, its organization membership and its JSM access on the destination site, which is `unknown` when the directory did not say. Choose one, or leave the user unresolved. Changing such a user's decision to `accept` opens the candidates too. |
+| `f` | Show only the users who need review, then only the proposed invitations and access grants when the plan has any, then all users again. |
+| `p` | Preview what will be saved, then `enter` to save. When you accepted invitations or access grants, `i` shows them all in the list, where you can change their decisions. |
+| `q` | Leave. The screen asks first when you changed a decision, and then discards the changes. |
+
+A candidate can be chosen when it is an active account whose JSM access on the destination site is known, the same rule that lets you accept a single match. In a SCIM provisioning plan, a candidate without JSM access on the destination site cannot be chosen, as a single match like it cannot be accepted: ask your identity provider administrator to provision JSM access, then run `plan` again.
+
+A plan made by an earlier version of the tool did not keep the candidates of such an email. The user's details then say so, and so does `enter`: run `plan` again and review the new version, which lists them. Until then the user can only be deferred or skipped.
+
+Saving changes only the workspace. It invites nobody and grants no access. Run the command again to see the saved decisions and change them, or to save them again as they are, which writes the receipt again. A new plan version needs a review of its own: `plan` writes one when a login email or the candidates of an email changed.
+
+Set `ACCESSIBLE=1` for a screen reader. The review then asks about one user at a time with numbered answers.
+
+The CSV steps below stay available, and are the way to review without a terminal.
+
 ## 2. Edit the last column on every user row
 
 Open the generated `mapping.csv` in a text editor or spreadsheet and save your decisions in place. For example, if the printed plan is v1:

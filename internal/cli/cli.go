@@ -56,6 +56,12 @@ type Options struct {
 	// NewSteps builds the steps plan and apply run, with the credentials the
 	// pre-flight checks passed. Nil means engine.Placeholders.
 	NewSteps func(env *Env, creds credentials.Set) ([]engine.Step, error)
+	// StepFormats names the steps NewSteps builds and the format each reads
+	// in, as engine.ReadFormats gives them. The menu's status has no
+	// credentials to build the steps with, and still has to say when the
+	// latest plan was built from a read they cannot use. Empty means the
+	// status does not look.
+	StepFormats string
 	// RenderError prints an error that stopped a command. The default writes
 	// "Error: " and what each layer of the error says, a line each, to
 	// stderr, so stdout carries only what a command renders. look is how
@@ -90,6 +96,7 @@ type hooks struct {
 	accessible func() bool
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
+	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 }
 
 // linesOnly is tui.LinesOnly as a command sees it, through the seam tests
@@ -98,7 +105,7 @@ type hooks struct {
 func (h hooks) linesOnly() bool { return h.accessible() || tui.DumbTerminal() }
 
 func defaultHooks() hooks {
-	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose}
+	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose, review: tui.ReviewMappings}
 }
 
 func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, opts Options, b bodies) int {
@@ -344,6 +351,10 @@ var (
 	specResume     = commandSpec{name: "resume", lock: true, graceful: true}
 )
 
+// specReviewMappings holds the lock for as long as the admin reviews, so
+// the plan under review stays the latest one.
+var specReviewMappings = commandSpec{name: "review-mappings", lock: true}
+
 // wrap prepares the workspace, logger, config and Env, then runs the body.
 func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
@@ -433,6 +444,7 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			newSteps:         r.opts.NewSteps,
 			ask:              r.hooks.ask,
 			choose:           r.hooks.choose,
+			review:           r.hooks.review,
 			setSummary:       func(lines []string) { r.summary = lines },
 		}
 		return renderHere(body(cmd.Context(), env))

@@ -45,7 +45,7 @@ func (m *scriptedMenu) menu(_ context.Context, _ io.Reader, _ io.Writer, _ bool,
 	for _, it := range items {
 		keys = append(keys, it.Key)
 	}
-	if title != "JSM Ops Migrator" || strings.Join(keys, ",") != "plan,apply,resume,pause,login" {
+	if title != "JSM Ops Migrator" || strings.Join(keys, ",") != "plan,review,apply,resume,pause,login" {
 		return "", errors.New("unexpected menu: " + title + " " + strings.Join(keys, ","))
 	}
 	if len(m.choices) == 0 {
@@ -268,10 +268,11 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 		}), "Plan v2 has 1 blocker to fix first", "plan"},
 		{"pending mapping review", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
-		}), "Quit the menu and run 'jsm-ops-migrator plan approve-mappings'.", "quit"},
+		}), "Plan v3 needs mapping approval\n  Choose Review to go through the user mappings here\n  Or edit " +
+			displayPath("/w/artifacts/plans/v3/mapping.csv") + ", quit the menu and run 'jsm-ops-migrator plan approve-mappings'", "review"},
 		{"pending mapping review, with a flag", with(func(s *MenuState) {
 			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
-		}), `Quit the menu and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'.`, "quit"},
+		}), `quit the menu and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`, "review"},
 		{"old export", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, LegacyMappingExport: true} }), "Choose Plan to refresh", "plan"},
 		{"plan ready", with(func(s *MenuState) { s.Plan = ready }), "Plan v3 is ready: 228 changes, 6 warnings to accept", "apply"},
 		{"apply running", with(func(s *MenuState) {
@@ -463,8 +464,8 @@ func TestNextStep(t *testing.T) {
 			"plan", "run 'jsm-ops-migrator plan' to refresh the review files for this workspace"},
 		{"mappings to approve", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
-		}), "approve-mappings", "enter your decisions in " + displayPath("/w/artifacts/plans/v3/mapping.csv") +
-			", then run 'jsm-ops-migrator plan approve-mappings'"},
+		}), "review-mappings", "run 'jsm-ops-migrator plan review-mappings' to review the user mappings here, or edit " +
+			displayPath("/w/artifacts/plans/v3/mapping.csv") + " and run 'jsm-ops-migrator plan approve-mappings'"},
 		{"a new plan after an applied one", with(func(s *MenuState) {
 			s.Plan, s.Run = &PlanStatus{Version: 4, Dir: "/w/artifacts/plans/v4"}, &RunStatus{PlanVersion: 3, State: RunCompleted}
 		}), "apply", "review " + displayPath("/w/artifacts/plans/v4/plan.md") + ", then run 'jsm-ops-migrator apply'"},
@@ -483,8 +484,8 @@ func TestNextStep(t *testing.T) {
 			"plan", `run 'jsm-ops-migrator --workspace "/c d/w" plan' to refresh the review files for this workspace`},
 		{"mappings to approve, with a flag", with(func(s *MenuState) {
 			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
-		}), "approve-mappings", "enter your decisions in " + displayPath("/c d/w/artifacts/plans/v3/mapping.csv") +
-			`, then run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`},
+		}), "review-mappings", `run 'jsm-ops-migrator --workspace "/c d/w" plan review-mappings' to review the user mappings here, or edit ` +
+			displayPath("/c d/w/artifacts/plans/v3/mapping.csv") + ` and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`},
 	} {
 		if command, hint := nextStep(c.state); command != c.command || hint != c.hint {
 			t.Errorf("%s: got %q, %q; want %q, %q", c.name, command, hint, c.command, c.hint)

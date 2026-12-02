@@ -35,8 +35,9 @@ type Step struct {
 
 func (Step) Name() string { return "users" }
 
-// Fresh directory reads must verify organization membership.
-func (Step) ReadVersion() int { return 1 }
+// Fresh directory reads must verify organization membership, and keep the
+// records of an email that matched more than one.
+func (Step) ReadVersion() int { return 2 }
 
 type user struct {
 	ID            string `json:"id"`
@@ -156,6 +157,8 @@ func samePending(a, b *bool) bool { return a == b || (a != nil && b != nil && *a
 type lookup struct {
 	Email string          `json:"email"`
 	Match admin.UserMatch `json:"match"`
+	// Candidates are the records of an ambiguous match.
+	Candidates []admin.UserMatch `json:"candidates,omitempty"`
 }
 
 func sourceUsers(ctx context.Context, source *discover.Snapshot) ([]user, error) {
@@ -197,7 +200,7 @@ func (s Step) Read(ctx context.Context, side review.Side, w *discover.Writer) er
 		return fmt.Errorf("directory lookup incomplete: %v", err)
 	}
 	for i, u := range eligible {
-		if err := w.Put("lookup", u.ID, lookup{u.Email, matches[i]}); err != nil {
+		if err := w.Put("lookup", u.ID, lookup{u.Email, matches[i].UserMatch, matches[i].Candidates}); err != nil {
 			return err
 		}
 	}
@@ -230,6 +233,55 @@ func proposal(m admin.UserMatch) (action, reason string) {
 	}
 }
 
+// conflictingAccount is what a candidate proposes when the directory holds
+// the same account in more than one way: no record of it can be trusted
+// over the others, so the account is not one to choose.
+const conflictingAccount = "review_conflict"
+
+// proposed is what the plan proposes for one directory record: what the
+// record allows, under the plan's provisioning policy. With SCIM, access to
+// JSM is the identity provider's to give, so an account that needs it is not
+// one to accept until a later plan finds the access there. The only match of
+// an email and each candidate of an ambiguous one are decided here, and
+// nowhere else: an account that could not be accepted as a single match
+// must not be one to choose among candidates either.
+func (s Step) proposed(m admin.UserMatch) (action, reason string) {
+	action, reason = proposal(m)
+	if s.Provisioning == "" || s.Provisioning == "non-scim" {
+		return action, reason
+	}
+	switch action {
+	case "review_directory_miss", "propose_access":
+		return "identity_provider", "Have the identity provider provision JSM access, then plan again."
+	}
+	return action, reason
+}
+
+// candidates are the records of an ambiguous email, as the admin reviews
+// them. Each one says what it would propose as the only record, so choosing
+// it follows the rule a single match is accepted by.
+func (s Step) candidates(records []admin.UserMatch) []review.MappingCandidate {
+	if len(records) == 0 {
+		return nil
+	}
+	perAccount := make(map[string]int)
+	for _, r := range records {
+		perAccount[r.AccountID]++
+	}
+	out := make([]review.MappingCandidate, len(records))
+	for i, r := range records {
+		action, reason := s.proposed(r)
+		if r.AccountID != "" && perAccount[r.AccountID] > 1 {
+			action, reason = conflictingAccount, "The directory holds this account in more than one way."
+		}
+		out[i] = review.MappingCandidate{
+			AccountID: r.AccountID, AccountStatus: r.AccountStatus, MembershipStatus: r.MembershipStatus, Status: r.Status,
+			SiteAccess: r.SiteAccess, Decision: action, Reason: reason,
+		}
+	}
+	return out
+}
+
 func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	users, err := sourceUsers(ctx, in.PagerDuty)
 	if err != nil {
@@ -258,10 +310,13 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 				m.Decision, it.Summary = "refresh_lookup", "Refresh the JSM read for this PagerDuty login email."
 				plan.Messages = append(plan.Messages, messages.Message{Item: it.Key, Code: "lookup_required", Class: messages.Blocker, Text: it.Summary})
 			} else {
-				m.Decision, it.Summary = proposal(cached.Match)
+				m.Decision, it.Summary = s.proposed(cached.Match)
 				if cached.Match.Active() {
 					m.AccountID = cached.Match.AccountID
 					m.SiteAccess = cached.Match.SiteAccess
+				}
+				if cached.Match.Ambiguous {
+					m.Candidates = s.candidates(cached.Candidates)
 				}
 			}
 		}

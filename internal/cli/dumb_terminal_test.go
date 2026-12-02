@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
@@ -63,5 +64,56 @@ func TestTheMenuSessionOnADumbTerminalTakesNoScreen(t *testing.T) {
 	}
 	if len(m.shown) != 2 || !slices.Equal(colors, []bool{false, false}) {
 		t.Errorf("the menu was shown %d times, with color %v", len(m.shown), colors)
+	}
+}
+
+// A terminal whose TERM is dumb knows no escape sequences, so it cannot
+// show the review's screen. plan review-mappings asks the numbered
+// questions there, as it does in accessible mode, saves what the admin
+// answers, and writes no escape sequence and no carriage return at all:
+// the command gives the review no color either, because bold and color
+// are escape sequences too.
+func TestTheReviewOnADumbTerminalAsksLineByLine(t *testing.T) {
+	m := newMappingSetup(t)
+	m.term = "dumb"
+	var colors []bool
+	real := m.review
+	m.review = func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error) {
+		colors = append(colors, color)
+		return real(ctx, in, out, color, r)
+	}
+	// Only the three who need review: skip the first, accept the second
+	// candidate of the second, keep the third, and save.
+	r := m.reviewWith("1\n2\n2\n\n1\n")
+	if r.code != ExitOK {
+		t.Fatalf("exit %d, %s\n%s", r.code, r.stderr, r.stdout)
+	}
+	if out := r.stdout + r.stderr; strings.ContainsAny(out, "\x1b\r") {
+		t.Errorf("the review drew on a terminal that takes no escape sequences:\n%q", out)
+	}
+	for _, s := range []string{
+		"Review user mappings: plan v1\n",
+		"Which users do you want to go through?\n1. Only the 3 who need review\n2. All 4 users\n3. None: go to the preview\nEnter a number between 1 and 3 (Enter keeps 1): ",
+		"Decision\n1. Accept amb1\n2. Accept amb2\n3. Defer: leave unresolved\n4. Skip: leave out of this plan\nEnter a number between 1 and 4 (Enter keeps 3): ",
+		"Save these decisions?\n1. Save\n2. Leave without saving\nEnter a number between 1 and 2: ",
+	} {
+		if !strings.Contains(r.stdout, s) {
+			t.Errorf("output misses %q:\n%s", s, r.stdout)
+		}
+	}
+	if !slices.Equal(colors, []bool{false}) {
+		t.Errorf("the review was given color %v, want none", colors)
+	}
+	a, _ := m.receipt("v1")
+	want := []review.MappingDecision{decided("P1", "accept", "known-1"), decided("P2", "skip", ""), decided("P3", "accept", "amb2"), decided("P4", "defer", "")}
+	if !slices.Equal(a.Decisions, want) {
+		t.Errorf("the receipt: %+v", a.Decisions)
+	}
+
+	// A terminal that takes them still gets the screen and its colors.
+	m.term = ""
+	colors = nil
+	if r := m.reviewWith("q"); r.code != ExitOK || !strings.Contains(r.stdout, enterFullScreen) || !slices.Equal(colors, []bool{true}) {
+		t.Errorf("a terminal with a screen: exit %d, color %v, %s\n%q", r.code, colors, r.stderr, r.stdout)
 	}
 }

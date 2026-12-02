@@ -101,10 +101,33 @@ func (e *Engine) CheckPlanSteps(ctx context.Context, v *PlanVersion) error {
 	return err
 }
 
+// CheckPlanRead reports why this build cannot run v whatever is decided
+// about its users: a call of a step it does not have, or a JSM snapshot
+// that other steps or read formats made. Only a new plan gets past either,
+// and a new plan needs a review of its own, so the mapping review checks
+// this before it opens.
+func (e *Engine) CheckPlanRead(ctx context.Context, v *PlanVersion) error {
+	_, err := e.planRead(ctx, v)
+	return err
+}
+
+// checkedPlanRead is planRead for a plan whose user mappings are reviewed.
+// The review comes second: asked for first, it would be made for a plan
+// that has to be made again, and then again for the new one.
 func (e *Engine) checkedPlanRead(ctx context.Context, v *PlanVersion) (*discover.Snapshot, error) {
+	original, err := e.planRead(ctx, v)
+	if err != nil {
+		return nil, err
+	}
 	if err := e.checkMappingApproval(ctx, v); err != nil {
 		return nil, err
 	}
+	return original, nil
+}
+
+// planRead returns the JSM snapshot v was built from, which the run's
+// lookups compare with, once this build's steps can run v's calls on it.
+func (e *Engine) planRead(ctx context.Context, v *PlanVersion) (*discover.Snapshot, error) {
 	if err := e.checkSteps(); err != nil {
 		return nil, err
 	}

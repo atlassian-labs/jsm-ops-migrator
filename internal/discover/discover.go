@@ -153,7 +153,15 @@ func (s *Snapshot) Complete() bool { return s.complete }
 // MatchesReaders reports whether the same steps wrote this snapshot in the
 // same formats. A snapshot made before coverage was recorded cannot match.
 func (s *Snapshot) MatchesReaders(readers []Reader) bool {
-	return s.readers.Valid && s.readers.String == Coverage(readers)
+	return MadeBy(s.readers, Coverage(readers))
+}
+
+// MadeBy is MatchesReaders for a read that is not open: made is what the
+// read recorded of its readers, which state.db keeps in clear, and coverage
+// is the Coverage of the readers asked about. The menu's status has no key
+// to open a snapshot with, and must still agree with apply.
+func MadeBy(made sql.NullString, coverage string) bool {
+	return made.Valid && made.String == coverage
 }
 
 // Problems are the messages of the steps whose read failed: a blocker for a

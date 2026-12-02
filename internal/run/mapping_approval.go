@@ -62,6 +62,12 @@ func (e *Engine) mappingApproval(ctx context.Context, v *PlanVersion) (*MappingA
 	return &a, nil
 }
 
+// MappingApproval returns the decisions saved for v, or nil when it has not
+// been reviewed yet.
+func (e *Engine) MappingApproval(ctx context.Context, v *PlanVersion) (*MappingApproval, error) {
+	return e.mappingApproval(ctx, v)
+}
+
 // SaveMappingApproval runs under the workspace lock. Seal first, then write a
 // readable receipt from the committed record. Repeating an import repairs a
 // missing receipt and preserves its original approval time.
@@ -113,9 +119,9 @@ func (e *Engine) checkMappingApproval(ctx context.Context, v *PlanVersion) error
 		if v.LegacyMappingExport {
 			return messages.AwaitingInput(errors.New("run plan again to export a CSV with a review_decision field for each user"))
 		}
-		// The command is given whole, as a shell takes it.
-		return messages.AwaitingInput(fmt.Errorf("plan v%d needs reviewed user mappings; edit its mapping.csv and run '%s'",
-			v.Version, e.command("plan approve-mappings")))
+		// The commands are given whole, as a shell takes them.
+		return messages.AwaitingInput(fmt.Errorf("plan v%d needs reviewed user mappings; run '%s' in a terminal, "+
+			"or edit its mapping.csv and run '%s'", v.Version, e.command("plan review-mappings"), e.command("plan approve-mappings")))
 	}
 	return nil
 }

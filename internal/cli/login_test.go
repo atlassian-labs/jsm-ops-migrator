@@ -58,6 +58,10 @@ type loginSetup struct {
 	// onChoose runs when a choice is asked for, before it is answered, and
 	// onSteps when the steps are built, before the pre-flight checks.
 	onChoose, onSteps func()
+	// review, when set, stands in for the admin at the review screen, and
+	// menu for the operator at the menu.
+	review func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
+	menu   func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
 	// now is the commands' clock; zero means loginNow. wait moves it on.
 	now time.Time
 }
@@ -127,6 +131,7 @@ func (s *loginSetup) run(args ...string) result {
 		Now:        s.clock,
 	}
 	if s.steps != nil {
+		opts.StepFormats = engine.ReadFormats(s.steps)
 		opts.NewSteps = func(env *Env, _ credentials.Set) ([]engine.Step, error) {
 			s.env = env
 			if s.onSteps != nil {
@@ -135,12 +140,17 @@ func (s *loginSetup) run(args ...string) result {
 			return s.steps, nil
 		}
 	}
+	menu := tui.Menu
+	if s.menu != nil {
+		menu = s.menu
+	}
 	h := hooks{
 		isTerminal: func(any) bool { return s.terminal },
-		menu:       tui.Menu,
+		menu:       menu,
 		accessible: func() bool { return false },
 		ask:        s.ask,
 		choose:     s.choose,
+		review:     s.review,
 	}
 	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, opts, defaultBodies(), h)
 	return result{code, out.String(), errOut.String()}

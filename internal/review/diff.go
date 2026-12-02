@@ -3,6 +3,7 @@ package review
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"slices"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
@@ -133,9 +134,20 @@ func changedFields(a, b Item) []string {
 	add("depends_on", !slices.Equal(a.DependsOn, b.DependsOn))
 	add("pagerduty", !sameValue(a.PagerDuty, b.PagerDuty))
 	add("jsm", !sameValue(a.JSM, b.JSM))
-	add("user_mapping", !sameValue(a.UserMapping, b.UserMapping))
+	add("user_mapping", !sameMapping(a.UserMapping, b.UserMapping))
 	add("payload", !samePayload(a.Payload, b.Payload))
 	return out
+}
+
+// sameMapping compares two proposals with their candidates, which keep a
+// UserMapping from being comparable as a whole.
+func sameMapping(a, b *UserMapping) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, y := *a, *b
+	x.Candidates, y.Candidates = nil, nil
+	return reflect.DeepEqual(x, y) && slices.Equal(a.Candidates, b.Candidates)
 }
 
 func sameValue[T comparable](a, b *T) bool {

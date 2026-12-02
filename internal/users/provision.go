@@ -29,11 +29,8 @@ func (s Step) planAccess(p *run.Planned, it *review.Item) error {
 	switch m.Decision {
 	case "map_existing":
 	case "review_directory_miss", "propose_access":
-		if s.Provisioning != "non-scim" {
-			m.Decision = "identity_provider"
-			it.Summary = "Have the identity provider provision JSM access, then plan again."
-			return nil
-		}
+		// Only a non-SCIM plan proposes these: under any other policy,
+		// proposed has left the account to the identity provider.
 		if m.AccountID == "" {
 			m.Decision = "propose_invite"
 		}
@@ -154,7 +151,7 @@ func (s Step) BeforeWrites(ctx context.Context, items []review.Item, approver st
 	}
 	required := 0
 	for i, g := range grants {
-		need, err := g.needsGrant(matches[i])
+		need, err := g.needsGrant(matches[i].UserMatch)
 		if err != nil {
 			return err
 		}
@@ -184,7 +181,7 @@ func (s Step) find(ctx context.Context, email string) (admin.UserMatch, error) {
 	if err != nil {
 		return admin.UserMatch{}, err
 	}
-	return m[0], nil
+	return m[0].UserMatch, nil
 }
 
 func userRef(id string) *review.Ref { return &review.Ref{Type: "user", ID: id} }
