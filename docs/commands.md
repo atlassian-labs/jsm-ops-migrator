@@ -62,6 +62,8 @@ Use `plan --only pagerduty` or `plan --only jsm` to refresh one side and reuse t
 
 Open the printed `artifacts/plans/v<N>/` directory. An unchanged plan can reuse the same version. Each new version needs its own review.
 
+After applying the user mapping plan, run `plan --contacts` to preview contact methods and notification rules for verified users. Open its `plan.md` to review the proposals. Previews have a separate diff history and do not require approval or apply. [User notifications](domains/user-notifications.md)
+
 | File | What to do with it |
 | --- | --- |
 | `plan.md`, `plan.json` | Read the proposed actions and dependencies. Keep the generated JSON intact so the CLI can verify its hash. |

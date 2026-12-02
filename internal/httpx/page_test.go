@@ -216,6 +216,8 @@ func TestPagesRejectsAnswersThatWouldNotEnd(t *testing.T) {
 			`{"users":[],"more":true,"limit":100}`},
 		{"an empty JSM page with a next link", httpx.Request{Family: httpx.JSMOps, Path: "/s"}, httpx.OffsetSize[item]("values", 50),
 			`{"values":[],"links":{"next":"/v1/s?offset=50"}}`},
+		{"a null JSM collection", httpx.Request{Family: httpx.JSMOps, Path: "/s"}, httpx.OffsetSize[item]("values", 50),
+			`{"values":null}`},
 		{"no list under the key", httpx.Request{Family: httpx.PagerDuty, Path: "/users"}, httpx.Offset[item]("users", 100, 10000),
 			`{"teams":[]}`},
 		{"a link without a cursor", httpx.Request{Family: httpx.Admin, Path: "/admin/v1/orgs"}, httpx.Link[item]("data"),

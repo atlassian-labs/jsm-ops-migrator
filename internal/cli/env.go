@@ -65,6 +65,7 @@ type Env struct {
 	newKeyProvider func(context.Context, *Env) (store.KeyProvider, error)
 	newClients     func(*Env, credentials.Set) (preflight.Clients, error)
 	newSteps       func(*Env, credentials.Set) ([]engine.Step, error)
+	newContactPlan func(context.Context, *Env, credentials.Set, *store.Store) (engine.Step, error)
 	promptOut      io.Writer
 	// screen is Stdout when the command draws for a person at a terminal,
 	// and nil everywhere else.

@@ -26,6 +26,7 @@ type PlanVersion struct {
 	Hash                string
 	ContentHash         string
 	LegacyMappingExport bool
+	ContactPreview      bool
 	CreatedAt           time.Time
 	// PagerDutyRead and JSMRead are the reads the plan was built from.
 	PagerDutyRead, JSMRead    int64
@@ -86,7 +87,7 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		return PlanResult{}, err
 	}
 
-	latest, err := e.Latest(ctx)
+	latest, err := e.latestOfKind(ctx, e.ContactPreview)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -95,11 +96,12 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		return PlanResult{}, err
 	}
 	p := review.Plan{
-		Version:   next,
-		CreatedAt: e.now(),
-		Reads:     []review.Read{pagerDuty.Read(), jsm.Read()},
-		Items:     ordered,
-		Messages:  msgs,
+		ContactPreview: e.ContactPreview,
+		Version:        next,
+		CreatedAt:      e.now(),
+		Reads:          []review.Read{pagerDuty.Read(), jsm.Read()},
+		Items:          ordered,
+		Messages:       msgs,
 	}
 	if err := p.Check(); err != nil {
 		return PlanResult{}, fmt.Errorf("%w: %w", ErrStepFault, err)
@@ -111,6 +113,9 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 	if same, err := e.unchanged(ctx, latest, content, next); err != nil {
 		return PlanResult{}, err
 	} else if same {
+		if err := e.selectVersion(ctx, latest.Version); err != nil {
+			return PlanResult{}, err
+		}
 		return PlanResult{Version: latest, Unchanged: true}, nil
 	}
 
@@ -141,9 +146,9 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		Dir: review.PlanDir(p.Version), Plan: p,
 	}
 	_, err = e.Store.DB().ExecContext(ctx, `INSERT INTO plan_versions(version, hash, content_hash, created_at,
-		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review, contact_preview, last_selected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(max(last_selected), 0) + 1 FROM plan_versions))`,
 		v.Version, v.Hash, v.ContentHash, formatTime(v.CreatedAt), v.PagerDutyRead, v.JSMRead,
-		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings())
+		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings(), p.ContactPreview)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -164,8 +169,14 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 // review file: the operator reviews them, apply points at the acceptance
 // template, and a version's folder is never written into again.
 func (e *Engine) unchanged(ctx context.Context, latest *PlanVersion, content string, next int) (bool, error) {
-	if latest == nil || latest.LegacyMappingExport || latest.ContentHash != content || next != latest.Version+1 {
+	if latest == nil || latest.LegacyMappingExport || latest.ContentHash != content || latest.ContactPreview != latest.Plan.ContactPreview {
 		return false, nil
+	}
+	if next > latest.Version+1 {
+		orphan, err := e.unrecordedFolderAfter(ctx, latest.Version)
+		if err != nil || orphan > latest.Version {
+			return false, err
+		}
 	}
 	dir := filepath.Join(e.Workspace.ArtifactsDir(), latest.Dir)
 	data, err := os.ReadFile(filepath.Join(dir, review.PlanFile))
@@ -178,7 +189,7 @@ func (e *Engine) unchanged(ctx context.Context, latest *PlanVersion, content str
 	if review.Hash(data) != latest.Hash {
 		return false, nil
 	}
-	for _, f := range review.PlanFiles {
+	for _, f := range latest.Plan.ReviewFiles() {
 		if _, err := os.Stat(filepath.Join(dir, f)); errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		} else if err != nil {
@@ -230,16 +241,16 @@ func (e *Engine) nextVersion(ctx context.Context) (int, error) {
 	if err := e.Store.DB().QueryRowContext(ctx, `SELECT max(version) FROM plan_versions`).Scan(&highest); err != nil {
 		return 0, err
 	}
-	onDisk, err := e.highestFolder()
+	onDisk, err := e.highestFolder(nil)
 	if err != nil {
 		return 0, err
 	}
 	return max(int(highest.Int64), onDisk) + 1, nil
 }
 
-// highestFolder is the highest version number among the folders in
-// artifacts/plans/, or 0.
-func (e *Engine) highestFolder() (int, error) {
+// highestFolder returns the highest folder number, ignoring recorded versions
+// when checking for a plan that crashed before its database insert.
+func (e *Engine) highestFolder(recorded map[int]bool) (int, error) {
 	entries, err := os.ReadDir(filepath.Join(e.Workspace.ArtifactsDir(), "plans"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, err
@@ -247,7 +258,7 @@ func (e *Engine) highestFolder() (int, error) {
 	n := 0
 	for _, d := range entries {
 		if m := versionDirRe.FindStringSubmatch(d.Name()); m != nil && d.IsDir() {
-			if v, err := strconv.Atoi(m[1]); err == nil {
+			if v, err := strconv.Atoi(m[1]); err == nil && !recorded[v] {
 				n = max(n, v)
 			}
 		}
@@ -255,20 +266,63 @@ func (e *Engine) highestFolder() (int, error) {
 	return n, nil
 }
 
+// A newer recorded preview is harmless. An unrecorded folder could contain
+// another identity review, even when a later preview was saved successfully.
+func (e *Engine) unrecordedFolderAfter(ctx context.Context, version int) (int, error) {
+	rows, err := e.Store.DB().QueryContext(ctx, `SELECT version FROM plan_versions WHERE version > ?`, version)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	recorded := map[int]bool{}
+	for rows.Next() {
+		var n int
+		if err := rows.Scan(&n); err != nil {
+			return 0, err
+		}
+		recorded[n] = true
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return e.highestFolder(recorded)
+}
+
 func planRef(version int) store.FieldRef {
 	return store.FieldRef{Table: "plan_versions", Item: "v" + strconv.Itoa(version), Column: "plan"}
 }
 
-// Latest returns the latest plan version, or nil when there is none.
+// Latest returns the plan most recently presented to the operator.
 func (e *Engine) Latest(ctx context.Context) (*PlanVersion, error) {
-	var v sql.NullInt64
-	if err := e.Store.DB().QueryRowContext(ctx, `SELECT max(version) FROM plan_versions`).Scan(&v); err != nil {
-		return nil, err
-	}
-	if !v.Valid {
+	return e.findVersion(ctx, `SELECT version FROM plan_versions ORDER BY last_selected DESC, version DESC LIMIT 1`)
+}
+
+// LatestMigration returns the most recent executable-plan version, including
+// plans still awaiting review. A preview never supersedes a mapping approval.
+func (e *Engine) LatestMigration(ctx context.Context) (*PlanVersion, error) {
+	return e.latestOfKind(ctx, false)
+}
+
+func (e *Engine) latestOfKind(ctx context.Context, preview bool) (*PlanVersion, error) {
+	return e.findVersion(ctx, `SELECT version FROM plan_versions WHERE contact_preview = ? ORDER BY version DESC LIMIT 1`, preview)
+}
+
+func (e *Engine) findVersion(ctx context.Context, query string, args ...any) (*PlanVersion, error) {
+	var version int
+	err := e.Store.DB().QueryRowContext(ctx, query, args...).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return e.Version(ctx, int(v.Int64))
+	if err != nil {
+		return nil, err
+	}
+	return e.Version(ctx, version)
+}
+
+func (e *Engine) selectVersion(ctx context.Context, version int) error {
+	_, err := e.Store.DB().ExecContext(ctx, `UPDATE plan_versions SET last_selected =
+		(SELECT max(last_selected) + 1 FROM plan_versions) WHERE version = ?`, version)
+	return err
 }
 
 // Version returns a plan version, with its plan read from state.db's sealed
@@ -279,8 +333,8 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	var pd, jsm sql.NullInt64
 	var sealed []byte
 	err := e.Store.DB().QueryRowContext(ctx, `SELECT hash, content_hash, created_at, pagerduty_read, jsm_read,
-		calls, blockers, warnings, dir, plan, requires_mapping_review IS NULL FROM plan_versions WHERE version = ?`, version).
-		Scan(&v.Hash, &v.ContentHash, &created, &pd, &jsm, &v.Calls, &v.Blockers, &v.Warnings, &dir, &sealed, &v.LegacyMappingExport)
+		calls, blockers, warnings, dir, plan, requires_mapping_review IS NULL, contact_preview FROM plan_versions WHERE version = ?`, version).
+		Scan(&v.Hash, &v.ContentHash, &created, &pd, &jsm, &v.Calls, &v.Blockers, &v.Warnings, &dir, &sealed, &v.LegacyMappingExport, &v.ContactPreview)
 	if err != nil {
 		return nil, fmt.Errorf("plan v%d: %w", version, err)
 	}

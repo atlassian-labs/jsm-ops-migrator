@@ -28,7 +28,10 @@ type LoginFlags struct {
 }
 
 // PlanFlags are the plan command's own flags.
-type PlanFlags struct{ Only string }
+type PlanFlags struct {
+	Only     string
+	Contacts bool
+}
 
 // ApplyFlags are the apply command's own flags.
 type ApplyFlags struct {
@@ -156,6 +159,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 			return r.bodies.plan(ctx, env, r.plan)
 		}),
 	}
+	plan.Flags().BoolVar(&r.plan.Contacts, "contacts", false, "preview contacts and notification rules for users with verified mappings in this workspace")
 	plan.Flags().StringVar(&r.plan.Only, "only", "", "re-read just one side: pagerduty or jsm")
 
 	var mappingFile string
