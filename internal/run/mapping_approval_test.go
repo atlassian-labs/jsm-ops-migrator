@@ -3,6 +3,7 @@ package run_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 )
@@ -33,13 +35,108 @@ func TestApprovalRefusalNamesTheCommandAsTheCLIWordsIt(t *testing.T) {
 	w := newWorkspace(t)
 	e := mappingEngine(w)
 	v := w.plan(e).Version
-	const rest = "plan approve-mappings'"
-	if err := e.CheckPlanSteps(t.Context(), v); err == nil || !strings.Contains(err.Error(), "edit its mapping.csv and run 'jsm-ops-migrator "+rest) {
+	want := func(tool string) string {
+		return "run '" + tool + " plan review-mappings' in a terminal, or edit its mapping.csv and run '" + tool + " plan approve-mappings'"
+	}
+	if err := e.CheckPlanSteps(t.Context(), v); err == nil || !strings.Contains(err.Error(), want("jsm-ops-migrator")) {
 		t.Errorf("without a command: %v", err)
 	}
 	e.Command = func(args string) string { return `jsm-ops-migrator --workspace "/c d/w" ` + args }
-	if err := e.CheckPlanSteps(t.Context(), v); err == nil || !strings.Contains(err.Error(), `run 'jsm-ops-migrator --workspace "/c d/w" `+rest) {
+	if err := e.CheckPlanSteps(t.Context(), v); err == nil || !strings.Contains(err.Error(), want(`jsm-ops-migrator --workspace "/c d/w"`)) {
 		t.Errorf("with a command: %v", err)
+	}
+}
+
+// A plan with calls that was built from a JSM read in another format has to
+// be made again, and the new plan's users reviewed again. So apply says that
+// before it asks for a review, the review can ask the same before it opens,
+// and the menu's status, which has no key, agrees with both.
+func TestAPlanToMakeAgainIsRefusedBeforeItsReview(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			ctx := t.Context()
+			w := newWorkspace(t)
+			users := newStep("users", &remote{objects: map[string]int{}})
+			users.plan = func(run.PlanInput) (run.Planned, error) {
+				return run.Planned{Items: []review.Item{
+					{Key: "users/access/P1", Action: review.Create, ApprovalFor: "P1", Summary: "Invite P1"},
+					{Key: "users/P1", Action: review.Manual, PagerDuty: &review.Ref{Type: "user", ID: "P1"},
+						UserMapping: &review.UserMapping{Decision: "review_ambiguous"}},
+				}}, nil
+			}
+			older := []run.Step{&versionedStep{fakeStep: users, version: 1}}
+			newer := []run.Step{&versionedStep{fakeStep: users, version: 2}}
+			v := w.plan(w.engine(older...)).Version
+			if legacy {
+				// A read made before a read recorded its steps.
+				if _, err := w.st.DB().ExecContext(ctx, `UPDATE snapshot_reads SET readers = NULL`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan := func() *run.PlanSummary {
+				t.Helper()
+				s, err := run.ReadStatus(ctx, w.ws)
+				if err != nil || s.Plan == nil || !s.Plan.NeedsMappingApproval {
+					t.Fatalf("status %+v, %v", s.Plan, err)
+				}
+				return s.Plan
+			}
+
+			e := w.engine(newer...)
+			refused := func(err error) bool {
+				return messagesExit(err) == messages.ExitValidationFailed && strings.Contains(err.Error(), "read formats; run plan again")
+			}
+			if err := e.CheckPlanRead(ctx, v); !refused(err) {
+				t.Errorf("the review's check of a plan in the older format: %v", err)
+			}
+			if err := e.CheckPlanSteps(ctx, v); !refused(err) {
+				t.Errorf("apply's check asks for something else first: %v", err)
+			}
+			if !plan().UnusableRead(run.ReadFormats(newer)) {
+				t.Error("the status takes the plan for one these steps can run")
+			}
+
+			// The steps that made the read can run the plan, so its users
+			// are what is left to review.
+			same := w.engine(older...)
+			if legacy {
+				if err := same.CheckPlanRead(ctx, v); !refused(err) {
+					t.Errorf("a read that recorded no steps: %v", err)
+				}
+				if !plan().UnusableRead(run.ReadFormats(older)) {
+					t.Error("the status takes a read that recorded no steps for these steps' own")
+				}
+				return
+			}
+			if err := same.CheckPlanRead(ctx, v); err != nil {
+				t.Errorf("the review's check of the steps' own plan: %v", err)
+			}
+			if err := same.CheckPlanSteps(ctx, v); messagesExit(err) != messages.ExitAwaitingInput || !strings.Contains(err.Error(), "needs reviewed user mappings") {
+				t.Errorf("apply's check of the steps' own plan: %v", err)
+			}
+			if plan().UnusableRead(run.ReadFormats(older)) {
+				t.Error("the status takes the steps' own plan for one to make again")
+			}
+		})
+	}
+}
+
+// A plan without calls looks nothing up in its JSM read, so apply runs it
+// whatever made the read, and its review opens.
+func TestAPlanWithoutCallsNeedsNoNewRead(t *testing.T) {
+	ctx := t.Context()
+	w := newWorkspace(t)
+	e := mappingEngine(w)
+	v := w.plan(e).Version
+	if _, err := w.st.DB().ExecContext(ctx, `UPDATE snapshot_reads SET readers = 'users@7'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.CheckPlanRead(ctx, v); err != nil {
+		t.Errorf("the review's check: %v", err)
+	}
+	s, err := run.ReadStatus(ctx, w.ws)
+	if err != nil || s.Plan == nil || s.Plan.UnusableRead(run.ReadFormats(e.Steps)) {
+		t.Errorf("status %+v, %v", s.Plan, err)
 	}
 }
 

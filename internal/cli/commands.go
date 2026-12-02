@@ -183,7 +183,21 @@ func (r *runner) newRootCommand() *cobra.Command {
 	}
 	approve.Flags().IntVar(&version, "version", 0, "require this version to be the latest plan in the workspace")
 	approve.Flags().StringVar(&mappingFile, "csv", "", "reviewed CSV to import (default: the latest plan's mapping.csv)")
-	plan.AddCommand(approve)
+	reviewMappings := &cobra.Command{
+		Use:   "review-mappings",
+		Short: "Review the latest plan's user mappings in the terminal and approve them",
+		Long: "Review the latest plan's user mappings in the terminal and approve them.\n\n" +
+			"The review lists every PagerDuty user with the proposed action and its reason. For a\n" +
+			"login email that matched more than one directory record, it shows each record for you\n" +
+			"to choose from. Saving records your decisions for this plan version in the workspace,\n" +
+			"as plan approve-mappings does for a reviewed CSV, and changes nothing in Atlassian.\n" +
+			"Without a terminal, edit mapping.csv and run plan approve-mappings.",
+		Args: cobra.NoArgs,
+		RunE: r.wrap(specReviewMappings, func(ctx context.Context, env *Env) error {
+			return runReviewMappings(ctx, env)
+		}),
+	}
+	plan.AddCommand(approve, reviewMappings)
 
 	apply := &cobra.Command{
 		Use:   "apply",

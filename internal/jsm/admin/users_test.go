@@ -135,3 +135,42 @@ func TestUnattributableRowIsIsolatedToItsEmail(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
+
+// An email whose records differ keeps each of them, so a person can choose
+// where the directory could not: the account, how the directory describes
+// it, and its access to JSM on the target site. A record returned twice is
+// one record, and the records are in the same order however the directory
+// returned them.
+func TestAnAmbiguousEmailKeepsItsRecords(t *testing.T) {
+	access := []map[string]string{{"id": "ari:cloud:jira-servicedesk::site/site"}}
+	rows := []any{
+		map[string]any{"email": "Two@example.com", "accountId": "b", "accountStatus": "active", "membershipStatus": "active"},
+		map[string]any{"email": "two@example.com", "accountId": "a", "accountStatus": "active", "membershipStatus": "suspended", "productAccess": access},
+		map[string]any{"email": "one@example.com", "accountId": "c", "accountStatus": "active", "membershipStatus": "active"},
+		map[string]any{"email": "two@example.com", "accountId": "b", "accountStatus": "active", "membershipStatus": "active"},
+		map[string]any{"email": "one@example.com", "accountId": "c", "accountStatus": "active", "membershipStatus": "active"},
+	}
+	emails := []credentials.Sensitive{credentials.NewSensitive("two@example.com"), credentials.NewSensitive("one@example.com"), credentials.NewSensitive("none@example.com")}
+	want := []admin.UserMatch{
+		{AccountID: "a", AccountStatus: "active", MembershipStatus: "suspended", SiteAccess: "yes"},
+		{AccountID: "b", AccountStatus: "active", MembershipStatus: "active"},
+	}
+	for _, reversed := range []bool{false, true} {
+		if reversed {
+			slices.Reverse(rows)
+		}
+		f, c := fake(t)
+		f.Answer(http.MethodPost, searchPath, 200, map[string]any{"data": rows, "links": map[string]string{}})
+		got, err := c.FindSiteUsers(context.Background(), "org-1", "site", emails)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got[0].Ambiguous || got[0].AccountID != "" || !slices.Equal(got[0].Candidates, want) {
+			t.Errorf("reversed %v: the ambiguous email: %+v", reversed, got[0])
+		}
+		// One record, even when the directory returns it twice, is a match.
+		if got[1].Ambiguous || got[1].AccountID != "c" || got[1].Candidates != nil || got[2].UserMatch != (admin.UserMatch{}) || got[2].Candidates != nil {
+			t.Errorf("reversed %v: the other emails: %+v, %+v", reversed, got[1], got[2])
+		}
+	}
+}

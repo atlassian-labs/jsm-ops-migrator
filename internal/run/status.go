@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 )
@@ -27,6 +28,23 @@ type PlanSummary struct {
 	Version, Calls, Blockers, Warnings        int
 	// Dir is the version's folder, relative to artifacts/.
 	Dir string
+	// jsmReaders is what the JSM read the plan was built from recorded of
+	// the steps that made it.
+	jsmReaders sql.NullString
+}
+
+// ReadFormats names steps and the format each reads in, as a read records
+// them, for UnusableRead.
+func ReadFormats(steps []Step) string {
+	return discover.Coverage((&Engine{Steps: steps}).readers())
+}
+
+// UnusableRead reports whether steps that read in the given formats cannot
+// run the plan: it has calls, and other steps or read formats made the JSM
+// read it was built from. Apply refuses such a plan, as CheckPlanRead does,
+// and only a new plan gets past that.
+func (p PlanSummary) UnusableRead(formats string) bool {
+	return p.Calls != 0 && !discover.MadeBy(p.jsmReaders, formats)
 }
 
 // ReadStatus reads the latest plan version and run without the data key or
@@ -67,6 +85,18 @@ func ReadStatus(ctx context.Context, ws *store.Workspace) (Status, error) {
 		var current bool
 		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('plan_versions') WHERE name = 'requires_mapping_review')`).Scan(&current); err != nil {
 			return Status{}, err
+		}
+		// The same goes for the column a read records its steps in.
+		var recorded bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('snapshot_reads') WHERE name = 'readers')`).Scan(&recorded); err != nil {
+			return Status{}, err
+		}
+		if recorded {
+			err := db.QueryRowContext(ctx, `SELECT r.readers FROM plan_versions p JOIN snapshot_reads r ON r.id = p.jsm_read
+				WHERE p.version = ?`, p.Version).Scan(&p.jsmReaders)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return Status{}, fmt.Errorf("reading state.db: %w", err)
+			}
 		}
 		if current {
 			err := db.QueryRowContext(ctx, `SELECT requires_mapping_review IS NULL AND a.plan_version IS NULL,

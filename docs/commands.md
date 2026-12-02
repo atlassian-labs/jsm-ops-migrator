@@ -14,6 +14,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 | [`login`](#login) | Check credentials and select the source and destination. |
 | [`plan`](#plan) | Preview changes and export review files. |
 | [`plan approve-mappings`](#plan-approve-mappings) | Record an admin's decisions for one plan version. |
+| [`plan review-mappings`](#plan-review-mappings) | Go through the user mappings in the terminal and record the decisions. |
 | [`apply`](#apply) | Confirm the plan and execute its approved actions. |
 | [`pause`](#pause) | Ask an active run to stop after its current call. |
 | [`resume`](#resume) | Continue an unfinished run and check pending outcomes. |
@@ -78,6 +79,16 @@ jsm-ops-migrator plan approve-mappings
 ```
 
 An active org admin approves the latest saved, unblocked plan. Use `--csv reviewed.csv` to import a separately reviewed file or `--version 3` to require v3 to still be current. Either override can be used on its own. The CLI validates the plan hash, the complete set of rows and every decision, then writes `mapping-approval.json` beside the plan. Approval records decisions locally. Invitations and access grants happen during the write run. [CSV walkthrough and receipt](review-user-mappings.md)
+
+## plan review-mappings
+
+In a terminal, go through the user mappings of the latest saved, unblocked plan on one screen.
+
+```sh
+jsm-ops-migrator plan review-mappings
+```
+
+The screen lists every PagerDuty user with the proposed action and a decision to change. For a login email that matched more than one directory record, it shows each record for you to choose from. Saving writes the same `mapping-approval.json` as `plan approve-mappings`, for the same active org admin, and changes only the workspace. The command needs a terminal: without one, use `plan approve-mappings`. [Review and approve user mappings](review-user-mappings.md) lists the keys.
 
 ## apply
 

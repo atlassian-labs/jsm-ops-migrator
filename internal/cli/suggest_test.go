@@ -46,6 +46,14 @@ func TestSuggestedCommandsNameTheWorkspaceFlag(t *testing.T) {
 	if r := run("apply"); r.code != ExitError || !strings.Contains(r.stderr, "Run '"+tool+"plan' first") {
 		t.Errorf("an apply before a plan: exit %d, stderr %q", r.code, r.stderr)
 	}
+	if r := run("plan", "review-mappings"); r.code != ExitError || !strings.Contains(r.stderr, "and run '"+tool+"plan approve-mappings' with --version and --csv") {
+		t.Errorf("a review without a terminal: exit %d, stderr %q", r.code, r.stderr)
+	}
+	s.terminal = true
+	if r := run("plan", "review-mappings"); r.code != ExitError || !strings.Contains(r.stderr, "Run '"+tool+"plan' first") {
+		t.Errorf("a review before a plan: exit %d, stderr %q", r.code, r.stderr)
+	}
+	s.terminal = false
 	if r := run("plan", "--only", "jsm", "--jsm-plan", "premium"); r.code == ExitOK || !strings.Contains(r.stderr, "Run '"+tool+"plan' without --only first") {
 		t.Errorf("a plan of one side before any read: exit %d, stderr %q", r.code, r.stderr)
 	}
@@ -251,6 +259,28 @@ func TestHintLine(t *testing.T) {
 	// Without a screen, as in accessible mode, the hint is a plain line.
 	if got, want := hintLine(tui.Theme{}, hint, s.Workspace, 80), "Next: "+hint; got != want {
 		t.Errorf("without a screen: got %q, want %q", got, want)
+	}
+}
+
+// The hint for a plan whose mappings need a review names two commands. Where
+// it wraps, each has a line of its own.
+func TestTheHintForAReviewKeepsBothItsCommandsWhole(t *testing.T) {
+	look := tui.NewTheme(true, false)
+	s := MenuState{Exists: true, Site: "acme.atlassian.net", Workspace: "/c d/w",
+		Plan: &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}}
+	_, hint := nextStep(s)
+	review := `jsm-ops-migrator --workspace "/c d/w" plan review-mappings`
+	approve := `jsm-ops-migrator --workspace "/c d/w" plan approve-mappings`
+	if got := suggested(hint, s.Workspace); !slices.Equal(got, []string{review, approve}) {
+		t.Fatalf("the commands of %q: %q", hint, got)
+	}
+	want := "→ Next: run\n    " + review + "\n  to review the user mappings here, or edit " +
+		displayPath("/c d/w/artifacts/plans/v3/mapping.csv") + " and run\n    " + approve
+	if got := hintLine(look, hint, s.Workspace, 120); got != want {
+		t.Errorf("120 columns: got %q, want %q", got, want)
+	}
+	if got, want := hintLine(look, hint, s.Workspace, 0), "→ Next: "+hint; got != want {
+		t.Errorf("no width: got %q, want %q", got, want)
 	}
 }
 
