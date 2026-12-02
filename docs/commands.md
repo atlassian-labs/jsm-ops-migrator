@@ -37,6 +37,8 @@ jsm-ops-migrator login --site example.atlassian.net
 
 Supply a read-only PagerDuty API key, the Atlassian account email and its personal API token, and the organization API key. Login checks the PagerDuty key and discovers its US or EU region. It resolves the site's cloud ID, tests the personal token on the site and checks which organizations the org key can manage. If there are several, choose the one that owns the site or supply `--org-id`.
 
+The Admin API lists no organization for an organization API key created with scopes, so supply `--org-id` with such a key. Login then reads that organization by its ID, for which Atlassian documents the `read:orgs:admin` scope. Login also searches the organization's directory for your account. Atlassian documents no scope for that search and states that a call without a documented scope needs an API key without scopes. [Org key scopes for the users step](domains/users.md#which-endpoints-does-the-cli-use) · [Admin API scopes](https://developer.atlassian.com/cloud/admin/scopes/)
+
 Secrets go into masked prompts, environment variables, or standard input. For scripts, `login --stdin` reads one `NAME=value` line per credential from a secret provider. Use the names below. Values supplied on stdin take precedence over the same variables in the environment. Supply the site and, if needed, organization through flags or settings.
 
 | Variable | Value |
