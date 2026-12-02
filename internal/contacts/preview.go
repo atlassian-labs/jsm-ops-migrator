@@ -9,7 +9,7 @@ import (
 
 // preview produces review rows only. Even a proposed addition has no write
 // payload; the CLI can never execute these proposals during apply or resume.
-func preview(key string, src sourceInventory, dst targetInventory) []review.Item {
+func preview(key string, src sourceInventory, dst targetInventory, tier string) []review.Item {
 	var items []review.Item
 	add := func(suffix string, action review.Action, text string) {
 		items = append(items, review.Item{Key: key + "/" + suffix, Action: action, Summary: text})
@@ -30,14 +30,14 @@ func preview(key string, src sourceInventory, dst targetInventory) []review.Item
 	if src.StatusUnavailable {
 		add("status-updates", review.Skip, "The PagerDuty plan does not include status-update rules.")
 	}
-	for _, c := range src.Contacts {
+	for _, c := range contactsByRuleUse(src, dst.RuleState, tier) {
 		why := c.Skip
 		action := review.Skip
 		existing := dst.Existing[c.Method]
 		match := slices.IndexFunc(existing, func(e existingContact) bool { return e.Match == c.Match })
 		switch {
 		case why != "":
-		case c.Method == "voice" && dst.Tier == "free":
+		case c.Method == "voice" && tier == "free":
 			why = "Voice notifications require a paid JSM plan."
 		case match >= 0:
 			usable[c.ID] = true
@@ -83,7 +83,7 @@ func preview(key string, src sourceInventory, dst targetInventory) []review.Item
 			action = review.Skip
 			why = "The referenced contact cannot be migrated."
 		case r.Kind == "high" || r.Kind == "low":
-			if dst.Tier == "free" {
+			if tier == "free" {
 				action = review.Skip
 				why = "Report only: Free does not support additional create-alert rules."
 			} else {
@@ -103,7 +103,7 @@ func preview(key string, src sourceInventory, dst targetInventory) []review.Item
 			if advance != r.Minutes {
 				why += fmt.Sprintf(" Rounded from %d minutes.", r.Minutes)
 			}
-			if dst.Tier == "free" {
+			if tier == "free" {
 				why += " Merge into the default handoff rule for each event. Advance times apply to all its contacts."
 			} else {
 				why += " Use one disabled rule per event. Disable the matching default once its replacement exists."
@@ -115,6 +115,34 @@ func preview(key string, src sourceInventory, dst targetInventory) []review.Item
 		add("rule/"+r.Kind+"/"+r.ID, action, why)
 	}
 	return items
+}
+
+// Reserve limited contact slots for migratable rules. Keep the source ID
+// order within each group so a repeated preview makes the same choices.
+func contactsByRuleUse(src sourceInventory, ruleState, tier string) []contact {
+	if ruleState == "custom" {
+		return src.Contacts
+	}
+	used := map[string]bool{}
+	for _, r := range src.Rules {
+		switch r.Kind {
+		case "high", "low":
+			if tier != "free" {
+				used[r.ContactID] = true
+			}
+		case "oncall", "offcall", "both":
+			used[r.ContactID] = true
+		}
+	}
+	var referenced, other []contact
+	for _, c := range src.Contacts {
+		if used[c.ID] {
+			referenced = append(referenced, c)
+		} else {
+			other = append(other, c)
+		}
+	}
+	return append(referenced, other...)
 }
 
 // Prefer the earlier reminder if an advance falls exactly between two choices.

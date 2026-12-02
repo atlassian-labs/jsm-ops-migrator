@@ -136,6 +136,12 @@ func (s *Step) readSource(ctx context.Context, u identity) (*sourceInventory, er
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	for i := 1; i < len(out.Rules); i++ {
+		prev, current := out.Rules[i-1], out.Rules[i]
+		if prev.Kind == current.Kind && prev.ID == current.ID {
+			return nil, errors.New("duplicate PagerDuty notification rule ID for the same kind")
+		}
+	}
 	return out, nil
 }
 

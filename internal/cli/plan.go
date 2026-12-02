@@ -53,11 +53,28 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		checks = preflight.JSMSide
 	}
 	if f.Contacts {
+		// Approval is bound to the latest identity plan and its exported CSV.
+		latest, err := e.Latest(ctx)
+		if err != nil {
+			return err
+		}
+		if latest != nil && latest.Plan.HasUserMappings() {
+			applied, err := e.RunOf(ctx, latest.Version)
+			if err != nil {
+				return err
+			}
+			if applied == nil {
+				return messages.Blocked(fmt.Errorf("plan --contacts: review and apply user mapping plan v%d first; its mapping CSV is still current", latest.Version))
+			}
+		}
 		// This mode exercises the actual admin-on-behalf reads for each
 		// mapped account. The general API-availability placeholder cannot.
 		checks = slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool { return id == preflight.UserNotifications })
+		if f.Only == "pagerduty" {
+			checks = append(checks, preflight.JSMPlan)
+		}
 	}
-	report, err := runChecks(ctx, env, creds, checks, f.Only != "pagerduty")
+	report, err := runChecks(ctx, env, creds, checks, slices.Contains(checks, preflight.JSMPlan))
 	if err != nil {
 		return err
 	}
@@ -194,6 +211,15 @@ func readingLabel(p discover.Progress) string {
 		label += fmt.Sprintf(", %d read", p.Objects)
 	}
 	return label
+}
+
+func isContactPreview(p review.Plan) bool {
+	for _, it := range p.Items {
+		if it.Step() != "contacts" || (it.Action != review.Manual && it.Action != review.Skip) {
+			return false
+		}
+	}
+	return len(p.Items) > 0
 }
 
 // sideChecks are the checks only one side needs; the secret storage check

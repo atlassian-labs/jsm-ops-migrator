@@ -59,9 +59,8 @@ func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Cl
 
 func (*Step) Name() string { return "contacts" }
 
-// Snapshots store the derived rule classification, so an older misclassified
-// set of defaults must be read again before a one-sided plan can reuse it.
-func (*Step) ReadVersion() int { return 2 }
+// Re-read inventories that did not validate rule IDs or record capped service coverage.
+func (*Step) ReadVersion() int { return 4 }
 
 type inventory struct {
 	Account string
@@ -105,6 +104,12 @@ func (s *Step) Read(ctx context.Context, side review.Side, w *discover.Writer) e
 
 func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	var result run.Planned
+	var coverageNote string
+	if ok, err := in.PagerDuty.Get(ctx, s.Name(), "coverage", "services", &coverageNote); err != nil {
+		return result, err
+	} else if ok {
+		result.Messages = append(result.Messages, messages.Message{Class: messages.Information, Code: "service_urgency_coverage", Text: coverageNote})
+	}
 	services, err := in.PagerDuty.List(ctx, s.Name(), "service")
 	if err != nil {
 		return result, err
@@ -138,10 +143,13 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 		if summary == "" {
 			summary = "Review contact and rule proposals for this verified user."
 		}
-		result.Items = append(result.Items, review.Item{Key: key, Action: review.Manual, Summary: summary,
-			JSM: &review.Ref{Type: "user", ID: u.target}})
+		item := review.Item{Key: key, Action: review.Manual, Summary: summary}
+		if strings.TrimSpace(u.target) != "" {
+			item.JSM = &review.Ref{Type: "user", ID: u.target}
+		}
+		result.Items = append(result.Items, item)
 		if src.Source != nil && dst.Target != nil && mappingMatches {
-			result.Items = append(result.Items, preview(key, *src.Source, *dst.Target)...)
+			result.Items = append(result.Items, preview(key, *src.Source, *dst.Target, s.tier)...)
 		}
 	}
 	return result, nil

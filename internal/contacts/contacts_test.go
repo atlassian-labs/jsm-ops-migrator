@@ -3,6 +3,7 @@ package contacts
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/pd"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit"
@@ -61,7 +64,7 @@ func TestMappedUserPreview(t *testing.T) {
 			t.Fatalf("wrong target or method for %s", req.Path)
 		}
 	}
-	items := preview("contacts/P1", *source, *target)
+	items := preview("contacts/P1", *source, *target, s.tier)
 	checkRows(t, items, map[string]string{
 		"contact/C1": "Reuse the matching destination", "contact/C2": "contact is disabled",
 		"contact/C3": "Device-bound", "rule/low/R1": "delay 3 minutes", "rule/both/H1": "Rounded from 20",
@@ -91,7 +94,7 @@ func TestMappedUserPreview(t *testing.T) {
 	if err != nil || !fallback.HighOnly {
 		t.Fatalf("high-only fallback: %v", err)
 	}
-	checkRows(t, preview("contacts/P1", *fallback, *target), map[string]string{"urgency": "only high-urgency", "rule/high/R1": "High urgency"})
+	checkRows(t, preview("contacts/P1", *fallback, *target, s.tier), map[string]string{"urgency": "only high-urgency", "rule/high/R1": "High urgency"})
 	p.Answer("/users/P1/contact_methods", map[string]any{"contact_methods": nil})
 	if _, err := s.readSource(ctx, u); err == nil {
 		t.Fatal("null contact list was accepted")
@@ -123,12 +126,17 @@ func TestPartialReadsAndChangedMappings(t *testing.T) {
 	p := pdfake.New(t, "pd-key")
 	j := jsmfake.New(t, jsmfake.Account{CloudID: "cloud-1", Email: "admin@example.org", Token: "token"})
 	s := &Step{pd: p.Client(), ops: ops.New(j.Client(), "cloud-1"), cipher: st.Cipher(), tier: "standard",
-		users: []identity{{"P0", "unreadable"}, {"P1", "ready"}}}
+		users: []identity{{"P0", "unreadable"}, {"P1", "ready"}, {"P2", ""}, {"P3", "duplicate-rules"}}}
 	// P0 is denied and P1 can still be reviewed in the same plan.
 	p.Fail("/users/P0/contact_methods", pdfake.Fault{Status: 403})
 	for _, resource := range []string{"contact_methods", "notification_rules", "oncall_handoff_notification_rules", "status_update_notification_rules"} {
-		p.Answer("/users/P1/"+resource, map[string]any{resource: []any{}})
+		for _, id := range []string{"P1", "P2", "P3"} {
+			p.Answer("/users/"+id+"/"+resource, map[string]any{resource: []any{}})
+		}
 	}
+	p.Answer("/users/P3/status_update_notification_rules", map[string]any{"status_update_notification_rules": []any{
+		map[string]string{"id": "R1"}, map[string]string{"id": "R1"},
+	}})
 	p.List("/services", "services", []any{})
 	for _, path := range []string{"/v1/users/contacts", "/v1/notification-rules"} {
 		j.Answer("GET", j.OpsPath(path), 200, map[string]any{"values": []any{}})
@@ -142,7 +150,7 @@ func TestPartialReadsAndChangedMappings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.Complete() || !dst.Complete() {
+	if src.Complete() || dst.Complete() {
 		t.Fatal("partial read was not reported")
 	}
 	in := run.PlanInput{PagerDuty: src, JSM: dst}
@@ -150,7 +158,12 @@ func TestPartialReadsAndChangedMappings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRows(t, plan.Items, map[string]string{"contacts/P0": "HTTP 403", "rules": "No existing JSM rules"})
+	checkRows(t, plan.Items, map[string]string{"contacts/P0": "HTTP 403", "rules": "No existing JSM rules",
+		"contacts/P2": "no target account ID", "contacts/P3": "duplicate PagerDuty notification rule"})
+	report := review.Plan{Version: 1, Items: plan.Items, Reads: []review.Read{src.Read(), dst.Read()}, Messages: append(src.Problems(), dst.Problems()...)}
+	if err := report.Check(); err != nil {
+		t.Fatal(err)
+	}
 
 	s.users[1].target = "changed-after-read"
 	plan, err = s.Plan(ctx, in)
@@ -186,10 +199,44 @@ func TestContactEligibilityAndPlanLimits(t *testing.T) {
 		t.Fatal("destination fingerprint was shared between users")
 	}
 	src := sourceInventory{Contacts: []contact{{ID: "A", Method: "email", Match: "new"}, {ID: "B", Method: "email", Match: "extra"}, {ID: "C", Method: "voice", Match: "voice"}, {ID: "D", Method: "email", Match: "new"}}, Rules: []rule{{"R1", "A", "high", 0}, {"H1", "A", "offcall", 60}}}
-	dst := targetInventory{RuleState: "empty", Tier: "free", HasPrimaryEmail: true, Existing: map[string][]existingContact{"email": {{Match: "primary"}}}}
-	checkRows(t, preview("contacts/P1", src, dst), map[string]string{"contact/A": "Propose adding", "contact/B": "two contact slots", "contact/C": "require a paid", "contact/D": "already proposed", "rule/high/R1": "Report only", "rule/offcall/H1": "Merge into the default"})
+	dst := targetInventory{RuleState: "empty", HasPrimaryEmail: true, Existing: map[string][]existingContact{"email": {{Match: "primary"}}}}
+	checkRows(t, preview("contacts/P1", src, dst, "free"), map[string]string{"contact/A": "Propose adding", "contact/B": "two contact slots", "contact/C": "require a paid", "contact/D": "already proposed", "rule/high/R1": "Report only", "rule/offcall/H1": "Merge into the default"})
 	dst.RuleState = "custom"
-	checkRows(t, preview("contacts/P1", src, dst), map[string]string{"rules": "immediate step", "contact/A": "Propose adding", "rule/high/R1": "Preserve", "rule/offcall/H1": "Preserve"})
+	checkRows(t, preview("contacts/P1", src, dst, "free"), map[string]string{"rules": "immediate step", "contact/A": "Propose adding", "rule/high/R1": "Preserve", "rule/offcall/H1": "Preserve"})
+}
+
+func TestLimitedSlotsGoToMigratableRules(t *testing.T) {
+	src := sourceInventory{
+		Contacts: []contact{{ID: "A", Method: "sms", Match: "a"}, {ID: "B", Method: "sms", Match: "b"}, {ID: "C", Method: "sms", Match: "c"}},
+		Rules:    []rule{{"R0", "A", "unsupported-alert", 0}, {"R1", "B", "high", 0}, {"R2", "C", "both", 0}},
+	}
+	dst := targetInventory{RuleState: "defaults"}
+	checkRows(t, preview("contacts/P1", src, dst, "standard"), map[string]string{"contact/A": "slots", "rule/high/R1": "High urgency", "rule/both/R2": "Propose schedule"})
+	checkRows(t, preview("contacts/P1", src, dst, "free"), map[string]string{"contact/A": "Propose adding", "contact/B": "slots", "rule/both/R2": "Merge into the default"})
+	dst.RuleState = "custom"
+	checkRows(t, preview("contacts/P1", src, dst, "standard"), map[string]string{"contact/A": "Propose adding", "contact/C": "slots", "rule/high/R1": "Preserve"})
+}
+
+func TestCappedServiceUrgencyIsAdvisory(t *testing.T) {
+	ctx := t.Context()
+	st := testkit.NewStore(t)
+	p := pdfake.New(t, "pd-key")
+	services := make([]any, pd.Window+1)
+	for i := range services {
+		services[i] = map[string]any{"id": fmt.Sprintf("S%d", i), "incident_urgency_rule": serviceUrgency{Type: "constant", Urgency: "high"}}
+	}
+	services[0] = map[string]any{"id": "S0", "incident_urgency_rule": serviceUrgency{Type: "constant", Urgency: "low"}}
+	p.List("/services", "services", services)
+	s := &Step{pd: p.Client()}
+	src, err := discover.Read(ctx, st, review.PagerDuty, review.MigrationAccount{ID: "example.pagerduty.com"}, []discover.Reader{s}, time.Now)
+	if err != nil || !src.Complete() {
+		t.Fatalf("capped service read: %v, %v", src, err)
+	}
+	plan, err := s.Plan(ctx, run.PlanInput{PagerDuty: src})
+	if err != nil || len(plan.Messages) != 1 || plan.Messages[0].Class != messages.Information || plan.Messages[0].Code != "service_urgency_coverage" {
+		t.Fatalf("service coverage notice: %+v, %v", plan.Messages, err)
+	}
+	checkRows(t, plan.Items, map[string]string{"contacts/services/S0": "low-urgency incidents"})
 }
 
 func TestOnlyUntouchedRulesCountAsDefaults(t *testing.T) {

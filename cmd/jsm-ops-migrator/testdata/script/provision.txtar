@@ -71,18 +71,38 @@ env TEST_JSM_SEATS=5
 exec jsm-ops-migrator plan
 exists $W/plans/v4/mapping.csv
 
+# The contacts preview cannot invalidate a mapping review, even after approval.
+cp $W/plans/v4/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+! exec jsm-ops-migrator plan --contacts
+stderr 'review and apply user mapping plan v4 first'
+! exists $W/plans/v5
+exec jsm-ops-migrator plan approve-mappings --version 4 --csv reviewed.csv
+! exec jsm-ops-migrator plan --contacts
+stderr 'review and apply user mapping plan v4 first'
+exec jsm-ops-migrator apply --accept-file $W/plans/v4/acceptance-template.yaml
+
 # Planning contacts still uses only the mapping that was actually applied.
 env TEST_CONTACT_PREVIEW=1
 exec jsm-ops-migrator plan --contacts
 stdout '0 calls'
 grep 'contacts/P2/contact/CP' $W/plans/v5/plan.md
 grep 'contacts/services/S1' $W/plans/v5/plan.md
+grep 'contact/CV.*Propose adding' $W/plans/v5/plan.md
 ! grep 'contacts/P1' $W/plans/v5/plan.json
 ! grep 'contacts/P7' $W/plans/v5/plan.json
 ! grep 'private-device-label' $W/plans/v5/plan.json
 exec jsm-ops-migrator plan --contacts --only jsm
 stdout 'Plan v5 is unchanged'
+! exec jsm-ops-migrator apply --accept-file $W/plans/v5/acceptance-template.yaml
+stderr 'read-only contact preview'
+! exists $W/plans/v5/confirmation.md
+! exec jsm-ops-migrator plan --contacts --only pagerduty --jsm-plan unknown
+stdout 'unknown plan'
+exec jsm-ops-migrator plan --contacts --only pagerduty --jsm-plan free
+stdout 'Using the JSM read'
+grep 'contact/CV.*Voice notifications require a paid JSM plan' $W/plans/v6/plan.md
 env TEST_ACCESS_PHASE=denied
 ! exec jsm-ops-migrator plan --contacts
-grep 'HTTP 403' $W/plans/v6/plan.md
-! grep 'contacts/P2/contact/CP' $W/plans/v6/plan.md
+grep 'HTTP 403' $W/plans/v7/plan.md
+! grep 'contacts/P2/contact/CP' $W/plans/v7/plan.md
