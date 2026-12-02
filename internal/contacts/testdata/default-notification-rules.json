@@ -1,0 +1,60 @@
+[
+  {
+    "actionType": "create-alert",
+    "name": "New Alert",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}, "sendAfter": 0}]
+  },
+  {
+    "actionType": "acknowledged-alert",
+    "name": "Acknowledged Alert",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}}]
+  },
+  {
+    "actionType": "closed-alert",
+    "name": "Closed Alert",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}}]
+  },
+  {
+    "actionType": "assigned-alert",
+    "name": "Assigned Alert",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}, "sendAfter": 0}]
+  },
+  {
+    "actionType": "add-note",
+    "name": "Add Note",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}}]
+  },
+  {
+    "actionType": "schedule-start",
+    "name": "Schedule Start",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "notificationTime": ["just-before"],
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}}]
+  },
+  {
+    "actionType": "schedule-end",
+    "name": "Schedule End",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "notificationTime": ["just-before"],
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}}]
+  },
+  {
+    "actionType": "incoming-call-routing",
+    "name": "Incoming Call Routing",
+    "enabled": true,
+    "criteria": {"type": "match-all"},
+    "steps": [{"enabled": true, "contact": {"method": "email", "to": "primary@example.org"}}]
+  }
+]

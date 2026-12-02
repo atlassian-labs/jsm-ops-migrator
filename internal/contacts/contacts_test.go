@@ -3,6 +3,7 @@ package contacts
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -192,17 +193,13 @@ func TestContactEligibilityAndPlanLimits(t *testing.T) {
 }
 
 func TestOnlyUntouchedRulesCountAsDefaults(t *testing.T) {
+	data, err := os.ReadFile("testdata/default-notification-rules.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var rules []opsRule
-	for kind, name := range defaultNames {
-		var r opsRule
-		if err := json.Unmarshal([]byte(`{"enabled":true,"criteria":{"type":"match-all"},"steps":[{"enabled":true,"contact":{"method":"email","to":"primary@example.org"},"sendAfter":0}]}`), &r); err != nil {
-			t.Fatal(err)
-		}
-		r.Name, r.ActionType = name, kind
-		if kind == "schedule-start" || kind == "schedule-end" {
-			r.NotificationTime = []string{"just-before"}
-		}
-		rules = append(rules, r)
+	if err := json.Unmarshal(data, &rules); err != nil {
+		t.Fatal(err)
 	}
 	primary := "primary@example.org"
 	if got := classifyRules(rules, primary); got != "defaults" {
@@ -211,9 +208,21 @@ func TestOnlyUntouchedRulesCountAsDefaults(t *testing.T) {
 	if classifyRules(rules[1:], primary) != "custom" {
 		t.Fatal("partial defaults could be overwritten")
 	}
-	rules[0].Steps[0].SendAfter = nil
-	if classifyRules(rules, primary) != "custom" {
-		t.Fatal("incomplete step could be overwritten")
+	for _, r := range rules {
+		step := &r.Steps[0]
+		original := step.SendAfter
+		if r.ActionType == "create-alert" || r.ActionType == "assigned-alert" {
+			step.SendAfter = nil
+			if classifyRules(rules, primary) != "custom" {
+				t.Errorf("%s without a delay classified as a default", r.ActionType)
+			}
+		}
+		delayed := 5
+		step.SendAfter = &delayed
+		if classifyRules(rules, primary) != "custom" {
+			t.Errorf("%s with a nonzero delay classified as a default", r.ActionType)
+		}
+		step.SendAfter = original
 	}
 	if classifyRules(nil, "") != "empty" {
 		t.Fatal("new user misclassified")

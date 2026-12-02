@@ -59,6 +59,10 @@ func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Cl
 
 func (*Step) Name() string { return "contacts" }
 
+// Snapshots store the derived rule classification, so an older misclassified
+// set of defaults must be read again before a one-sided plan can reuse it.
+func (*Step) ReadVersion() int { return 2 }
+
 type inventory struct {
 	Account string
 	Source  *sourceInventory `json:",omitempty"`
