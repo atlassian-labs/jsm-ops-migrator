@@ -262,7 +262,11 @@ func TestTheSecondCtrlCLeavesTheCallForResume(t *testing.T) {
 		return nil
 	}
 	r := s.run("apply", "--jsm-plan", "premium", "--accept-file", s.acceptanceFile("known"))
-	if r.code != messages.ExitPartial || !strings.Contains(r.stderr, "was interrupted after 1 of 2 items") {
+	// The call may have reached JSM, so the run is not an ordinary stop:
+	// it is an error, and it says to look the call up first, although the
+	// second team still waits.
+	if r.code != messages.ExitPartial || !strings.Contains(r.stderr, "Error: 1 call has an unknown outcome") ||
+		!strings.Contains(r.stderr, "to look them up before anything else") {
 		t.Fatalf("apply: exit %d, stderr %q", r.code, r.stderr)
 	}
 	step.during = nil

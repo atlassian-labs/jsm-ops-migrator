@@ -25,6 +25,8 @@ const (
 type exitError struct {
 	err  error
 	code int
+	// unfinished marks a stop that is no failure; see Unfinished.
+	unfinished bool
 }
 
 func (e exitError) Error() string { return e.err.Error() }
@@ -61,3 +63,40 @@ func ValidationFailed(err error) error { return withCode(err, ExitValidationFail
 
 // PartiallyComplete makes err exit with ExitPartial. A nil err stays nil.
 func PartiallyComplete(err error) error { return withCode(err, ExitPartial) }
+
+// Unfinished makes err exit with ExitPartial, as PartiallyComplete does, and
+// marks it as a stop that is no failure: a run that was paused, or that
+// waits for something outside the tool, did what it was asked to and goes on
+// with resume. Scripts still get the exit code, and the operator is not told
+// of an error where nothing went wrong. A nil err stays nil.
+func Unfinished(err error) error {
+	if err == nil {
+		return nil
+	}
+	return exitError{err: err, code: ExitPartial, unfinished: true}
+}
+
+// IsUnfinished reports whether err is a stop that Unfinished marked, and
+// nothing else: of an error with several causes, every one has to be such a
+// stop. A command whose run was paused and which then could not write its
+// result, or could not clean up, failed, and errors.As would find the stop
+// among its causes and hide that.
+func IsUnfinished(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case exitError:
+		return e.unfinished
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		for _, cause := range causes {
+			if !IsUnfinished(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	case interface{ Unwrap() error }:
+		return IsUnfinished(e.Unwrap())
+	}
+	return false
+}

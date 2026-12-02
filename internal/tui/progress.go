@@ -27,8 +27,11 @@ type Progress struct {
 	label string    // the task whose line is being drawn, or ""
 	// The task's count as last drawn, and the spinner's frame.
 	done, total, flagged, frame int
-	stop                        chan struct{} // closed to end the spinner; nil until it turns
-	spun                        sync.WaitGroup
+	// resting is set once the line being drawn is ended with its task
+	// unfinished: nothing turns anymore.
+	resting bool
+	stop    chan struct{} // closed to end the spinner; nil until it turns
+	spun    sync.WaitGroup
 }
 
 // NewProgress starts showing tasks on out. Only a command's Screen is drawn
@@ -71,9 +74,9 @@ func (p *Progress) Update(label string, done, total, flagged int) {
 	p.s.mu.Lock()
 	defer p.s.mu.Unlock()
 	if p.label != "" && p.label != label {
-		p.s.endLive(true)
+		p.endLine()
 	}
-	p.label, p.done, p.total, p.flagged = label, done, total, flagged
+	p.label, p.done, p.total, p.flagged, p.resting = label, done, total, flagged, false
 	p.s.setLive(p.line())
 	if p.stop == nil {
 		// The spinner gets the channel itself: by the time it starts, Close
@@ -114,6 +117,13 @@ func (p *Progress) line() string {
 	}
 	var mark string
 	switch frames := spinner.MiniDot.Frames; {
+	case done < total && p.resting && flagged > 0:
+		mark = t.Paint(Caution, MarkCaution)
+	case done < total && p.resting:
+		// A spinner's frame left on a line that is over would read as work
+		// still going on. The dash marks what did not run to its end, as
+		// it marks a check that did not run.
+		mark = t.Paint(Muted, MarkSkipped)
 	case done < total:
 		mark = t.Paint(Note, frames[p.frame%len(frames)])
 	case flagged > 0:
@@ -152,6 +162,18 @@ func (p *Progress) Println(line string) {
 	_, _ = p.s.Write([]byte(strings.TrimRight(line, "\n") + "\n"))
 }
 
+// endLine ends the line being drawn. A task that is not done keeps its count
+// and trades its spinner for a mark that stands still: its run was paused or
+// stopped at an item, or went on to the next task while an item of this one
+// still waits. The caller holds mu and the screen's.
+func (p *Progress) endLine() {
+	if p.done < p.total {
+		p.resting = true
+		p.s.setLive(p.line())
+	}
+	p.s.endLive(true)
+}
+
 // Close ends the line being drawn, so what is printed next starts on a line
 // of its own.
 func (p *Progress) Close() {
@@ -160,7 +182,7 @@ func (p *Progress) Close() {
 	p.stop = nil
 	if p.s != nil && p.label != "" {
 		p.s.mu.Lock()
-		p.s.endLive(true)
+		p.endLine()
 		p.s.mu.Unlock()
 		p.label = ""
 	}
