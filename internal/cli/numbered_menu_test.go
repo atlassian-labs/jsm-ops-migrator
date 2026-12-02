@@ -170,6 +170,22 @@ func TestEnterAtTheNumberedMenuKeepsTheProposedAction(t *testing.T) {
 // leaves it on a screen. Apply stops only its writes at the first one, so
 // without this its confirmation would wait on for an answer.
 func TestTheFirstCtrlCLeavesTheQuestionOfAnApply(t *testing.T) {
+	testCtrlCAtApplyPrompt(t, "Enter a number between 1 and 2", func(ctx context.Context, env *Env, _ ApplyFlags) error {
+		_, err := env.Choose(ctx, "Apply plan v1 to acme.atlassian.net?", "",
+			[]tui.Option{{Key: "yes", Label: "Yes, apply it"}, {Key: "no", Label: "No, stop here"}}, "no")
+		return err
+	})
+}
+
+func TestTheFirstCtrlCLeavesAWarningNote(t *testing.T) {
+	testCtrlCAtApplyPrompt(t, "Your reason: ", func(ctx context.Context, env *Env, _ ApplyFlags) error {
+		_, err := env.askWarningNotes(ctx, "Review 1 warning", []tui.Question{{Title: "Warning", Placeholder: "Your reason"}})
+		return err
+	})
+}
+
+func testCtrlCAtApplyPrompt(t *testing.T, prompt string, apply func(context.Context, *Env, ApplyFlags) error) {
+	t.Helper()
 	h := linesOnlyHooks(t, "dumb", "")
 	opts := readyToApply(t)
 	sigs := make(chan os.Signal, 2)
@@ -177,11 +193,7 @@ func TestTheFirstCtrlCLeavesTheQuestionOfAnApply(t *testing.T) {
 	var forced atomic.Bool
 	opts.ForceExit = func() { forced.Store(true) }
 	b := stubBodies()
-	b.apply = func(ctx context.Context, env *Env, _ ApplyFlags) error {
-		_, err := env.Choose(ctx, "Apply plan v1 to acme.atlassian.net?", "",
-			[]tui.Option{{Key: "yes", Label: "Yes, apply it"}, {Key: "no", Label: "No, stop here"}}, "no")
-		return err
-	}
+	b.apply = apply
 	in, typing := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() { cancel(); _ = typing.Close() }()
@@ -189,7 +201,7 @@ func TestTheFirstCtrlCLeavesTheQuestionOfAnApply(t *testing.T) {
 	done := make(chan int, 1)
 	go func() { done <- executeWith(ctx, []string{"apply"}, in, &out, &errOut, opts, b, h) }()
 
-	waitFor(t, &out, "Enter a number between 1 and 2")
+	waitFor(t, &out, prompt)
 	sigs <- os.Interrupt
 	select {
 	case code := <-done:

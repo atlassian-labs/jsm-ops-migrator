@@ -268,17 +268,23 @@ func askMissingReasons(ctx context.Context, env *Env, v *engine.PlanVersion, a *
 		qs = append(qs, tui.Question{
 			Title:       messages.Clean(w.ID),
 			Description: messages.Clean(descriptions[w.ID]),
-			Placeholder: "why this is acceptable",
+			Placeholder: "Your reason for accepting this risk",
 			Validate: func(s string) error {
 				if !review.IsReason(s) {
-					return errors.New("give a reason")
+					return errors.New("enter a short reason or press Ctrl+C to stop")
 				}
 				return nil
 			},
 		})
 	}
-	heading := fmt.Sprintf("Accept the %s of plan v%d", messages.Quantity(len(qs), messages.Warning), v.Version)
-	answers, err := env.Ask(ctx, heading, qs)
+	record := filepath.Join(store.ArtifactsDir, v.Dir, review.ConfirmationFile)
+	heading := fmt.Sprintf("Review %s for plan v%d\n"+
+		"Each warning needs a note so reviewers know why you accepted the risk.\n"+
+		"If you apply, your notes are saved in your workspace at %s.\n"+
+		"Press Ctrl+C to stop if you don't accept a risk.\n"+
+		"Enter submits each note. You'll confirm separately before applying the plan.",
+		messages.Quantity(len(qs), messages.Warning), v.Version, record)
+	answers, err := env.askWarningNotes(ctx, heading, qs)
 	if err != nil {
 		return err
 	}

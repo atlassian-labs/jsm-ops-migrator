@@ -93,7 +93,7 @@ func TestARunOnADumbTerminalIsPlainLines(t *testing.T) {
 	t.Setenv("ACCESSIBLE", "")
 	s, step := planned(t)
 	s.terminal, s.term = true, "dumb"
-	s.answers = [][]string{{"Casey left the company"}}
+	s.stdin = "Casey left the company\n"
 	s.choices = []string{"yes"}
 	step.during = func(_ context.Context, key string) error {
 		if key == "teams/PT1" {
