@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
@@ -169,46 +171,54 @@ func TestEnterAtTheNumberedMenuKeepsTheProposedAction(t *testing.T) {
 // A question of a command is left at the first Ctrl+C there, as the key
 // leaves it on a screen. Apply stops only its writes at the first one, so
 // without this its confirmation would wait on for an answer.
-func TestTheFirstCtrlCLeavesTheQuestionOfAnApply(t *testing.T) {
-	testCtrlCAtApplyPrompt(t, "Enter a number between 1 and 2", func(ctx context.Context, env *Env, _ ApplyFlags) error {
-		_, err := env.Choose(ctx, "Apply plan v1 to acme.atlassian.net?", "",
-			[]tui.Option{{Key: "yes", Label: "Yes, apply it"}, {Key: "no", Label: "No, stop here"}}, "no")
-		return err
-	})
-}
+func TestCtrlCAtAnApplyPromptDeclinesThePlan(t *testing.T) {
+	for _, prompt := range []string{"warning", "confirmation"} {
+		t.Run(prompt, func(t *testing.T) {
+			s, step := planned(t)
+			h := linesOnlyHooks(t, "dumb", "")
+			opts := s.options()
+			sigs := make(chan os.Signal, 1)
+			opts.Interrupts = sigs
+			args := []string{"apply", "--jsm-plan", "premium"}
+			var out, errOut lockedBuffer
+			screen := &out
+			waiting := "Your reason for accepting this risk: "
+			if prompt == "confirmation" {
+				args = append(args, "--accept-file", s.acceptanceFile("Reviewed"), "--output", "json")
+				screen = &errOut
+				waiting = "Enter a number between 1 and 2"
+			}
+			in, typing := io.Pipe()
+			defer func() { _ = typing.Close() }()
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			done := make(chan int, 1)
+			go func() { done <- executeWith(ctx, args, in, &out, &errOut, opts, defaultBodies(), h) }()
 
-func TestTheFirstCtrlCLeavesAWarningNote(t *testing.T) {
-	testCtrlCAtApplyPrompt(t, "Your reason: ", func(ctx context.Context, env *Env, _ ApplyFlags) error {
-		_, err := env.askWarningNotes(ctx, "Review 1 warning", []tui.Question{{Title: "Warning", Placeholder: "Your reason"}})
-		return err
-	})
-}
-
-func testCtrlCAtApplyPrompt(t *testing.T, prompt string, apply func(context.Context, *Env, ApplyFlags) error) {
-	t.Helper()
-	h := linesOnlyHooks(t, "dumb", "")
-	opts := readyToApply(t)
-	sigs := make(chan os.Signal, 2)
-	opts.Interrupts = sigs
-	var forced atomic.Bool
-	opts.ForceExit = func() { forced.Store(true) }
-	b := stubBodies()
-	b.apply = apply
-	in, typing := io.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer func() { cancel(); _ = typing.Close() }()
-	var out, errOut lockedBuffer
-	done := make(chan int, 1)
-	go func() { done <- executeWith(ctx, []string{"apply"}, in, &out, &errOut, opts, b, h) }()
-
-	waitFor(t, &out, prompt)
-	sigs <- os.Interrupt
-	select {
-	case code := <-done:
-		if code != ExitError || forced.Load() || !strings.Contains(errOut.String(), "Canceled") {
-			t.Errorf("exit %d, forced exit %v, stderr %q", code, forced.Load(), errOut.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the question still waits after Ctrl+C:\n%s", out.String())
+			waitFor(t, screen, waiting)
+			sigs <- os.Interrupt
+			select {
+			case code := <-done:
+				if code != ExitOK || len(step.calls) != 0 {
+					t.Fatalf("exit %d, writes %v, stderr %q", code, step.calls, errOut.String())
+				}
+			case <-ctx.Done():
+				t.Fatal("apply did not exit after Ctrl+C")
+			}
+			if prompt == "warning" {
+				if !strings.Contains(out.String(), "Plan v1 was not applied: nothing was written.") ||
+					strings.Contains(out.String(), "Apply plan v1 to") {
+					t.Errorf("unexpected output after canceling the warning:\n%s", out.String())
+				}
+			} else {
+				var result applyOutput
+				if err := decodeOne(out.String(), &result); err != nil || !result.NotConfirmed || result.Run != nil {
+					t.Errorf("expected a declined plan in JSON, got %s (error %v)", out.String(), err)
+				}
+			}
+			if _, err := os.Stat(s.artifact("plans", "v1", review.ConfirmationFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("expected no confirmation file, got %v", err)
+			}
+		})
 	}
 }

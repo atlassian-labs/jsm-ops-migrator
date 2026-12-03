@@ -118,13 +118,7 @@ func (s *loginSetup) choose(_ context.Context, _ io.Reader, _ io.Writer, _ bool,
 	return c, nil
 }
 
-func (s *loginSetup) run(args ...string) result {
-	s.t.Helper()
-	asATerminal(s.t)
-	if s.term != "" {
-		s.t.Setenv("TERM", s.term)
-	}
-	var out, errOut bytes.Buffer
+func (s *loginSetup) options() Options {
 	opts := Options{
 		Keychain:   s.kc,
 		NewClients: s.clients,
@@ -140,6 +134,16 @@ func (s *loginSetup) run(args ...string) result {
 			return s.steps, nil
 		}
 	}
+	return opts
+}
+
+func (s *loginSetup) run(args ...string) result {
+	s.t.Helper()
+	asATerminal(s.t)
+	if s.term != "" {
+		s.t.Setenv("TERM", s.term)
+	}
+	var out, errOut bytes.Buffer
 	menu := tui.Menu
 	if s.menu != nil {
 		menu = s.menu
@@ -152,7 +156,7 @@ func (s *loginSetup) run(args ...string) result {
 		choose:     s.choose,
 		review:     s.review,
 	}
-	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, opts, defaultBodies(), h)
+	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, s.options(), defaultBodies(), h)
 	return result{code, out.String(), errOut.String()}
 }
 
