@@ -52,8 +52,9 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	case "jsm":
 		checks = preflight.JSMSide
 	}
-	if f.Contacts {
-		e.ContactPlan = true
+	domainFlag := f.contactDomainFlag()
+	e.ContactPlan = domainFlag != ""
+	if e.ContactPlan {
 		checks = planChecks(checks, true)
 		if f.Only == "pagerduty" {
 			checks = append(checks, preflight.JSMPlan)
@@ -77,7 +78,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	if report.CloudID != "" {
 		env.Config.CloudID = report.CloudID
 	}
-	e.Steps, err = env.stepsFor(ctx, creds.set, st, f.Contacts)
+	e.Steps, err = env.stepsFor(ctx, creds.set, st, f)
 	if err != nil {
 		return out.emit(env, err)
 	}
@@ -128,8 +129,8 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 			return out.emit(env, err)
 		}
 		if s == nil {
-			if f.Contacts {
-				return out.emit(env, fmt.Errorf("no compatible %s contact read; run '%s' with both sides first", side.Label(), env.command("plan --contacts")))
+			if e.ContactPlan {
+				return out.emit(env, fmt.Errorf("no compatible %s contact read; run '%s' with both sides first", side.Label(), env.command("plan "+domainFlag)))
 			}
 			return out.emit(env, fmt.Errorf("there is no %s read for --only %s to build on yet, as only one made by this build's steps "+
 				"can be; run '%s' without --only first", side.Label(), f.Only, env.command("plan")))

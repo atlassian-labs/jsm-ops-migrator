@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
@@ -23,14 +24,17 @@ import (
 type identity struct{ source, target string }
 
 type Step struct {
-	pd     *pd.Client
-	ops    *ops.Client
-	cipher store.Cipher
-	tier   string
-	users  []identity
+	pd           *pd.Client
+	ops          *ops.Client
+	store        *store.Store
+	initialRules map[identity]string
+	tier         string
+	users        []identity
+	rulesOnly    bool
+	activate     bool
 }
 
-func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Client, tier string) (*Step, error) {
+func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Client, tier string, rulesOnly, activate bool) (*Step, error) {
 	// The users step records this mapping only after named approval and Operations readiness.
 	rows, err := st.DB().QueryContext(ctx, `
 		SELECT pagerduty_id, jsm_id FROM mappings
@@ -40,7 +44,7 @@ func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Cl
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	s := &Step{pd: source, ops: target, cipher: st.Cipher(), tier: tier}
+	s := &Step{pd: source, ops: target, store: st, tier: tier, rulesOnly: rulesOnly, activate: activate}
 	for rows.Next() {
 		var u identity
 		if err := rows.Scan(&u.source, &u.target); err != nil {
@@ -58,6 +62,60 @@ func New(ctx context.Context, st *store.Store, source *pd.Client, target *ops.Cl
 }
 
 func (*Step) Name() string { return "contacts" }
+
+// JSM can add a New Alert step as a side effect of creating a contact. Use
+// the snapshot reviewed before the first write for this user, including on
+// resume. A read-only preview or a reused mapping does not start a migration.
+func (s *Step) loadInitialRules(ctx context.Context, u identity) error {
+	if s.initialRules[u] != "" {
+		return nil
+	}
+	if !safeSegment(u.source) {
+		return errors.New("invalid source user in contact history")
+	}
+	rows, err := s.store.DB().QueryContext(ctx, `
+		SELECT p.jsm_read FROM journal j JOIN runs r ON r.id = j.run_id
+		JOIN plan_versions p ON p.version = r.plan_version
+		WHERE j.item_key GLOB ? AND j.attempt > 0 AND j.state IN ('done', 'sending', 'unknown')
+		GROUP BY p.jsm_read ORDER BY min(p.version)`, "contacts/"+u.source+"/*")
+	if err != nil {
+		return err
+	}
+	var reads []int64
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		reads = append(reads, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range reads {
+		snapshot, err := discover.Open(ctx, s.store, id)
+		if err != nil {
+			return err
+		}
+		var rec inventory
+		ok, err := snapshot.Get(ctx, s.Name(), "inventory", u.source, &rec)
+		if err != nil {
+			return err
+		}
+		if !ok || rec.Target == nil || rec.Target.RuleState == "" {
+			return errors.New("the original JSM notification settings are missing from the reviewed snapshot")
+		}
+		if rec.Account == u.target {
+			if s.initialRules == nil {
+				s.initialRules = make(map[identity]string)
+			}
+			s.initialRules[u] = rec.Target.RuleState
+			break
+		}
+	}
+	return nil
+}
 
 // The contact IDs and fingerprints used to reconcile writes are compatible with v5.
 // Planning from a v5 read without rule states requires a JSM refresh for recorded guards.
@@ -103,6 +161,16 @@ func (s *Step) Read(ctx context.Context, side review.Side, w *discover.Writer) e
 	return readErr
 }
 
+func (s *Step) planFlag() string {
+	if s.activate {
+		return "--activate-notification-rules"
+	}
+	if s.rulesOnly {
+		return "--notification-rules"
+	}
+	return "--contacts"
+}
+
 func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	var result run.Planned
 	var coverageNote string
@@ -122,6 +190,21 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 		}
 		result.Items = append(result.Items, review.Item{Key: "contacts/services/" + svc.ID, Action: review.Manual, Summary: summary})
 	}
+	// A receipt identifies our rule even if its display name or source changes.
+	owned := map[string]map[string]string{}
+	for link := range in.Mappings.All() {
+		if link.PagerDuty.Type != notificationRuleType || link.JSM.Type != notificationRuleType {
+			continue
+		}
+		user, slug, ok := strings.Cut(link.PagerDuty.ID, "/")
+		if !ok || link.Item != ruleKey(user, slug) || strings.HasPrefix(slug, "retire-") || slug == "restore-new-alert" {
+			continue
+		}
+		if owned[user] == nil {
+			owned[user] = map[string]string{}
+		}
+		owned[user][link.JSM.ID] = slug
+	}
 	for _, u := range s.users {
 		var src, dst inventory
 		sourceOK, err := in.PagerDuty.Get(ctx, s.Name(), "inventory", u.source, &src)
@@ -137,7 +220,7 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 		if !mappingMatches {
 			result.Messages = append(result.Messages, messages.Message{
 				Class: messages.Blocker, Code: "refresh_contacts", Item: key,
-				Text: "This mapping differs from the saved reads. Run plan --contacts again with both sides.",
+				Text: "This mapping differs from the saved reads. Run plan " + s.planFlag() + " again with both sides.",
 			})
 		}
 		summary := strings.TrimSpace(src.Problem + " " + dst.Problem)
@@ -150,18 +233,36 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 		}
 		result.Items = append(result.Items, item)
 		if src.Source != nil && dst.Target != nil && mappingMatches {
+			if err := s.loadInitialRules(ctx, u); err != nil {
+				return result, err
+			}
 			// A user may have disabled New Alert independently. Only a
 			// recorded update of this exact rule permits continuing cutover.
 			prior, ok := in.Mappings.Find(review.Ref{Type: "user", ID: u.source}, defaultRuleType)
 			if ok {
 				if dst.Target.AlertRuleEnabled == nil {
 					result.Messages = append(result.Messages, messages.Message{Class: messages.Blocker, Code: "refresh_contact_rules", Item: key,
-						Text: "Refresh this user’s recorded New Alert rule with plan --contacts --only jsm."})
+						Text: "Refresh this user’s recorded New Alert rule with plan " + s.planFlag() + " --only jsm."})
 					continue
 				}
 				dst.Target.recognizeGuard(prior.ID)
 			}
-			planned, err := planUser(u, *src.Source, *dst.Target, s.tier)
+			if s.rulesOnly || s.activate {
+				rows, err := s.planRules(u, *src.Source, *dst.Target, in.Mappings.Find, owned[u.source])
+				if err != nil {
+					return result, err
+				}
+				result.Items = append(result.Items, rows...)
+				if s.activate && slices.ContainsFunc(rows, func(row review.Item) bool { return row.Action == review.Update }) {
+					text := "Confirm this user's phones are verified in JSM. Review the High urgency priority condition and whether central notification settings override these personal rules before activating delivery."
+					if s.tier == "free" {
+						text = "Confirm the reviewed Free handoff changes. Every listed contact receives every selected reminder. Verify phone contacts before enabling delivery."
+					}
+					result.Messages = append(result.Messages, messages.Message{Class: messages.Warning, Item: key, Code: "notification_delivery_change", Text: text})
+				}
+				continue
+			}
+			planned, err := s.planUser(u, *src.Source, *dst.Target)
 			if err != nil {
 				return run.Planned{}, err
 			}

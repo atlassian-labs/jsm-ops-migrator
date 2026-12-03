@@ -28,6 +28,46 @@ jsm-ops-migrator apply --workspace "$WORKSPACE" --version "$VERSION"
 
 If all contact creates fail after the CLI disables New Alert, the run report identifies the affected user. Check the user’s alert delivery and re-enable New Alert in JSM if replacement rules are not ready.
 
-Apply checks the mapped account, rereads the source destination and checks JSM for a match before creating a contact. After an interrupted create, run `resume` in the same workspace to look up that contact. Users complete any required phone verification in JSM. Notification-rule creation and activation are separate steps.
+Apply checks the mapped account, rereads the source destination and checks JSM for a match before creating a contact. After an interrupted create, run `resume` in the same workspace to look up that contact. Users complete any required phone verification in JSM. Plan notification rules after the contact mappings are recorded.
 
 If a run is waiting for the Operations account, follow the recovery instructions in `jsm-ops-migrator docs users`. [Resume user access](users.md#resume-user-access)
+
+## Stage notification rules
+
+After applying the contact plan, use the same workspace to plan rules for the mapped contacts:
+
+```sh
+jsm-ops-migrator plan --notification-rules --workspace "$WORKSPACE"
+```
+
+Open the version’s `plan.md`. On paid tiers, the staging plan groups High urgency and Low urgency steps into separate rules. It shows the contact IDs, step delays and any rounding of handoff reminders. Handoffs with the same event, contact and rounded time share one rule.
+
+Apply the reviewed version to stage paid-tier rules disabled. If PagerDuty changes, a new staging plan can update the delivery steps on a disabled rule or re-create a deleted rule. Restaging keeps the rule’s current JSM name and conditions and replaces its steps with those shown in the plan. To keep steps you added in JSM, review them in the activation plan.
+
+If the user already has customized JSM rules when migration begins, the contact preview, staging plan and activation plan all skip rule migration for that user. Renaming even one default, such as Acknowledged Alert, counts as customization. The workspace uses the JSM snapshot reviewed before its first contact or rule write, so a step JSM adds during contact creation does not change that decision.
+
+For users who started with empty or untouched rules, later edits are reviewed per event. On paid tiers, restaging shows the current delivery steps and reminders alongside their proposed replacements. Activation keeps the operator’s edits to staged rules. A skipped contact has an omission reason, and a rule waiting on a mapping names the contact to resolve.
+
+On Free, staging previews changes to the existing Schedule Start and Schedule End defaults. Handoff delivery continues with its current settings until you apply the activation plan. Each event gets the union of the mapped contacts and rounded advance times. Every listed contact receives every selected reminder. Free skips High and Low urgency.
+
+If JSM rejects an additional rule because of a plan limit, inspect the run for rules already written. Generate a fresh plan for the site’s actual tier before cutover.
+
+## Activate staged rules
+
+Ask each user to verify their SMS and voice contacts in JSM. The contacts API reports whether delivery is enabled. Phone verification also needs confirmation from the user. On paid tiers, check whether central notifications override personal rules and whether High urgency needs a priority condition so lower priorities can reach Low urgency.
+
+```sh
+jsm-ops-migrator plan --activate-notification-rules --workspace "$WORKSPACE"
+```
+
+Open the new version’s `plan.md`. On paid tiers, activation enables the staged rules with their reviewed JSM steps and conditions, including changes you made in JSM. When all replacements for a handoff event are ready and active, the CLI can disable that event’s untouched default. On Free, activation updates each applicable default’s steps and reminders and enables it in one request. A contact awaiting verification keeps the affected rule available for manual review.
+
+If this workspace disabled New Alert during contact creation, the plan offers to restore it even when no urgency replacement is ready. With migrated urgency rules, verify their conditions and the final fallback order in JSM because the API can truncate reported positions.
+
+Record a reason for each delivery warning in the version’s `acceptance-template.yaml`, then apply the version you reviewed using the same workspace and JSM tier.
+
+```sh
+jsm-ops-migrator apply --workspace "$WORKSPACE" --version "$VERSION"
+```
+
+If a run is interrupted, use `resume` in the same workspace. Check the user’s delivery settings and the run report before retrying or making a new plan. If cutover must be reversed, re-enable the previous defaults in JSM and disable the migrated rules. For a Free handoff default, restore its previous contact steps and reminder times as well.
