@@ -77,8 +77,8 @@ func TestTheReviewOnADumbTerminalAsksLineByLine(t *testing.T) {
 	m := newMappingSetup(t)
 	m.term = "dumb"
 	var colors []bool
-	real := m.review
-	m.review = func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error) {
+	real := m.reviewPlan
+	m.reviewPlan = func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error {
 		colors = append(colors, color)
 		return real(ctx, in, out, color, r)
 	}

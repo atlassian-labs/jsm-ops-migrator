@@ -59,10 +59,8 @@ type loginSetup struct {
 	// onChoose runs when a choice is asked for, before it is answered, and
 	// onSteps when the steps are built, before the pre-flight checks.
 	onChoose, onSteps func()
-	// review, when set, stands in for the admin at the review screen, and
-	// menu for the operator at the menu.
-	review func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
-	// reviewPlan, when set, stands in for the operator at the plan review.
+	// reviewPlan, when set, stands in for the operator at the plan review,
+	// and menu for the operator at the menu.
 	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
 	menu       func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
 	// now is the commands' clock; zero means loginNow. wait moves it on.
@@ -138,6 +136,9 @@ func (s *loginSetup) options() Options {
 		}
 	}
 	if s.contacts != nil {
+		// As the binary wires it: the format the contact step reads in is
+		// what tells whether this build can run a contact plan.
+		opts.ContactStepFormats = engine.ReadFormats([]engine.Step{s.contacts})
 		opts.NewContactPlan = func(context.Context, *Env, credentials.Set, *store.Store, PlanFlags) (engine.Step, error) {
 			return s.contacts, nil
 		}
@@ -162,7 +163,6 @@ func (s *loginSetup) run(args ...string) result {
 		accessible: func() bool { return false },
 		ask:        s.ask,
 		choose:     s.choose,
-		review:     s.review,
 		reviewPlan: s.reviewPlan,
 	}
 	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, s.options(), defaultBodies(), h)

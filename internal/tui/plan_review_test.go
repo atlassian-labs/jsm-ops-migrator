@@ -24,17 +24,41 @@ const (
 // operator. Two invitations are new since the first version, and their
 // checks changed with them.
 func elevenItems() PlanReview {
-	item := func(key, action, summary, since string, details ...string) PlanItem {
-		return PlanItem{Key: key, Action: action, Summary: summary, Since: since, Details: details,
-			Calls: action == "create" || action == "verify"}
+	item := func(user int, key, action, summary, since string, details ...string) PlanItem {
+		calls := action == "create" || action == "verify"
+		return PlanItem{Key: key, Action: action, Summary: summary, Since: since, Details: details, User: user, Calls: calls, Waits: calls}
+	}
+	invited := func(email, source string) ReviewUser {
+		return ReviewUser{Email: email, Source: source, Proposed: "propose_invite", Reason: waitSummary, Acceptable: true, Authorizes: "invitation"}
 	}
 	return PlanReview{
-		Title:    "Plan v2 • acme.atlassian.net",
-		Made:     "Made 2 Dec 2026 13:59 UTC from the PagerDuty read of 13:59 (complete) and the JSM read of 13:59 (complete).",
-		Mappings: &Line{Text: "User mappings: not saved yet, 2 need review", Tone: Note},
-		Counts:   [][]string{{"Step", "create", "update", "map", "skip", "manual", "verify"}, {"users", "4", "0", "0", "1", "2", "4"}},
-		Since:    1,
-		Changed:  "2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed",
+		Title: "Plan v2 • acme.atlassian.net",
+		Made:  "Made 2 Dec 2026 13:59 UTC from the PagerDuty read of 13:59 (complete) and the JSM read of 13:59 (complete).",
+		Users: &Review{
+			Title:  "Review user mappings: plan v2",
+			Saving: "Saving records these decisions for plan v2 in this workspace only.",
+			Users: []ReviewUser{
+				invited("changed@example.com", "PagerDuty user P1, role admin"),
+				invited("missing@example.com", "PagerDuty user P2, role user"),
+				{Email: "pending@example.com", Source: "PagerDuty user P3, role user", Proposed: "exclude_pending", Reason: "PagerDuty invitation is pending."},
+				invited("stakeholder@example.com", "PagerDuty user P4, role read_only_limited_user"),
+				{Email: "inactive@example.com", Source: "PagerDuty user P5, role user", Proposed: "review_inactive",
+					Reason: "The directory did not confirm an active account.", NeedsReview: true},
+				{Email: "ambiguous@example.com", Source: "PagerDuty user P6, role user", Proposed: "review_ambiguous",
+					Reason: "Conflicting directory records for this exact email.", NeedsReview: true,
+					Candidates: []ReviewCandidate{
+						{ID: "id-amb1", Account: "amb1", Facts: "account active, organization membership active, JSM access yes"},
+						{ID: "id-amb2", Account: "amb2", Facts: "account active, organization membership active, JSM access unknown",
+							Problem: "Active exact match; target-site JSM access is unknown."},
+					}},
+				{Email: "other-site@example.com", Source: "PagerDuty user P7, role user", Proposed: "propose_access",
+					Reason: "Active exact match needs JSM access on the target site.", Account: "other-site", AccountID: "id-7", Access: "no",
+					Acceptable: true, Authorizes: "access grant"},
+			},
+		},
+		Counts:  [][]string{{"Step", "create", "update", "map", "skip", "manual", "verify"}, {"users", "4", "0", "0", "1", "2", "4"}},
+		Since:   1,
+		Changed: "2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed",
 		Messages: []PlanMessage{{
 			Class: WarningMessage, ID: "user_seats", Code: "user_seats", Text: seatsText,
 			Todo:  "Apply runs only after this warning is accepted, with a reason.",
@@ -49,17 +73,17 @@ func elevenItems() PlanReview {
 			{Kind: "changed", What: "user_seats", Is: "warning", Text: seatsText, Details: []string{"Class: information, now warning"}, Message: true},
 		},
 		Items: []PlanItem{
-			item("users/access/P1", "create", inviteSummary, "new", `Sends: {"email":"changed@example.com"}`, "Runs only once user P1 is accepted.", "Needed by users/P1"),
-			item("users/P1", "verify", waitSummary, "changed", "After users/access/P1"),
-			item("users/access/P2", "create", inviteSummary, "", `Sends: {"email":"missing@example.com"}`, "Runs only once user P2 is accepted.", "Needed by users/P2"),
-			item("users/P2", "verify", waitSummary, "", "After users/access/P2"),
-			item("users/P3", "skip", "PagerDuty invitation is pending.", ""),
-			item("users/access/P4", "create", inviteSummary, "new", `Sends: {"email":"stakeholder@example.com"}`, "Runs only once user P4 is accepted.", "Needed by users/P4"),
-			item("users/P4", "verify", "Stakeholder selected for standard user access. "+waitSummary, "changed", "After users/access/P4"),
-			item("users/P5", "manual", "The directory did not confirm an active account.", ""),
-			item("users/P6", "manual", "Conflicting directory records for this exact email.", ""),
-			item("users/access/P7", "create", inviteSummary, "", `Sends: {"email":"other-site@example.com"}`, "Runs only once user P7 is accepted.", "Needed by users/P7"),
-			item("users/P7", "verify", waitSummary, "", "After users/access/P7"),
+			item(1, "users/access/P1", "create", inviteSummary, "new", `Sends: {"email":"changed@example.com"}`, "Needed by users/P1"),
+			item(1, "users/P1", "verify", waitSummary, "changed", "After users/access/P1"),
+			item(2, "users/access/P2", "create", inviteSummary, "", `Sends: {"email":"missing@example.com"}`, "Needed by users/P2"),
+			item(2, "users/P2", "verify", waitSummary, "", "After users/access/P2"),
+			item(3, "users/P3", "skip", "PagerDuty invitation is pending.", ""),
+			item(4, "users/access/P4", "create", inviteSummary, "new", `Sends: {"email":"stakeholder@example.com"}`, "Needed by users/P4"),
+			item(4, "users/P4", "verify", "Stakeholder selected for standard user access. "+waitSummary, "changed", "After users/access/P4"),
+			item(5, "users/P5", "manual", "The directory did not confirm an active account.", ""),
+			item(6, "users/P6", "manual", "Conflicting directory records for this exact email.", ""),
+			item(7, "users/access/P7", "create", inviteSummary, "", `Sends: {"email":"other-site@example.com"}`, "Needed by users/P7"),
+			item(7, "users/P7", "verify", waitSummary, "", "After users/access/P7"),
 		},
 	}
 }
@@ -92,7 +116,7 @@ func TestThePlanReviewOpensOnWhatStandsBeforeApply(t *testing.T) {
 	want := strings.Join([]string{
 		"Plan v2 • acme.atlassian.net",
 		"────────────────────────────",
-		"‹ 1 Overview ›  2 Items 11    3 Messages 1    4 Changes 5",
+		"‹ 1 Overview ›  2 Items 11    3 Messages 1    4 Changes 5    5 Users 7",
 		"",
 		"Made 2 Dec 2026 13:59 UTC from the PagerDuty read of 13:59 (complete) and the JSM read of 13:59 (complete).",
 		"",
@@ -111,7 +135,7 @@ func TestThePlanReviewOpensOnWhatStandsBeforeApply(t *testing.T) {
 		"  2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed",
 		"",
 		"",
-		"↑/↓ move • enter open • 1-4 section • q leave",
+		"↑/↓ move • enter open • 1-5 section • q leave",
 	}, "\n")
 	if got := planScreen(m); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
@@ -142,7 +166,7 @@ func TestThePlanReviewListsEveryItemAndNarrowsTheList(t *testing.T) {
 	want := strings.Join([]string{
 		"Plan v2 • acme.atlassian.net",
 		"────────────────────────────",
-		"  1 Overview  ‹ 2 Items 11 ›  3 Messages 1    4 Changes 5",
+		"  1 Overview  ‹ 2 Items 11 ›  3 Messages 1    4 Changes 5    5 Users 7",
 		"",
 		"11 items in the order apply takes them • 8 make a call",
 		"Showing all items",
@@ -163,11 +187,12 @@ func TestThePlanReviewListsEveryItemAndNarrowsTheList(t *testing.T) {
 		"users/P1 • verify • changed since v1",
 		"If approved, invite this login by email for JSM access, then wait for its Operations account.",
 		"After users/access/P1",
+		"User mapping of changed@example.com: accept, not saved yet",
+		"Runs only once this user is accepted and the user mappings are saved.",
 		"",
 		"",
 		"",
-		"",
-		"↑/↓ item • d in full • f filter • / search • 1-4 section • q leave",
+		"↑/↓ item • enter its user • d in full • f filter • / search • 1-5 section • q leave",
 	}, "\n")
 	if got := planScreen(m); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
@@ -210,8 +235,8 @@ func TestThePlanReviewListsEveryItemAndNarrowsTheList(t *testing.T) {
 	}
 	// Esc leaves a search as it was, the keys of the screen are letters
 	// while one is typed, and a search for nothing shows every item again.
-	if m, ended := planning(t, m, "/q1⎋"); ended || m.query != "Stake" || m.section != itemsSection || m.searching {
-		t.Errorf("esc: ended %v, query %q, section %d, searching %v", ended, m.query, m.section, m.searching)
+	if m, ended := planning(t, m, "/q1⎋"); ended || m.query != "Stake" || m.section != itemsSection || m.typing != notTyping {
+		t.Errorf("esc: ended %v, query %q, section %d, typing %d", ended, m.query, m.section, m.typing)
 	}
 	m, _ = planning(t, m, "/")
 	m, _ = planning(t, m, "⌫⌫⌫⌫⌫⏎")
@@ -257,7 +282,7 @@ func TestTheFrontPageOpensWhatStandsBeforeApply(t *testing.T) {
 	}
 	opened, _ = planning(t, m, "↓↓⏎")
 	if got := planScreen(opened); opened.section != messagesSection || !strings.Contains(got, "Showing only the warnings\n") ||
-		!strings.Contains(got, "\n> warning      stakeholder_access  users/P4") || strings.Contains(got, "users_jsm_read") {
+		!strings.Contains(got, "\n> warning      stakeholder_access  not yet   users/P4") || strings.Contains(got, "users_jsm_read") {
 		t.Errorf("enter on the warnings:\n%s", got)
 	}
 	// The cursor stays on the lines, and the last one says why apply is
@@ -271,7 +296,10 @@ func TestTheFrontPageOpensWhatStandsBeforeApply(t *testing.T) {
 
 	// With nothing left to wait for, apply is the next step.
 	ready := elevenItems()
-	ready.Messages, ready.Mappings = nil, &Line{Text: "User mappings saved: 4 accept, 3 defer, 0 skip", Tone: Good}
+	ready.Messages = nil
+	for i := range ready.Users.Users {
+		ready.Users.Users[i].Saved = startChoice(ready.Users.Users[i])
+	}
 	if got := planScreen(planSized(ready, 120, 40)); !strings.Contains(got, "\n> ✓ No blockers\n  ✓ User mappings saved: 4 accept, 3 defer, 0 skip\n  → Apply: 8 calls\n\n") {
 		t.Errorf("a plan ready to apply:\n%s", got)
 	}
@@ -297,13 +325,13 @@ func TestThePlanReviewListsEveryMessage(t *testing.T) {
 	want := strings.Join([]string{
 		"Plan v2 • acme.atlassian.net",
 		"────────────────────────────",
-		"  1 Overview    2 Items 11  ‹ 3 Messages 1 ›  4 Changes 5",
+		"  1 Overview    2 Items 11  ‹ 3 Messages 1 ›  4 Changes 5    5 Users 7",
 		"",
 		"1 message: 0 blockers, 1 warning, 0 manual tasks, 0 information",
 		"Showing all messages",
 		"",
-		"  Class    Message     About     What it says                                                       Since v1",
-		"> warning  user_seats  the plan  Up to 4 JSM agent seats are needed if every proposed invitation …  changed",
+		"  Class    Message     Accepted  About     What it says                                             Since v1",
+		"> warning  user_seats  not yet   the plan  Up to 4 JSM agent seats are needed if every proposed i…  changed",
 		"",
 		"user_seats • warning • changed since v1",
 		"Up to 4 JSM agent seats are needed if every proposed invitation is approved. 1 seats remain. Apply checks",
@@ -312,7 +340,7 @@ func TestThePlanReviewListsEveryMessage(t *testing.T) {
 		"Was information in v1.",
 		"",
 		"",
-		"↑/↓ message • enter its item • d in full • f filter • 1-4 section • q leave",
+		"↑/↓ message • a accept • enter its item • d in full • f filter • 1-5 section • q leave",
 	}, "\n")
 	if got := planScreen(m); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
@@ -355,7 +383,7 @@ func TestThePlanReviewListsWhatChanged(t *testing.T) {
 	want := strings.Join([]string{
 		"Plan v2 • acme.atlassian.net",
 		"────────────────────────────",
-		"  1 Overview    2 Items 11    3 Messages 1  ‹ 4 Changes 5 ›",
+		"  1 Overview    2 Items 11    3 Messages 1  ‹ 4 Changes 5 ›  5 Users 7",
 		"",
 		"Since v1: 2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed",
 		"Showing every change",
@@ -375,7 +403,7 @@ func TestThePlanReviewListsWhatChanged(t *testing.T) {
 		"then wait for its Operations account.",
 		"",
 		"",
-		"↑/↓ change • enter open it • d in full • 1-4 section • q leave",
+		"↑/↓ change • enter open it • d in full • 1-5 section • q leave",
 	}, "\n")
 	if got := planScreen(m); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
@@ -384,7 +412,7 @@ func TestThePlanReviewListsWhatChanged(t *testing.T) {
 	if item, _ := planning(t, m, "⏎"); item.section != itemsSection || !strings.Contains(planScreen(item), ">  7  users/P4         verify") {
 		t.Errorf("enter on a changed item:\n%s", planScreen(item))
 	}
-	if msg, _ := planning(t, m, "↓⏎"); msg.section != messagesSection || !strings.Contains(planScreen(msg), "\n> warning  user_seats") {
+	if msg, _ := planning(t, m, "↓⏎"); msg.section != messagesSection || !strings.Contains(planScreen(msg), "\n> warning  user_seats  not yet") {
 		t.Errorf("enter on a changed message:\n%s", planScreen(msg))
 	}
 	// What was removed is not there to open, and its details say what it
@@ -402,7 +430,7 @@ func TestThePlanReviewListsWhatChanged(t *testing.T) {
 	first := elevenItems()
 	first.Since, first.Changes = 0, nil
 	shown, _ := planning(t, planSized(first, 110, 34), "4")
-	if got := planScreen(shown); !strings.Contains(got, "‹ 4 Changes ›\n\nThis is the first plan, so there is nothing to compare it with.\n") || !strings.HasSuffix(got, "\n1-4 section • q leave") {
+	if got := planScreen(shown); !strings.Contains(got, "‹ 4 Changes ›  5 Users 7\n\nThis is the first plan, so there is nothing to compare it with.\n") || !strings.HasSuffix(got, "\n1-5 section • q leave") {
 		t.Errorf("a first version:\n%s", got)
 	}
 	same := elevenItems()
@@ -417,8 +445,8 @@ func TestThePlanReviewListsWhatChanged(t *testing.T) {
 	moved.Changes, moved.Reordered = nil, "the items"
 	moved.Changed = "0 items added, 0 removed, 0 changed • 0 new messages, 0 no longer raised, 0 changed • the items are in another order"
 	shown, _ = planning(t, planSized(moved, 80, 24), "4")
-	if got := planScreen(shown); !strings.Contains(got, "‹ 4 Changes 0 ›\n\nOnly the order changed since v1: the items are in another order. Nothing was\nadded, removed or changed.\n") ||
-		strings.Contains(got, "Nothing changed") || !strings.HasSuffix(got, "\n1-4 section • q leave") {
+	if got := planScreen(shown); !strings.Contains(got, "‹ 4 Changes 0 ›  5 Users 7\n\nOnly the order changed since v1: the items are in another order. Nothing was\nadded, removed or changed.\n") ||
+		strings.Contains(got, "Nothing changed") || !strings.HasSuffix(got, "\n1-5 section • q leave") {
 		t.Errorf("a version in another order:\n%s", got)
 	}
 	// With a change to list, the list is what the section shows.
@@ -509,7 +537,7 @@ func TestThePlanReviewFitsTheTerminal(t *testing.T) {
 				}
 			}
 			end := "leave"
-			if m.searching {
+			if m.typing != notTyping {
 				end = "back"
 			}
 			if last := strings.TrimRight(lines[len(lines)-1], " "); size.width >= 50 && !strings.HasSuffix(last, end) {
@@ -544,7 +572,7 @@ func TestThePlanReviewInAccessibleMode(t *testing.T) {
 	var out bytes.Buffer
 	// The items, a number that is no answer, the messages, the changes, and
 	// then leave.
-	if err := ReviewPlan(context.Background(), strings.NewReader("1\n7\n2\n3\n4\n"), &out, false, elevenItems()); err != nil {
+	if err := ReviewPlan(context.Background(), strings.NewReader("1\n7\n2\n3\n6\n"), &out, false, elevenItems()); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []string{
@@ -552,11 +580,12 @@ func TestThePlanReviewInAccessibleMode(t *testing.T) {
 		"\nBefore apply:\n  No blockers\n  User mappings: not saved yet, 2 need review\n  1 warning to accept\n  Apply: 8 calls, after the lines above\n",
 		"\nWhat the plan holds:\n  Step   create  update  map  skip  manual  verify\n  users       4       0    0     1       2       4\n  Messages: 0 blockers, 1 warning, 0 manual tasks, 0 information\n",
 		"\nSince v1: 2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed\n",
-		"What do you want to see?\n1. Items (11)\n2. Messages (1)\n3. Changes since v1 (5)\n4. Leave\nEnter a number between 1 and 4: ",
+		"What do you want to see?\n1. Items (11)\n2. Messages (1)\n3. Changes since v1 (5)\n4. User mappings (7, 2 need review)\n5. Accept the warnings\n6. Leave\nEnter a number between 1 and 6: ",
 		"Items in the order apply takes them:\n1. users/access/P1 create: " + inviteSummary + "\n   New since v1\n   Sends: {\"email\":\"changed@example.com\"}\n",
-		"\n2. users/P1 verify: " + waitSummary + "\n   Changed since v1\n   After users/access/P1\n3. users/access/P2 create",
-		"\n5. users/P3 skip: PagerDuty invitation is pending.\n6. ",
-		"That is not a number between 1 and 4.\n",
+		"\n2. users/P1 verify: " + waitSummary + "\n   Changed since v1\n   After users/access/P1\n   User mapping of changed@example.com: accept, not saved yet\n" +
+			"   Runs only once this user is accepted and the user mappings are saved.\n3. users/access/P2 create",
+		"\n5. users/P3 skip: PagerDuty invitation is pending.\n   User mapping of pending@example.com: defer, not saved yet\n6. ",
+		"That is not a number between 1 and 6.\n",
 		"\nMessages: 0 blockers, 1 warning, 0 manual tasks, 0 information\nWarning user_seats: " + seatsText +
 			"\n   Apply runs only after this warning is accepted, with a reason.\n   Changed since v1\n   Was information in v1.\n",
 		"\nChanges since v1: 2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed\nAdded users/access/P1 (create): " + inviteSummary + "\n",
@@ -573,7 +602,7 @@ func TestThePlanReviewInAccessibleMode(t *testing.T) {
 	// A first version has no changes to print, and a preview says what its
 	// blockers stand before.
 	first := elevenItems()
-	first.Since, first.Preview, first.Messages = 0, true, nil
+	first.Since, first.Preview, first.Messages, first.Users = 0, true, nil, nil
 	out.Reset()
 	if err := ReviewPlan(context.Background(), strings.NewReader("2\n3\n"), &out, false, first); err != nil {
 		t.Fatal(err)
