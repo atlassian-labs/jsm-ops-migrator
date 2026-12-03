@@ -11,7 +11,7 @@ To read a domain guide in your terminal, run `jsm-ops-migrator docs users` or `j
 | Schedules | Schedule, rotation and override migration is planned. The CLI produces no schedule items. |
 | Escalation policies | Policy and escalation rule migration is planned. Preflight reports the global escalations API as unavailable in this build. |
 | Services | Service migration is planned. Preflight reports the services API as unavailable in this build. |
-| [User notifications](user-notifications.md) | `plan --contacts` previews contact methods and notification rules for verified user mappings. Open the plan to review proposed additions, reused destinations and skipped rules. |
+| [User notifications](user-notifications.md) | `plan --contacts` previews contact methods and notification rules for verified user mappings. Apply the reviewed plan to create supported contacts or record matching destinations. Notification rules remain proposals. |
 
 Integrations, alert and notification policies, maintenance windows, routing rules, and alert and incident history are outside the migration scope. Account for these separately when planning your move.
 

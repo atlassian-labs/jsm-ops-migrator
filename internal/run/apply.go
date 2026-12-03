@@ -59,7 +59,7 @@ func (e *Engine) CheckPlan(ctx context.Context, v *PlanVersion) error {
 	} else if r != nil {
 		return fmt.Errorf("%w: plan v%d was applied in an earlier run; run plan to plan what changed since", ErrApplied, v.Version)
 	}
-	latest, err := e.LatestMigration(ctx)
+	latest, err := e.LatestOfKind(ctx, v.ContactPlan)
 	if err != nil {
 		return err
 	}
@@ -149,8 +149,17 @@ func (e *Engine) planRead(ctx context.Context, v *PlanVersion) (*discover.Snapsh
 
 func (e *Engine) checkKnownSteps(v *PlanVersion, then string) error {
 	for _, it := range v.Plan.Items {
-		if it.Action.Calls() && e.step(it.Step()) == nil {
+		if !it.Action.Calls() {
+			continue
+		}
+		step := e.step(it.Step())
+		if step == nil {
 			return fmt.Errorf("%w: %s; %s", ErrUnknownStep, review.Quote(it.Step()), then)
+		}
+		if checker, ok := step.(interface{ CheckItemConfig(review.Item) error }); ok {
+			if err := checker.CheckItemConfig(it); err != nil {
+				return messages.ValidationFailed(fmt.Errorf("plan v%d: %w", v.Version, err))
+			}
 		}
 	}
 	return nil

@@ -110,6 +110,7 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 		return steps(h, env.Config), nil
 	}
 	opts.StepFormats = engine.ReadFormats(steps(nil, cli.Config{}))
+	opts.ContactStepFormats = engine.ReadFormats([]engine.Step{&contacts.Step{}})
 }
 
 // steps are the migration's steps, which make their calls through h. Their

@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
@@ -32,6 +34,29 @@ type PlanSummary struct {
 	// jsmReaders is what the JSM read the plan was built from recorded of
 	// the steps that made it.
 	jsmReaders sql.NullString
+	hash       string
+}
+
+// ReadOnlyContactPreview lets the menu recognize older contact plans without
+// unlocking the workspace. A zero-call plan from the first contact writer
+// may still record mappings. Its reviewed file distinguishes that case.
+func (p PlanSummary) ReadOnlyContactPreview(ws *store.Workspace) (bool, error) {
+	if p.ContactPreview || p.Calls != 0 || p.jsmReaders.String != "contacts@5" {
+		return p.ContactPreview, nil
+	}
+	path := filepath.Join(ws.ArtifactsDir(), review.PlanDir(p.Version), review.PlanFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	if review.Hash(data) != p.hash {
+		return false, fmt.Errorf("%s differs from the saved plan", path)
+	}
+	plan, err := review.Decode(data)
+	if err != nil {
+		return false, err
+	}
+	return !review.HasContactActions(plan.Items), nil
 }
 
 // ReadFormats names steps and the format each reads in, as a read records
@@ -44,8 +69,10 @@ func ReadFormats(steps []Step) string {
 // run the plan: it has calls, and other steps or read formats made the JSM
 // read it was built from. Apply refuses such a plan, as CheckPlanRead does,
 // and only a new plan gets past that.
-func (p PlanSummary) UnusableRead(formats string) bool {
-	return p.Calls != 0 && !discover.MadeBy(p.jsmReaders, formats)
+func (p PlanSummary) UnusableRead(formats ...string) bool {
+	return p.Calls != 0 && !slices.ContainsFunc(formats, func(f string) bool {
+		return f != "" && discover.MadeBy(p.jsmReaders, f)
+	})
 }
 
 // ReadStatus reads the latest plan version and run without the data key or
@@ -79,12 +106,12 @@ func ReadStatus(ctx context.Context, ws *store.Workspace) (Status, error) {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('plan_versions') WHERE name = 'contact_preview')`).Scan(&tracksPreviews); err != nil {
 		return Status{}, err
 	}
-	query := `SELECT version, calls, blockers, warnings, dir, 0 FROM plan_versions ORDER BY version DESC LIMIT 1`
+	query := `SELECT version, calls, blockers, warnings, dir, hash, 0 FROM plan_versions ORDER BY version DESC LIMIT 1`
 	if tracksPreviews {
-		query = `SELECT version, calls, blockers, warnings, dir, contact_preview FROM plan_versions
+		query = `SELECT version, calls, blockers, warnings, dir, hash, contact_preview FROM plan_versions
 			ORDER BY last_selected DESC, version DESC LIMIT 1`
 	}
-	err = db.QueryRowContext(ctx, query).Scan(&p.Version, &p.Calls, &p.Blockers, &p.Warnings, &dir, &p.ContactPreview)
+	err = db.QueryRowContext(ctx, query).Scan(&p.Version, &p.Calls, &p.Blockers, &p.Warnings, &dir, &p.hash, &p.ContactPreview)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:

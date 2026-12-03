@@ -12,23 +12,27 @@ import (
 )
 
 type targetInventory struct {
-	RuleState       string
-	HasPrimaryEmail bool
-	Existing        map[string][]existingContact
+	RuleState        string
+	HasPrimaryEmail  bool
+	NewAlertID       string
+	AlertRuleEnabled map[string]bool
+	protectedRuleID  string // Set from a prior run’s mapping when planning.
+	Existing         map[string][]existingContact
 }
 type existingContact struct {
+	ID      string
 	Match   string
 	Enabled *bool
 }
 type opsContact struct {
-	Method, To string
-	ApplyOrder *int
-	Status     struct{ Enabled *bool }
+	ID, Method, To string
+	ApplyOrder     *int
+	Status         struct{ Enabled *bool }
 }
 type opsRule struct {
-	Name, ActionType string
-	Enabled          *bool
-	Criteria         struct {
+	ID, Name, ActionType string
+	Enabled              *bool
+	Criteria             struct {
 		Type       string
 		Conditions []json.RawMessage
 	}
@@ -101,11 +105,11 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 	if err != nil {
 		return nil, safeReadError("target user's JSM contacts", err)
 	}
-	rules, err := ops.List[opsRule](ctx, s.ops, ops.ListRequest{Path: "/v1/notification-rules", Query: q})
+	rules, states, err := s.readAlertRules(ctx, u)
 	if err != nil {
-		return nil, safeReadError("target user's JSM rules; check admin-on-behalf access", err)
+		return nil, err
 	}
-	out := &targetInventory{Existing: map[string][]existingContact{}}
+	out := &targetInventory{Existing: map[string][]existingContact{}, AlertRuleEnabled: states}
 	primary := ""
 	for _, c := range contacts {
 		var value string
@@ -128,9 +132,64 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 		if value == "" {
 			return nil, errors.New("target contact destination could not be compared")
 		}
-		out.Existing[c.Method] = append(out.Existing[c.Method], existingContact{s.match(u.source, c.Method, value), c.Status.Enabled})
+		if !safeSegment(c.ID) {
+			return nil, errors.New("target contact has no usable ID")
+		}
+		out.Existing[c.Method] = append(out.Existing[c.Method], existingContact{ID: c.ID, Match: s.match(u.source, c.Method, value), Enabled: c.Status.Enabled})
 	}
 	out.RuleState = classifyRules(rules, primary)
+	// Recognize the same default after our PATCH. A user-disabled rule
+	// still counts as custom when planning a new migration.
+	for i, r := range rules {
+		if r.ActionType != "create-alert" || r.Name != defaultNames["create-alert"] || r.Enabled == nil {
+			continue
+		}
+		if out.RuleState == "defaults" {
+			if !safeSegment(r.ID) {
+				return nil, errors.New("default New Alert rule has no usable ID")
+			}
+			out.NewAlertID = r.ID
+		} else if !*r.Enabled && safeSegment(r.ID) {
+			enabled := true
+			rules[i].Enabled = &enabled
+			if classifyRules(rules, primary) == "defaults" {
+				out.NewAlertID = r.ID
+			}
+			rules[i].Enabled = r.Enabled
+		}
+	}
 	out.HasPrimaryEmail = primary != ""
 	return out, nil
+}
+
+// Keep the create-alert IDs and their enabled state independently of the
+// default fingerprint. A guard lookup only needs the rule it changed.
+func (s *Step) readAlertRules(ctx context.Context, u identity) ([]opsRule, map[string]bool, error) {
+	q := url.Values{"targetAccountId": {u.target}}
+	rules, err := ops.List[opsRule](ctx, s.ops, ops.ListRequest{Path: "/v1/notification-rules", Query: q})
+	if err != nil {
+		return nil, nil, safeReadError("target user's JSM rules; check admin-on-behalf access", err)
+	}
+	states := make(map[string]bool)
+	for _, rule := range rules {
+		if rule.ActionType != "create-alert" || !safeSegment(rule.ID) || rule.Enabled == nil {
+			continue
+		}
+		if _, duplicate := states[rule.ID]; duplicate {
+			return nil, nil, errors.New("duplicate target alert rule ID")
+		}
+		states[rule.ID] = *rule.Enabled
+	}
+	return rules, states, nil
+}
+
+// Only a recorded update identifies a disabled rule as ours. A user can edit
+// the surrounding rules after that update; keep those rules classified as custom.
+func (t *targetInventory) recognizeGuard(id string) {
+	if enabled, found := t.AlertRuleEnabled[id]; found && !enabled {
+		t.protectedRuleID = id
+		if t.NewAlertID == id {
+			t.RuleState = "protected"
+		}
+	}
 }

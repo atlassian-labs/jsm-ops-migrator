@@ -48,8 +48,10 @@ type pdRule struct {
 func safeReadError(operation string, err error) error {
 	var resp *httperr.Error
 	if errors.As(err, &resp) && resp.Status != 0 {
-		if errors.Is(err, httperr.ErrBadResponse) {
-			return fmt.Errorf("could not read %s (HTTP %d, incomplete or invalid response)", operation, resp.Status)
+		// Wrap only the HTTP layer's classification. Its cause and response
+		// body may contain the private destination or device label.
+		if resp.Kind != nil {
+			return fmt.Errorf("could not read %s (HTTP %d): %w", operation, resp.Status, resp.Kind)
 		}
 		return fmt.Errorf("could not read %s (HTTP %d)", operation, resp.Status)
 	}
@@ -94,7 +96,8 @@ func (s *Step) readSource(ctx context.Context, u identity) (*sourceInventory, er
 		if !safeSegment(raw.ID) {
 			return nil, errors.New("missing or invalid PagerDuty contact ID")
 		}
-		out.Contacts = append(out.Contacts, s.sourceContact(u.source, raw))
+		c, _ := s.decodeContact(u.source, raw)
+		out.Contacts = append(out.Contacts, c)
 	}
 	slices.SortFunc(out.Contacts, func(a, b contact) int { return strings.Compare(a.ID, b.ID) })
 	for i := 1; i < len(out.Contacts); i++ {
@@ -168,7 +171,7 @@ func phoneKey(country, number string) string {
 	return country + "-" + n
 }
 
-func (s *Step) sourceContact(uid string, raw pdContact) contact {
+func (s *Step) decodeContact(uid string, raw pdContact) (contact, string) {
 	c := contact{ID: raw.ID}
 	var value string
 	switch raw.Type {
@@ -209,5 +212,5 @@ func (s *Step) sourceContact(uid string, raw pdContact) contact {
 	default:
 		c.Match = s.match(uid, c.Method, value)
 	}
-	return c
+	return c, value
 }

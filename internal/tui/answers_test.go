@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 )
 
@@ -159,6 +160,9 @@ func TestANumberedQuestionIsLeftWithoutAnAnswer(t *testing.T) {
 		var out bytes.Buffer
 		if key, err := ask(context.Background(), strings.NewReader(""), &out); !errors.Is(err, ErrCanceled) || key != "" {
 			t.Errorf("at the end of its input the question gave %q, %v, want ErrCanceled:\n%s", key, err, out.String())
+		}
+		if key, err := ask(t.Context(), iotest.ErrReader(io.ErrClosedPipe), &out); !errors.Is(err, io.ErrClosedPipe) || key != "" {
+			t.Errorf("a failed read gave %q, %v, want the input error", key, err)
 		}
 		synctest.Test(t, func(t *testing.T) {
 			in, typing := io.Pipe()

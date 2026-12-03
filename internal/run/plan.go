@@ -27,6 +27,7 @@ type PlanVersion struct {
 	ContentHash         string
 	LegacyMappingExport bool
 	ContactPreview      bool
+	ContactPlan         bool
 	CreatedAt           time.Time
 	// PagerDutyRead and JSMRead are the reads the plan was built from.
 	PagerDutyRead, JSMRead    int64
@@ -87,7 +88,7 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		return PlanResult{}, err
 	}
 
-	latest, err := e.latestOfKind(ctx, e.ContactPreview)
+	latest, err := e.LatestOfKind(ctx, e.ContactPlan)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -96,7 +97,7 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		return PlanResult{}, err
 	}
 	p := review.Plan{
-		ContactPreview: e.ContactPreview,
+		ContactPreview: e.ContactPlan && !review.HasContactActions(ordered),
 		Version:        next,
 		CreatedAt:      e.now(),
 		Reads:          []review.Read{pagerDuty.Read(), jsm.Read()},
@@ -146,9 +147,9 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		Dir: review.PlanDir(p.Version), Plan: p,
 	}
 	_, err = e.Store.DB().ExecContext(ctx, `INSERT INTO plan_versions(version, hash, content_hash, created_at,
-		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review, contact_preview, last_selected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(max(last_selected), 0) + 1 FROM plan_versions))`,
+		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review, contact_preview, contact_plan, last_selected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(max(last_selected), 0) + 1 FROM plan_versions))`,
 		v.Version, v.Hash, v.ContentHash, formatTime(v.CreatedAt), v.PagerDutyRead, v.JSMRead,
-		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings(), p.ContactPreview)
+		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings(), p.ContactPreview, e.ContactPlan)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -297,14 +298,10 @@ func (e *Engine) Latest(ctx context.Context) (*PlanVersion, error) {
 	return e.findVersion(ctx, `SELECT version FROM plan_versions ORDER BY last_selected DESC, version DESC LIMIT 1`)
 }
 
-// LatestMigration returns the most recent executable-plan version, including
-// plans still awaiting review. A preview never supersedes a mapping approval.
-func (e *Engine) LatestMigration(ctx context.Context) (*PlanVersion, error) {
-	return e.latestOfKind(ctx, false)
-}
-
-func (e *Engine) latestOfKind(ctx context.Context, preview bool) (*PlanVersion, error) {
-	return e.findVersion(ctx, `SELECT version FROM plan_versions WHERE contact_preview = ? ORDER BY version DESC LIMIT 1`, preview)
+// LatestOfKind returns the newest version in the identity or contact history.
+// Both actionable contact plans and read-only previews belong to the latter.
+func (e *Engine) LatestOfKind(ctx context.Context, contacts bool) (*PlanVersion, error) {
+	return e.findVersion(ctx, `SELECT version FROM plan_versions WHERE contact_plan = ? ORDER BY version DESC LIMIT 1`, contacts)
 }
 
 func (e *Engine) findVersion(ctx context.Context, query string, args ...any) (*PlanVersion, error) {
@@ -333,8 +330,8 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	var pd, jsm sql.NullInt64
 	var sealed []byte
 	err := e.Store.DB().QueryRowContext(ctx, `SELECT hash, content_hash, created_at, pagerduty_read, jsm_read,
-		calls, blockers, warnings, dir, plan, requires_mapping_review IS NULL, contact_preview FROM plan_versions WHERE version = ?`, version).
-		Scan(&v.Hash, &v.ContentHash, &created, &pd, &jsm, &v.Calls, &v.Blockers, &v.Warnings, &dir, &sealed, &v.LegacyMappingExport, &v.ContactPreview)
+		calls, blockers, warnings, dir, plan, requires_mapping_review IS NULL, contact_preview, contact_plan FROM plan_versions WHERE version = ?`, version).
+		Scan(&v.Hash, &v.ContentHash, &created, &pd, &jsm, &v.Calls, &v.Blockers, &v.Warnings, &dir, &sealed, &v.LegacyMappingExport, &v.ContactPreview, &v.ContactPlan)
 	if err != nil {
 		return nil, fmt.Errorf("plan v%d: %w", version, err)
 	}
@@ -351,6 +348,11 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	}
 	if v.Plan, err = review.Decode(data); err != nil {
 		return nil, fmt.Errorf("plan v%d: %w", version, err)
+	}
+	// Earlier contact builds did not persist a preview flag. Calls alone
+	// cannot distinguish a read-only preview from a map-only plan.
+	if v.ContactPlan && !v.ContactPreview && v.Calls == 0 && !review.HasContactActions(v.Plan.Items) {
+		v.ContactPreview = true
 	}
 	return v, nil
 }

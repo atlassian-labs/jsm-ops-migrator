@@ -123,15 +123,29 @@ func healthyAPIs() httpx.Config {
 	if os.Getenv("TEST_CONTACT_PREVIEW") == "1" {
 		// Only P2 was approved in the identity run. Reading any other user's
 		// contact settings gets a 404 from the fake.
+		digits := strings.Repeat("0", 8)
 		account.Answer("/users/P2/contact_methods", map[string]any{"contact_methods": []any{
+			map[string]any{"id": "CS", "type": "sms_contact_method", "country_code": 1, "address": digits},
 			map[string]string{"id": "CP", "type": "push_notification_contact_method", "label": "private-device-label"},
-			map[string]any{"id": "CV", "type": "phone_contact_method", "country_code": 1, "address": strings.Repeat("0", 8)},
+			map[string]any{"id": "CV", "type": "phone_contact_method", "country_code": 1, "address": digits},
 		}})
 		for _, resource := range []string{"notification_rules", "oncall_handoff_notification_rules", "status_update_notification_rules"} {
 			account.Answer("/users/P2/"+resource, map[string]any{resource: []any{}})
 		}
 		account.List("/services", "services", []any{map[string]any{"id": "S1", "incident_urgency_rule": map[string]string{"type": "constant", "urgency": "low"}}})
 		site.Answer(http.MethodGet, site.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": []any{}})
+		switch os.Getenv("TEST_CONTACT_WRITE") {
+		case "preview-only":
+			account.Answer("/users/P2/contact_methods", map[string]any{"contact_methods": []any{
+				map[string]string{"id": "CP", "type": "push_notification_contact_method"},
+			}})
+		case "uncertain":
+			site.Answer(http.MethodPost, site.OpsPath("/v1/users/contacts"), 503, nil)
+		case "visible":
+			// A repeated POST would get a 404 in this process.
+			site.Answer(http.MethodGet, site.OpsPath("/v1/users/contacts"), 200, map[string]any{"values": []any{
+				map[string]any{"id": "JSMCS", "method": "sms", "to": "1-" + digits}}})
+		}
 	}
 	base := account.Config("")
 	base.Transport = byHost{pagerDuty: account.Transport(), atlassian: site.Transport()}
