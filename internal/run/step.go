@@ -2,6 +2,8 @@ package run
 
 import (
 	"context"
+	"iter"
+	"maps"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
@@ -139,3 +141,6 @@ func (m Mappings) Find(pd review.Ref, jsmType string) (review.Ref, bool) {
 
 // Len is how many links there are.
 func (m Mappings) Len() int { return len(m.byPD) }
+
+// All returns the recorded links, including those whose source has since disappeared.
+func (m Mappings) All() iter.Seq[Mapping] { return maps.Values(m.byPD) }

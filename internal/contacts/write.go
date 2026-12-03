@@ -226,9 +226,14 @@ func (s *Step) checkTier(reviewed string) error {
 func (s *Step) targetForCreate(ctx context.Context, u identity, op contactWrite, deps run.Results) (*targetInventory, error) {
 	guard := deps["contacts/"+u.source+"/disable-new-alert"]
 	ownPatch := op.RuleID != "" && guard.State == review.Done && guard.JSM != nil && *guard.JSM == (review.Ref{Type: defaultRuleType, ID: op.RuleID})
+	return s.waitForTarget(ctx, u, func(target *targetInventory) bool { return ownPatch && target.AlertRuleEnabled[op.RuleID] })
+}
+
+// Read again only while an acknowledged write is missing from the list.
+func (s *Step) waitForTarget(ctx context.Context, u identity, waiting func(*targetInventory) bool) (*targetInventory, error) {
 	for attempt := 0; ; attempt++ {
 		target, err := s.readTarget(ctx, u)
-		if err != nil || !ownPatch || attempt == 3 || !target.AlertRuleEnabled[op.RuleID] {
+		if err != nil || attempt == 3 || !waiting(target) {
 			return target, err
 		}
 		select {

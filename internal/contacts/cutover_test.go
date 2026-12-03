@@ -3,10 +3,12 @@ package contacts
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/jsmfake"
 )
 
 func TestReviewedHandoffAndCutover(t *testing.T) {
@@ -36,7 +38,14 @@ func TestReviewedHandoffAndCutover(t *testing.T) {
 				if tier != "free" {
 					d.recognizeGuard(oldGuard)
 				}
-				rows, err := f.s.planRules(f.u, src, *d, mapped)
+				owned := map[string]string{}
+				for pd, ref := range receipts {
+					slug := strings.TrimPrefix(pd.ID, f.u.source+"/")
+					if slug != "restore-new-alert" && !strings.HasPrefix(slug, "retire-") {
+						owned[ref.ID] = slug
+					}
+				}
+				rows, err := f.s.planRules(f.u, src, *d, mapped, owned)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -73,6 +82,17 @@ func TestReviewedHandoffAndCutover(t *testing.T) {
 						url = path
 					}
 					f.j.Answer(method, url, 200, map[string]string{"id": id})
+					if op.Change == "retire" {
+						// A just-activated replacement can still look disabled on the next list.
+						lagging := slices.Clone(rules)
+						for i, r := range lagging {
+							if _, ok := op.ActiveRules[r.ID]; ok {
+								off := false
+								lagging[i].Enabled = &off
+							}
+						}
+						f.j.Fail("GET", path, jsmfake.Fault{Status: 200, Body: map[string]any{"values": lagging}})
+					}
 					out, err := f.s.Apply(t.Context(), it, deps)
 					if err != nil || out.JSM == nil || out.JSM.ID != id {
 						t.Fatalf("%s: %+v %v", it.Key, out, err)
@@ -87,7 +107,7 @@ func TestReviewedHandoffAndCutover(t *testing.T) {
 					if err := json.Unmarshal(body, &rules[index]); err != nil {
 						t.Fatal(err)
 					}
-					if s := rules[index]; op.Change == "stage-handoff" && (len(s.Steps) != 1 || *s.Enabled || slices.Contains(s.NotificationTime, "just-before")) {
+					if s := rules[index]; op.Change == "free-handoff" && (len(s.Steps) != 1 || !*s.Enabled || slices.Contains(s.NotificationTime, "just-before")) {
 						t.Fatalf("default settings leaked into Free merge: %+v", s)
 					}
 					if op.Change == "activate" {
@@ -102,7 +122,7 @@ func TestReviewedHandoffAndCutover(t *testing.T) {
 					syncRules()
 					got, err := f.s.Lookup(t.Context(), it, deps, nil)
 					want := run.LookupFound
-					if op.Change == "fallback" {
+					if (op.Change == "fallback" || op.Change == "restore-guard") && op.Order != nil {
 						want = run.LookupNotFound
 					}
 					if err != nil || got.Outcome != want {
@@ -123,7 +143,7 @@ func TestReviewedHandoffAndCutover(t *testing.T) {
 				}
 			}
 			n := execute(staged)
-			if tier == "free" && n != 2 || tier == "standard" && n != 5 {
+			if tier == "free" && n != 0 || tier == "standard" && n != 5 {
 				t.Fatalf("stage %d", n)
 			}
 			for _, it := range plan() {
@@ -187,6 +207,173 @@ func TestCutoverPhoneReadiness(t *testing.T) {
 		c.Status.Enabled = &enabled
 		if summarizeRule(r, "", []opsContact{c}).Ready != enabled {
 			t.Fatal("phone enabled status ignored")
+		}
+	}
+}
+
+func TestRestageAndActivateEditedRule(t *testing.T) {
+	f, src, _, contacts := stagedRuleFixture(t)
+	rules := untouchedRules(t)
+	old := untouchedRules(t)[0]
+	old.ID, old.Name = "owned", "Operator name"
+	old.Criteria.Type, old.Criteria.Query = "advanced-query", "priority:P1"
+	off := false
+	old.Enabled = &off
+	src.Rules = []rule{{"R1", "C1", "high", 5}}
+	path := f.j.OpsPath("/v1/notification-rules")
+	owned := map[string]string{"owned": "high"}
+	mapped := func(pd review.Ref, kind string) (review.Ref, bool) {
+		if pd.ID == "P1/high" && kind == notificationRuleType {
+			return review.Ref{Type: kind, ID: "owned"}, true
+		}
+		return contacts(pd, kind)
+	}
+	plan := func(rules []opsRule) run.Planned {
+		t.Helper()
+		f.j.Answer("GET", path, 200, map[string]any{"values": rules})
+		dst, err := f.s.readTarget(t.Context(), f.u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := f.s.planRules(f.u, src, *dst, mapped, owned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.Planned{Items: items}
+	}
+	missing := itemFor(t, plan(rules), "notification-rule/high", review.Create)
+	if !strings.Contains(missing.Summary, "Re-create") {
+		t.Fatal(missing.Summary)
+	}
+	rules = append(rules, old)
+	restage := itemFor(t, plan(rules), "notification-rule/high", review.Update)
+	f.j.Answer("PATCH", path+"/owned", 200, map[string]any{})
+	if _, err := f.s.Apply(t.Context(), restage, nil); err != nil {
+		t.Fatal(err)
+	}
+	writes := f.writes(t)
+	var patch map[string]any
+	if len(writes) != 1 || json.Unmarshal(writes[0].Body, &patch) != nil || patch["name"] != old.Name || patch["enabled"] != false || patch["criteria"] != nil || patch["order"] != nil {
+		t.Fatalf("restage: %v", patch)
+	}
+	staged := &rules[len(rules)-1]
+	if err := json.Unmarshal(writes[0].Body, staged); err != nil {
+		t.Fatal(err)
+	}
+	itemFor(t, plan(rules), "notification-rule/high", review.Skip)
+	if found, err := f.s.Lookup(t.Context(), restage, nil, nil); err != nil || found.Outcome != run.LookupFound {
+		t.Fatalf("restaged receipt: %+v %v", found, err)
+	}
+
+	// Operator adds their mobile contact after staging.
+	f.target(map[string]any{"id": "device", "method": "push", "to": "fixture-device", "status": map[string]bool{"enabled": true}})
+	extra := staged.Steps[0]
+	extra.Contact.Method, extra.Contact.To = "push", "fixture-device"
+	staged.Steps = append(staged.Steps, extra)
+	f.s.activate = true
+	activate := itemFor(t, plan(rules), "notification-rule/high", review.Update)
+	if !strings.Contains(activate.Summary, "operator-added JSM contact after 5 min") || strings.Contains(activate.Summary, "device") {
+		t.Fatal(activate.Summary)
+	}
+	if _, err := f.s.Apply(t.Context(), activate, nil); err != nil {
+		t.Fatal(err)
+	}
+	writes = f.writes(t)
+	patch = nil
+	if len(writes) != 2 || json.Unmarshal(writes[1].Body, &patch) != nil || len(patch) != 3 || patch["name"] != old.Name || patch["enabled"] != true {
+		t.Fatalf("activation: %v", patch)
+	}
+	src.Rules = []rule{{"H1", "C1", "both", 20}}
+	f.s.activate = false
+	remaining := plan(rules)
+	itemFor(t, remaining, "notification-rule/high", review.Manual)
+	itemFor(t, remaining, "notification-rule/schedule-start-H1", review.Create)
+}
+
+func TestEventSpecificCutoverAndGuardRecovery(t *testing.T) {
+	f, src, _, mapped := stagedRuleFixture(t)
+	defaults := untouchedRules(t)
+	for i, r := range defaults {
+		if r.ActionType == "create-alert" {
+			off := false
+			defaults[i].Enabled = &off
+			defaults[i].Steps = append(defaults[i].Steps, r.Steps[0])
+		}
+		if r.ActionType == "schedule-end" {
+			defaults[i].Name = "Operator schedule end"
+		}
+	}
+	path := f.j.OpsPath("/v1/notification-rules")
+	f.j.Answer("GET", path, 200, map[string]any{"values": defaults})
+	dst, err := f.s.readTarget(t.Context(), f.u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst.recognizeGuard("rule-create-alert")
+	f.s.tier = "free"
+	for _, activate := range []bool{false, true} {
+		f.s.activate = activate
+		rows, err := f.s.planRules(f.u, src, *dst, mapped, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := run.Planned{Items: rows}
+		itemFor(t, plan, "notification-rule/schedule-end", review.Manual)
+		if !activate {
+			itemFor(t, plan, "notification-rule/schedule-start", review.Manual)
+			itemFor(t, plan, "notification-rule/check-fallback", review.Manual)
+			for _, r := range rows {
+				if r.Action.Calls() {
+					t.Fatal("Free staging write", r.Key)
+				}
+			}
+		} else {
+			start := itemFor(t, plan, "notification-rule/schedule-start", review.Update)
+			restore := itemFor(t, plan, "notification-rule/restore-new-alert", review.Update)
+			if len(restore.DependsOn) != 0 {
+				t.Fatal("unrelated handoff blocks restoring New Alert", restore.DependsOn)
+			}
+			var op ruleWrite
+			if json.Unmarshal(restore.Payload, &op) != nil || op.Change != "restore-guard" || op.Order != nil {
+				t.Fatalf("restore %+v", op)
+			}
+			var old ruleWrite
+			if err := json.Unmarshal(start.Payload, &old); err != nil {
+				t.Fatal(err)
+			}
+			old.Change = "stage-handoff"
+			legacy := start
+			legacy.Payload, err = json.Marshal(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.Apply(t.Context(), legacy, nil); err == nil || len(f.writes(t)) != 0 {
+				t.Fatal("old pending plan disabled a live Free default")
+			}
+			for _, it := range []review.Item{start, restore} {
+				f.j.Answer("PATCH", path+"/"+it.JSM.ID, 200, map[string]any{})
+			}
+			deps := run.Results{}
+			for _, it := range rows {
+				if !it.Action.Calls() {
+					continue
+				}
+				got, err := f.s.Apply(t.Context(), it, deps)
+				if err != nil || got.JSM == nil {
+					t.Fatalf("apply %s: %+v %v", it.Key, got, err)
+				}
+				deps[it.Key] = run.Result{State: review.Done, JSM: got.JSM}
+			}
+			writes := f.writes(t)
+			if len(writes) != 2 {
+				t.Fatalf("writes %d", len(writes))
+			}
+			for _, w := range writes {
+				var body map[string]any
+				if json.Unmarshal(w.Body, &body) != nil || body["enabled"] != true || body["criteria"] != nil || body["order"] != nil {
+					t.Fatalf("unexpected PATCH %s", w.Body)
+				}
+			}
 		}
 	}
 }
