@@ -185,12 +185,12 @@ type reviewModel struct {
 	// index.
 	only  reviewFilter
 	shown []int
-	// cursor is the user under the cursor and top the first one on screen,
-	// both as positions in shown.
-	cursor, top int
-	mode        reviewMode
-	option      int    // the option under the cursor while a candidate is chosen
-	notice      string // what the last key could not do
+	// paged is where the list stands: its cursor and its page, as positions
+	// in shown.
+	paged
+	mode   reviewMode
+	option int    // the option under the cursor while a candidate is chosen
+	notice string // what the last key could not do
 	// width and height are 0 until the terminal reports them.
 	width, height int
 	// emailWidth and actionWidth are the widest email and proposed action,
@@ -307,22 +307,11 @@ func (m reviewModel) final() []ReviewChoice { return slices.Clone(m.choices) }
 
 func (m reviewModel) listKey(key string) reviewModel {
 	rows, _ := m.layout()
+	if at, ok := m.moved(key, rows, len(m.shown)); ok {
+		m.paged = at
+		return m
+	}
 	switch key {
-	case "up", "k":
-		m.cursor--
-	case "down", "j":
-		m.cursor++
-	case "pgup", "b":
-		// A page key goes to the first user of the page it turns to.
-		m.cursor = (m.cursor/rows - 1) * rows
-	case "pgdown", "space", "n":
-		if next := (m.cursor/rows + 1) * rows; next < len(m.shown) {
-			m.cursor = next
-		}
-	case "home":
-		m.cursor = 0
-	case "end":
-		m.cursor = len(m.shown) - 1
 	case "f", "tab":
 		m = m.filter(m.nextFilter())
 	case "p":
@@ -357,7 +346,7 @@ func (m reviewModel) listKey(key string) reviewModel {
 			m.notice = "This email matched one account at most: ← and → change the decision."
 		}
 	}
-	m.cursor = max(min(m.cursor, len(m.shown)-1), 0)
+	m.paged = m.within(len(m.shown))
 	return m
 }
 
@@ -493,6 +482,6 @@ func (m reviewModel) leaveKey(key string) reviewModel {
 // inView turns the list to the page the cursor is on.
 func (m reviewModel) inView() reviewModel {
 	rows, _ := m.layout()
-	m.top = max(m.cursor, 0) / rows * rows
+	m.paged = m.paged.inView(rows)
 	return m
 }

@@ -50,8 +50,9 @@ type loginSetup struct {
 	// sites holds the site each built set of clients was for.
 	sites []string
 	// steps, when set, are the steps plan and apply run instead of the
-	// placeholders.
-	steps []engine.Step
+	// placeholders, and contacts the step plan --contacts plans with.
+	steps    []engine.Step
+	contacts engine.Step
 	// env, when steps are set, is the Env of the command that built them
 	// last, so a step can do what a Ctrl+C would.
 	env *Env
@@ -61,7 +62,9 @@ type loginSetup struct {
 	// review, when set, stands in for the admin at the review screen, and
 	// menu for the operator at the menu.
 	review func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
-	menu   func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
+	// reviewPlan, when set, stands in for the operator at the plan review.
+	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
+	menu       func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
 	// now is the commands' clock; zero means loginNow. wait moves it on.
 	now time.Time
 }
@@ -134,6 +137,11 @@ func (s *loginSetup) options() Options {
 			return s.steps, nil
 		}
 	}
+	if s.contacts != nil {
+		opts.NewContactPlan = func(context.Context, *Env, credentials.Set, *store.Store, PlanFlags) (engine.Step, error) {
+			return s.contacts, nil
+		}
+	}
 	return opts
 }
 
@@ -155,6 +163,7 @@ func (s *loginSetup) run(args ...string) result {
 		ask:        s.ask,
 		choose:     s.choose,
 		review:     s.review,
+		reviewPlan: s.reviewPlan,
 	}
 	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, s.options(), defaultBodies(), h)
 	return result{code, out.String(), errOut.String()}

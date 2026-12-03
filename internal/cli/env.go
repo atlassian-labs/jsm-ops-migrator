@@ -66,7 +66,11 @@ type Env struct {
 	newClients     func(*Env, credentials.Set) (preflight.Clients, error)
 	newSteps       func(*Env, credentials.Set) ([]engine.Step, error)
 	newContactPlan func(context.Context, *Env, credentials.Set, *store.Store, PlanFlags) (engine.Step, error)
-	promptOut      io.Writer
+	// readFormats are the formats this build's steps read in, the
+	// migration's and the contacts': what tells, without building a step,
+	// whether they can run a plan made from an earlier read.
+	readFormats []string
+	promptOut   io.Writer
 	// screen is Stdout when the command draws for a person at a terminal,
 	// and nil everywhere else.
 	screen *tui.Screen
@@ -76,6 +80,7 @@ type Env struct {
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
 	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
+	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
 	setSummary func([]string)
 
 	keyOnce      sync.Once
@@ -166,6 +171,15 @@ func (e *Env) Review(ctx context.Context, r tui.Review) ([]tui.ReviewChoice, boo
 		return nil, false, errors.New("cannot review: not running in a terminal")
 	}
 	return e.review(ctx, e.Stdin, e.promptOut, e.Color, r)
+}
+
+// ReviewPlan shows a plan version in the terminal until the operator
+// leaves. Callers check Interactive first.
+func (e *Env) ReviewPlan(ctx context.Context, r tui.PlanReview) error {
+	if !e.Interactive || e.reviewPlan == nil {
+		return errors.New("cannot review: not running in a terminal")
+	}
+	return e.reviewPlan(ctx, e.Stdin, e.promptOut, e.Color, r)
 }
 
 // Clients builds the API clients for the given credentials.

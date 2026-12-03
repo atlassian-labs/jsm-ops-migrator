@@ -1145,3 +1145,58 @@ func TestAVersionMissingAReviewFileIsWrittenAnew(t *testing.T) {
 		})
 	}
 }
+
+// A plan is compared with the latest version made before it in its own
+// history. A contact plan between two migration plans is not one of
+// theirs, and shares their count of versions. A contact plan that writes
+// is compared with the preview before it: both are of the contacts'
+// history.
+func TestBeforeIsTheEarlierVersionOfTheSameHistory(t *testing.T) {
+	ctx := context.Background()
+	w := newWorkspace(t)
+	s := newStep("teams", &remote{objects: map[string]int{}})
+	s.plan = teamsPlan("T1")
+	e := w.engine(s)
+	first := w.plan(e).Version
+
+	preview := w.engine(s)
+	preview.ContactPlan = true
+	shown := w.plan(preview).Version
+
+	s.plan = teamsPlan("T1", "T2")
+	third := w.plan(e).Version
+
+	c := newStep("contacts", &remote{objects: map[string]int{}})
+	c.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{{Key: "contacts/C1", Action: review.Create, Summary: "Create contact C1", PagerDuty: pdRef("C1")}}}, nil
+	}
+	writing := w.engine(c)
+	writing.ContactPlan = true
+	fourth := w.plan(writing).Version
+
+	if first.Version != 1 || shown.Version != 2 || third.Version != 3 || fourth.Version != 4 {
+		t.Fatalf("versions %d, %d, %d, %d", first.Version, shown.Version, third.Version, fourth.Version)
+	}
+	if !shown.ContactPlan || !shown.ContactPreview || !fourth.ContactPlan || fourth.ContactPreview || third.ContactPlan {
+		t.Fatalf("contact plans %v, %v, %v and previews %v, %v", shown.ContactPlan, third.ContactPlan, fourth.ContactPlan, shown.ContactPreview, fourth.ContactPreview)
+	}
+	for _, c := range []struct {
+		of   *run.PlanVersion
+		want int
+	}{{first, 0}, {shown, 0}, {third, 1}, {fourth, 2}} {
+		before, err := e.Before(ctx, c.of)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		if before != nil {
+			got = before.Version
+		}
+		if got != c.want {
+			t.Errorf("before v%d: v%d, want v%d", c.of.Version, got, c.want)
+		}
+	}
+	if _, err := e.Version(ctx, 9); !errors.Is(err, run.ErrNoVersion) || err.Error() != "plan v9: the workspace has no such plan version" {
+		t.Errorf("a version the workspace does not have: %v", err)
+	}
+}

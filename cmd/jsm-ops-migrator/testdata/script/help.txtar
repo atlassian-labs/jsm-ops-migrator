@@ -5,6 +5,7 @@ stdout 'Migrate a PagerDuty configuration into JSM Operations'
 stdout 'Run jsm-ops-migrator without a command to choose from a menu'
 stdout '^  login '
 stdout '^  pause '
+stdout '^  review '
 ! stderr .
 
 exec jsm-ops-migrator --help

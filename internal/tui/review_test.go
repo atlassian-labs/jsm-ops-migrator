@@ -47,9 +47,9 @@ func sevenUsers() Review {
 }
 
 // typed are the key presses of a line of letters, with the arrows for the
-// arrow keys, ⏎ for Enter and ⎋ for Esc.
+// arrow keys, ⏎ for Enter, ⎋ for Esc and ⌫ for Backspace.
 func typed(keys string) []tea.KeyPressMsg {
-	special := map[rune]rune{'↓': tea.KeyDown, '↑': tea.KeyUp, '←': tea.KeyLeft, '→': tea.KeyRight, '⏎': tea.KeyEnter, '⎋': tea.KeyEscape}
+	special := map[rune]rune{'↓': tea.KeyDown, '↑': tea.KeyUp, '←': tea.KeyLeft, '→': tea.KeyRight, '⏎': tea.KeyEnter, '⎋': tea.KeyEscape, '⌫': tea.KeyBackspace}
 	var out []tea.KeyPressMsg
 	for _, r := range keys {
 		if code, ok := special[r]; ok {

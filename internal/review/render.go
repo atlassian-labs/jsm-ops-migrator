@@ -254,16 +254,8 @@ func mappingChange(before, after *UserMapping) string {
 		return "user mapping removed"
 	}
 	var changes []string
-	for _, field := range []struct{ name, old, new string }{
-		{"login email", before.Email, after.Email},
-		{"PagerDuty role", before.Role, after.Role},
-		{"decision", before.Decision, after.Decision},
-		{"account ID", before.AccountID, after.AccountID},
-		{"site access", before.SiteAccess, after.SiteAccess},
-	} {
-		if field.old != field.new {
-			changes = append(changes, fmt.Sprintf("%s (%s, now %s)", field.name, text(fmt.Sprintf("%q", field.old)), text(fmt.Sprintf("%q", field.new))))
-		}
+	for _, field := range changedMappingFields(before, after) {
+		changes = append(changes, fmt.Sprintf("%s (%s, now %s)", field.name, text(fmt.Sprintf("%q", field.old)), text(fmt.Sprintf("%q", field.new))))
 	}
 	if !slices.Equal(before.Candidates, after.Candidates) {
 		changes = append(changes, fmt.Sprintf("candidates (%d, now %d)", len(before.Candidates), len(after.Candidates)))
