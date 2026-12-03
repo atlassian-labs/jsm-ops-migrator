@@ -45,7 +45,7 @@ func (m *scriptedMenu) menu(_ context.Context, _ io.Reader, _ io.Writer, _ bool,
 	for _, it := range items {
 		keys = append(keys, it.Key)
 	}
-	if title != "JSM Ops Migrator" || strings.Join(keys, ",") != "plan,review,apply,resume,pause,login" {
+	if title != "JSM Ops Migrator" || strings.Join(keys, ",") != "plan,teams,review,apply,resume,pause,login" {
 		return "", errors.New("unexpected menu: " + title + " " + strings.Join(keys, ","))
 	}
 	if len(m.choices) == 0 {
@@ -274,6 +274,19 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
 		}), `quit the menu and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`, "review"},
 		{"old export", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, LegacyMappingExport: true} }), "Choose Plan to refresh", "plan"},
+		// Teams come before the user mappings: a choice takes a new plan,
+		// whose mappings are approved anew.
+		{"teams to choose, mappings to approve", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, UndecidedTeams: 2, Dir: "/w/artifacts/plans/v3"}
+		}), "Plan v3 leaves out 2 PagerDuty teams whose names are taken until you choose an Atlassian team\n" +
+			"  Choose Teams to pick one for each: saving builds the plan again\n  Or choose Review to go on without them", "teams"},
+		{"a team to choose", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, UndecidedTeams: 1, Dir: "/w/artifacts/plans/v3"}
+		}), "Plan v3 leaves out 1 PagerDuty team whose name is taken until you choose an Atlassian team\n" +
+			"  Choose Teams to pick one for each: saving builds the plan again\n  Or choose Apply to go on without them", "teams"},
+		{"teams to choose in a blocked plan", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 2, Blockers: 1, UndecidedTeams: 1, Dir: "/w/artifacts/plan-v2"}
+		}), "Plan v2 has 1 blocker to fix first", "plan"},
 		{"plan ready", with(func(s *MenuState) { s.Plan = ready }), "Plan v3 is ready: 228 changes, 6 warnings to accept", "apply"},
 		{"apply running", with(func(s *MenuState) {
 			s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunRunning, Written: 98, Total: 228}
@@ -466,6 +479,19 @@ func TestNextStep(t *testing.T) {
 			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
 		}), "review-mappings", "run 'jsm-ops-migrator plan review-mappings' to review the user mappings here, or edit " +
 			displayPath("/w/artifacts/plans/v3/mapping.csv") + " and run 'jsm-ops-migrator plan approve-mappings'"},
+		{"teams to choose, then mappings", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, UndecidedTeams: 2, Dir: "/w/artifacts/plans/v3"}
+		}), "review-teams", "run 'jsm-ops-migrator plan review-teams' to choose the Atlassian team for 2 PagerDuty teams whose names are taken. " +
+			"To go on without them, run 'jsm-ops-migrator plan review-mappings' to review the user mappings here, or edit " +
+			displayPath("/w/artifacts/plans/v3/mapping.csv") + " and run 'jsm-ops-migrator plan approve-mappings'"},
+		{"a team to choose, then apply", with(func(s *MenuState) {
+			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, UndecidedTeams: 1, Dir: "/c d/w/artifacts/plans/v3"}
+		}), "review-teams", `run 'jsm-ops-migrator --workspace "/c d/w" plan review-teams' to choose the Atlassian team for 1 PagerDuty team whose name is taken. ` +
+			`To go on without them, review ` +
+			displayPath("/c d/w/artifacts/plans/v3/plan.md") + `, then run 'jsm-ops-migrator --workspace "/c d/w" apply'`},
+		{"teams to choose in an applied plan", with(func(s *MenuState) {
+			s.Plan, s.Run = &PlanStatus{Version: 3, UndecidedTeams: 1}, &RunStatus{PlanVersion: 3, State: RunCompleted}
+		}), "", ""},
 		{"a new plan after an applied one", with(func(s *MenuState) {
 			s.Plan, s.Run = &PlanStatus{Version: 4, Dir: "/w/artifacts/plans/v4"}, &RunStatus{PlanVersion: 3, State: RunCompleted}
 		}), "apply", "review " + displayPath("/w/artifacts/plans/v4/plan.md") + ", then run 'jsm-ops-migrator apply'"},

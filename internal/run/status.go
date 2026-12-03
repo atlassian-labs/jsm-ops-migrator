@@ -26,6 +26,9 @@ type Status struct {
 type PlanSummary struct {
 	NeedsMappingApproval, LegacyMappingExport bool
 	Version, Calls, Blockers, Warnings        int
+	// UndecidedTeams is how many PagerDuty teams the plan leaves out until
+	// the operator chooses an Atlassian team for each.
+	UndecidedTeams int
 	// Dir is the version's folder, relative to artifacts/.
 	Dir string
 	// jsmReaders is what the JSM read the plan was built from recorded of
@@ -107,6 +110,16 @@ func ReadStatus(ctx context.Context, ws *store.Workspace) (Status, error) {
 			}
 		} else {
 			p.LegacyMappingExport = true
+		}
+		// And for the count of teams that wait for a choice.
+		var counted bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('plan_versions') WHERE name = 'undecided_teams')`).Scan(&counted); err != nil {
+			return Status{}, err
+		}
+		if counted {
+			if err := db.QueryRowContext(ctx, `SELECT COALESCE(undecided_teams, 0) FROM plan_versions WHERE version = ?`, p.Version).Scan(&p.UndecidedTeams); err != nil {
+				return Status{}, fmt.Errorf("reading state.db: %w", err)
+			}
 		}
 		s.Plan = &p
 	}

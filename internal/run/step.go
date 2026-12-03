@@ -58,6 +58,15 @@ type PlanInput struct {
 }
 
 // Planned is what a step planned.
+// TeamReviewer is a step whose plan takes the operator's choice of Atlassian
+// team for a PagerDuty team. The team review asks it for the teams to choose
+// for.
+type TeamReviewer interface {
+	// TeamSubjects are the PagerDuty teams of in, each with what a plan from
+	// in proposes for it and the Atlassian teams it can be linked to.
+	TeamSubjects(ctx context.Context, in PlanInput) ([]review.TeamSubject, error)
+}
+
 type Planned struct {
 	// Items start with the step's name: "<step>/<id>", built from PagerDuty
 	// IDs, so the same object has the same key in every plan version. An

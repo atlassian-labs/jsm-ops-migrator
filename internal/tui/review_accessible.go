@@ -23,6 +23,7 @@ func accessibleReview(ctx context.Context, in io.Reader, out io.Writer, color bo
 		return err
 	}
 	choices := make([]ReviewChoice, len(r.Users))
+	words := r.words()
 	needs, reviewed := 0, false
 	for i, u := range r.Users {
 		choices[i] = startChoice(u)
@@ -31,15 +32,15 @@ func accessibleReview(ctx context.Context, in io.Reader, out io.Writer, color bo
 			needs++
 		}
 	}
-	if err := say(heading(r.Title, color), fmt.Sprintf("%s, %d need review.", plural(len(r.Users), "user"), needs), ""); err != nil {
+	if err := say(heading(r.Title, color), fmt.Sprintf("%s, %d need review.", plural(len(r.Users), words.Noun), needs), ""); err != nil {
 		return nil, false, err
 	}
-	scope, selected := []Option{{Key: "all", Label: "All " + plural(len(r.Users), "user")}, {Key: "none", Label: "None: go to the preview"}}, "all"
+	scope, selected := []Option{{Key: "all", Label: "All " + plural(len(r.Users), words.Noun)}, {Key: "none", Label: "None: go to the preview"}}, "all"
 	if needs > 0 {
-		scope = append([]Option{{Key: "review", Label: fmt.Sprintf("Only the %d who need review", needs)}}, scope...)
+		scope = append([]Option{{Key: "review", Label: fmt.Sprintf("Only the %d %s need review", needs, words.who())}}, scope...)
 		selected = "review"
 	}
-	which, err := ask.choose(ctx, "Which users do you want to go through?", scope, selected)
+	which, err := ask.choose(ctx, "Which "+words.Noun+"s do you want to go through?", scope, selected)
 	if err != nil {
 		return nil, false, canceled(err)
 	}
@@ -47,7 +48,7 @@ func accessibleReview(ctx context.Context, in io.Reader, out io.Writer, color bo
 		if which == "none" || (which == "review" && !u.NeedsReview) {
 			continue
 		}
-		lines := []string{"", fmt.Sprintf("User %d of %d: %s", i+1, len(r.Users), u.Email), u.Source, proposal(u)}
+		lines := []string{"", fmt.Sprintf("%s %d of %d: %s", strings.ToUpper(words.Noun[:1])+words.Noun[1:], i+1, len(r.Users), u.Email), u.Source, proposal(u, words.Target)}
 		if u.Reason != "" {
 			lines = append(lines, u.Reason)
 		}

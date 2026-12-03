@@ -111,6 +111,12 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 	if same, err := e.unchanged(ctx, latest, content, next); err != nil {
 		return PlanResult{}, err
 	} else if same {
+		// A version made before the count of undecided teams was kept gets
+		// it now: it is the same plan, so the count is this one's.
+		if _, err := e.Store.DB().ExecContext(ctx, `UPDATE plan_versions SET undecided_teams = ? WHERE version = ? AND undecided_teams IS NULL`,
+			p.UndecidedTeams(), latest.Version); err != nil {
+			return PlanResult{}, err
+		}
 		return PlanResult{Version: latest, Unchanged: true}, nil
 	}
 
@@ -141,9 +147,9 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		Dir: review.PlanDir(p.Version), Plan: p,
 	}
 	_, err = e.Store.DB().ExecContext(ctx, `INSERT INTO plan_versions(version, hash, content_hash, created_at,
-		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review, undecided_teams) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.Version, v.Hash, v.ContentHash, formatTime(v.CreatedAt), v.PagerDutyRead, v.JSMRead,
-		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings())
+		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings(), p.UndecidedTeams())
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -305,6 +311,53 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 func (v *PlanVersion) Blocked() error {
 	return messages.Blocked(fmt.Errorf("plan v%d has %s to fix first; see %s",
 		v.Version, messages.Quantity(v.Blockers, messages.Blocker), filepath.Join(store.ArtifactsDir, v.Dir, review.RiskQueueFile)))
+}
+
+// TeamSubjects are the PagerDuty teams plan version v was made for, as the
+// step that plans them shows them for review, from the reads v was built
+// from and the links as they are now. It returns none when no step takes
+// choices for teams. A plan with blockers is shown too: a choice for a team
+// may be what clears them.
+func (e *Engine) TeamSubjects(ctx context.Context, v *PlanVersion) ([]review.TeamSubject, error) {
+	if err := e.checkSteps(); err != nil {
+		return nil, err
+	}
+	// The reads of a plan that ran are older than what the run wrote, so
+	// the teams it created would be missing from the choices.
+	if r, err := e.Unfinished(ctx); err != nil {
+		return nil, err
+	} else if r != nil {
+		return nil, e.UnfinishedError(r)
+	}
+	if r, err := e.RunOf(ctx, v.Version); err != nil {
+		return nil, err
+	} else if r != nil {
+		return nil, fmt.Errorf("%w: plan v%d was applied in an earlier run; run '%s' to read what changed since, then choose", ErrApplied, v.Version, e.command("plan"))
+	}
+	var in PlanInput
+	for side, id := range map[review.Side]int64{review.PagerDuty: v.PagerDutyRead, review.JSM: v.JSMRead} {
+		read, err := discover.Open(ctx, e.Store, id)
+		if err != nil || !read.MatchesReaders(e.readers()) {
+			// A plan of another build, or one whose read is gone: its
+			// teams are not the ones a new plan would decide about.
+			return nil, messages.ValidationFailed(fmt.Errorf("plan v%d has no %s read this build can show; run '%s' again", v.Version, side, e.command("plan")))
+		}
+		if side == review.PagerDuty {
+			in.PagerDuty = read
+		} else {
+			in.JSM = read
+		}
+	}
+	var err error
+	if in.Mappings, err = e.mappings(ctx); err != nil {
+		return nil, err
+	}
+	for _, s := range e.Steps {
+		if r, ok := s.(TeamReviewer); ok {
+			return r.TeamSubjects(ctx, in)
+		}
+	}
+	return nil, nil
 }
 
 func (e *Engine) mappings(ctx context.Context) (Mappings, error) {

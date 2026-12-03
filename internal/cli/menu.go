@@ -20,6 +20,7 @@ const menuTitle = "JSM Ops Migrator"
 
 var menuItems = []tui.MenuItem{
 	{Key: "plan", Label: "Plan", Description: "read PagerDuty and JSM and build a new plan"},
+	{Key: "teams", Label: "Teams", Description: "choose the Atlassian team for each PagerDuty team"},
 	{Key: "review", Label: "Review", Description: "go through the plan's user mappings and approve them"},
 	{Key: "apply", Label: "Apply", Description: "write the confirmed plan to JSM Operations"},
 	{Key: "resume", Label: "Resume", Description: "continue an apply that was paused or interrupted"},
@@ -29,7 +30,7 @@ var menuItems = []tui.MenuItem{
 
 // menuCommands are the command lines of the actions that are not a command
 // of their own name.
-var menuCommands = map[string][]string{"review": {"plan", "review-mappings"}}
+var menuCommands = map[string][]string{"review": {"plan", "review-mappings"}, "teams": {"plan", "review-teams"}}
 
 // MenuState is what the menu shows about the workspace: the saved site and
 // organization, and whether every credential is available. The Run engine
@@ -52,7 +53,10 @@ type MenuState struct {
 type PlanStatus struct {
 	NeedsMappingApproval, LegacyMappingExport bool
 	Version, Changes, Blockers, Warnings      int
-	Dir                                       string // its review files
+	// UndecidedTeams is how many PagerDuty teams the plan leaves out until
+	// the operator chooses an Atlassian team for each.
+	UndecidedTeams int
+	Dir            string // its review files
 	// UnusableRead means apply would refuse the plan because other steps or
 	// read formats made the JSM read it was built from: nothing but a new
 	// plan gets past that, so nothing else is the next step.
@@ -254,7 +258,8 @@ func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *Me
 	if p := st.Plan; p != nil {
 		s.Plan = &PlanStatus{Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
 			Dir: filepath.Join(ws.ArtifactsDir(), p.Dir), NeedsMappingApproval: p.NeedsMappingApproval, LegacyMappingExport: p.LegacyMappingExport,
-			UnusableRead: s.stepFormats != "" && p.UnusableRead(s.stepFormats)}
+			UndecidedTeams: p.UndecidedTeams,
+			UnusableRead:   s.stepFormats != "" && p.UnusableRead(s.stepFormats)}
 	}
 	if r := st.Run; r != nil {
 		s.Run = &RunStatus{PlanVersion: r.PlanVersion, State: RunState(r.State), Written: r.Written, Total: r.Total,
@@ -327,6 +332,17 @@ func describeMenu(s MenuState) (lines []tui.Line, selected string) {
 	case p.LegacyMappingExport:
 		say(tui.Note, "Choose Plan to refresh the review files for this workspace.")
 		return lines, "plan"
+	case p.UndecidedTeams > 0:
+		// Before the user mappings: a choice takes a new plan, whose user
+		// mappings are approved anew.
+		without := "Apply"
+		if p.NeedsMappingApproval {
+			without = "Review"
+		}
+		say(tui.Note, fmt.Sprintf("Plan v%d leaves out %s until you choose an Atlassian team", p.Version, teamsWaiting(p.UndecidedTeams)),
+			"Choose Teams to pick one for each: saving builds the plan again",
+			"Or choose "+without+" to go on without them")
+		return lines, "teams"
 	case p.NeedsMappingApproval:
 		say(tui.Note, fmt.Sprintf("Plan v%d needs mapping approval", p.Version),
 			"Choose Review to go through the user mappings here",
@@ -365,6 +381,13 @@ func nextStep(s MenuState) (command, hint string) {
 		return "plan", run("plan") + fmt.Sprintf(" to build a new plan: plan v%d was made by another version of jsm-ops-migrator", p.Version)
 	case p.LegacyMappingExport:
 		return "plan", run("plan") + " to refresh the review files for this workspace"
+	case p.UndecidedTeams > 0:
+		without := *p
+		without.UndecidedTeams = 0
+		s.Plan = &without
+		_, otherwise := nextStep(s)
+		return "review-teams", fmt.Sprintf("%s to choose the Atlassian team for %s. To go on without them, %s",
+			run("plan review-teams"), teamsWaiting(p.UndecidedTeams), otherwise)
 	case p.NeedsMappingApproval:
 		return "review-mappings", fmt.Sprintf("%s to review the user mappings here, or edit %s and run '%s'",
 			run("plan review-mappings"), displayPath(filepath.Join(p.Dir, "mapping.csv")), s.command("plan approve-mappings"))
@@ -373,17 +396,33 @@ func nextStep(s MenuState) (command, hint string) {
 	}
 }
 
+// teamsWaiting names the teams a plan leaves out until the operator chooses.
+func teamsWaiting(n int) string {
+	if n == 1 {
+		return "1 PagerDuty team whose name is taken"
+	}
+	return fmt.Sprintf("%d PagerDuty teams whose names are taken", n)
+}
+
 // hintNext ends a command that a person ran on its own, and that worked,
 // with the next step, as the menu would show it. A command that failed says
 // what to do in its error, and a script knows its next step. A hint to run
 // the same command again would say nothing new, so it is left out: that is
 // what an apply gets that the operator answered no to.
 func (r *runner) hintNext(ctx context.Context) {
-	if r.ran == "" || !r.interactive() || r.global.output != string(OutputText) {
+	if r.ran == "" || r.ownNext || !r.interactive() || r.global.output != string(OutputText) {
 		return
 	}
 	s := r.menuState(ctx)
 	command, hint := nextStep(s)
+	if command == r.ran && s.Plan != nil && s.Plan.UndecidedTeams > 0 {
+		// The operator has just left these teams undecided, so what comes
+		// next is the step without them.
+		without := *s.Plan
+		without.UndecidedTeams = 0
+		s.Plan = &without
+		command, hint = nextStep(s)
+	}
 	if hint == "" || command == r.ran {
 		return
 	}

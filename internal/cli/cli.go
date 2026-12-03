@@ -312,6 +312,7 @@ type runner struct {
 	interrupts *interrupter
 	started    bool
 	ran        string // the command that ran, as its commandSpec names it
+	ownNext    bool   // that command says its next step itself
 	rendered   bool   // the wrapper already printed the command's error
 	summary    []string
 	failure    []string // the lines of the error that stopped the command
@@ -340,6 +341,9 @@ type commandSpec struct {
 	// absent, when set, is printed instead of an error when the workspace
 	// does not exist, and the command succeeds without running.
 	absent string
+	// ownNext is set for a command that ends by saying what to run next
+	// itself, where the workspace's state would name another step.
+	ownNext bool
 }
 
 var (
@@ -359,6 +363,7 @@ var specReviewMappings = commandSpec{name: "review-mappings", lock: true}
 func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		r.started, r.ran, r.flags = true, spec.name, cmd.Flags()
+		r.ownNext = spec.ownNext
 		r.interrupts.setGraceful(spec.graceful)
 
 		dir, err := r.workspaceDir()
