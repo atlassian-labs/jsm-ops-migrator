@@ -226,13 +226,13 @@ func (s *Step) checkTier(reviewed string) error {
 func (s *Step) targetForCreate(ctx context.Context, u identity, op contactWrite, deps run.Results) (*targetInventory, error) {
 	guard := deps["contacts/"+u.source+"/disable-new-alert"]
 	ownPatch := op.RuleID != "" && guard.State == review.Done && guard.JSM != nil && *guard.JSM == (review.Ref{Type: defaultRuleType, ID: op.RuleID})
-	return s.waitForTarget(ctx, u, func(target *targetInventory) bool { return ownPatch && target.AlertRuleEnabled[op.RuleID] })
+	return s.waitForTarget(ctx, u, true, func(target *targetInventory) bool { return ownPatch && target.AlertRuleEnabled[op.RuleID] })
 }
 
 // Read again only while an acknowledged write is missing from the list.
-func (s *Step) waitForTarget(ctx context.Context, u identity, waiting func(*targetInventory) bool) (*targetInventory, error) {
+func (s *Step) waitForTarget(ctx context.Context, u identity, sortedReminders bool, waiting func(*targetInventory) bool) (*targetInventory, error) {
 	for attempt := 0; ; attempt++ {
-		target, err := s.readTarget(ctx, u)
+		target, err := s.readRuleTarget(ctx, u, sortedReminders)
 		if err != nil || attempt == 3 || !waiting(target) {
 			return target, err
 		}
@@ -251,7 +251,7 @@ func (s *Step) disableDefault(ctx context.Context, u identity, it review.Item, o
 	if err != nil {
 		return run.Outcome{}, err
 	}
-	current, err := planUser(u, *source, *target, s.tier)
+	current, err := s.planUser(u, *source, *target)
 	if err != nil {
 		return run.Outcome{}, err
 	}

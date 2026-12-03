@@ -10,24 +10,32 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 )
 
-func planUser(u identity, src sourceInventory, dst targetInventory, tier string) (run.Planned, error) {
+func (s *Step) planUser(u identity, src sourceInventory, dst targetInventory) (run.Planned, error) {
+	tier := s.tier
 	key := "contacts/" + u.source
 	var items []review.Item
 	add := func(suffix string, action review.Action, text string) {
 		items = append(items, review.Item{Key: key + "/" + suffix, Action: action, Summary: text})
 	}
-	switch dst.RuleState {
-	case "custom":
+	preserve := s.preserveRules(u, dst)
+	switch {
+	case preserve:
 		if dst.protectedRuleID != "" {
 			add("rules", review.Manual, "Preserve the user's customized rules. The New Alert rule disabled by a previous run is still off. Check delivery before cutover.")
 		} else {
 			add("rules", review.Manual, "Preserve existing JSM rules. Adding an email or voice contact may add an immediate step to the default New Alert rule.")
 		}
-	case "defaults":
+	case dst.RuleState == "custom":
+		text := "This workspace began with empty or untouched JSM rules. Review each event's current settings in the notification rule plan."
+		if dst.protectedRuleID != "" {
+			text += " The New Alert rule disabled by this workspace is still off."
+		}
+		add("rules", review.Manual, text)
+	case dst.RuleState == "defaults":
 		add("rules", review.Manual, "Untouched JSM defaults. When replacing create-alert rules, disable the default New Alert rule before adding contacts. Review the proposed rules while disabled.")
-	case "protected":
+	case dst.RuleState == "protected":
 		add("rules", review.Manual, "A previous run disabled the default New Alert rule. Review the proposed rules before cutover.")
-	case "empty":
+	case dst.RuleState == "empty":
 		add("rules", review.Manual, "No existing JSM rules. Review the proposed disabled rules.")
 	}
 	var warnings []messages.Message
@@ -37,8 +45,8 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 	if src.StatusUnavailable {
 		add("status-updates", review.Skip, "The PagerDuty plan does not include status-update rules.")
 	}
-	items, usable, writes := planContacts(u, src, dst, tier, items)
-	replaceAlerts := dst.RuleState != "custom" && tier != "free" && slices.ContainsFunc(src.Rules, func(r rule) bool {
+	items, usable, writes := planContacts(u, src, dst, tier, preserve, items)
+	replaceAlerts := !preserve && dst.RuleState != "custom" && tier != "free" && slices.ContainsFunc(src.Rules, func(r rule) bool {
 		return (r.Kind == "high" || r.Kind == "low") && usable[r.ContactID]
 	})
 	var guard *review.Item
@@ -88,9 +96,11 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 		case r.Kind == "status-update":
 			action = review.Skip
 			why = "PagerDuty status-update rules have no JSM equivalent."
-		case dst.RuleState == "custom":
+		case preserve:
 			action = review.Skip
 			why = "Preserve the user's existing JSM rules."
+		case dst.RuleState == "custom":
+			why = "Review this event and any operator edits with plan --notification-rules."
 		case !usable[r.ContactID]:
 			action = review.Skip
 			why = "The referenced contact cannot be migrated."
@@ -131,8 +141,8 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 
 // Reserve limited contact slots for migratable rules. Keep the source ID
 // order within each group so a repeated preview makes the same choices.
-func contactsByRuleUse(src sourceInventory, ruleState, tier string) []contact {
-	if ruleState == "custom" {
+func contactsByRuleUse(src sourceInventory, tier string, preserveRules bool) []contact {
+	if preserveRules {
 		return src.Contacts
 	}
 	used := map[string]bool{}
@@ -174,12 +184,12 @@ type contactCandidate struct {
 }
 
 // Both plan modes use the same allocation order and skip decisions.
-func planContacts(u identity, src sourceInventory, dst targetInventory, tier string, items []review.Item) ([]review.Item, map[string]bool, []contactCandidate) {
+func planContacts(u identity, src sourceInventory, dst targetInventory, tier string, preserveRules bool, items []review.Item) ([]review.Item, map[string]bool, []contactCandidate) {
 	key := "contacts/" + u.source
 	usable := map[string]bool{}
 	proposed := map[string]map[string]string{}
 	var writes []contactCandidate
-	for _, c := range contactsByRuleUse(src, dst.RuleState, tier) {
+	for _, c := range contactsByRuleUse(src, tier, preserveRules) {
 		why := c.Skip
 		action := review.Skip
 		existing := dst.Existing[c.Method]

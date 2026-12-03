@@ -157,7 +157,7 @@ var (
 // Compare source and target destinations without keeping their values. The
 // workspace key and user scope prevent guessing a number or linking users.
 func (s *Step) match(user, method, address string) string {
-	hash := s.cipher.Fingerprint("contact/"+user+"/"+method, []byte(address))
+	hash := s.store.Cipher().Fingerprint("contact/"+user+"/"+method, []byte(address))
 	return hex.EncodeToString(hash[:])
 }
 func phoneKey(country, number string) string {

@@ -28,20 +28,21 @@ type ruleStep struct {
 }
 
 type ruleWrite struct {
-	User        string            `json:"user"`
-	Account     string            `json:"account"`
-	Tier        string            `json:"tier"`
-	Name        string            `json:"name"`
-	Event       string            `json:"event"`
-	Order       *int              `json:"order,omitempty"`
-	Times       []string          `json:"times,omitempty"`
-	Steps       []ruleStep        `json:"steps"`
-	Baseline    map[string]string `json:"baseline"`
-	EventOnly   bool              `json:"event_only,omitempty"`
-	Change      string            `json:"change,omitempty"`
-	Target      string            `json:"target,omitempty"`
-	Content     string            `json:"content,omitempty"`
-	ActiveRules map[string]string `json:"active_rules,omitempty"`
+	User            string            `json:"user"`
+	Account         string            `json:"account"`
+	Tier            string            `json:"tier"`
+	Name            string            `json:"name"`
+	Event           string            `json:"event"`
+	Order           *int              `json:"order,omitempty"`
+	Times           []string          `json:"times,omitempty"`
+	Steps           []ruleStep        `json:"steps"`
+	Baseline        map[string]string `json:"baseline"`
+	SortedReminders bool              `json:"sorted_reminders,omitempty"`
+	EventOnly       bool              `json:"event_only,omitempty"`
+	Change          string            `json:"change,omitempty"`
+	Target          string            `json:"target,omitempty"`
+	Content         string            `json:"content,omitempty"`
+	ActiveRules     map[string]string `json:"active_rules,omitempty"`
 }
 
 func ruleKey(user, slug string) string { return "contacts/" + user + "/notification-rule/" + slug }
@@ -64,7 +65,7 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 	var order []string
 	missing := map[string][]string{}
 	skipped := map[string]string{}
-	contactRows, _, _ := planContacts(u, src, dst, tier, nil)
+	contactRows, _, _ := planContacts(u, src, dst, tier, false, nil)
 	for _, row := range contactRows {
 		if row.Action == review.Skip {
 			skipped[strings.TrimPrefix(row.Key, prefix+"contact/")] = row.Summary
@@ -132,7 +133,7 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 			}
 			op := groups[slug]
 			if op == nil {
-				op = &ruleWrite{User: u.source, Account: u.target, Tier: tier, Name: name, Event: event, Order: position, Times: times, Baseline: dst.RuleDigests}
+				op = &ruleWrite{User: u.source, Account: u.target, Tier: tier, Name: name, Event: event, Order: position, Times: times, Baseline: dst.RuleDigests, SortedReminders: dst.SortedReminders}
 				groups[slug] = op
 				order = append(order, slug)
 			}
@@ -325,7 +326,7 @@ func (s *Step) applyRule(ctx context.Context, it review.Item, deps run.Results) 
 			return run.Outcome{}, errors.New("preceding rule has no confirmed target ID")
 		}
 	}
-	dst, err := s.waitForTarget(ctx, u, func(dst *targetInventory) bool {
+	dst, err := s.waitForTarget(ctx, u, op.SortedReminders, func(dst *targetInventory) bool {
 		for _, key := range it.DependsOn {
 			if _, ok := dst.Rules[deps[key].JSM.ID]; !ok {
 				return true
@@ -334,6 +335,9 @@ func (s *Step) applyRule(ctx context.Context, it review.Item, deps run.Results) 
 		return false
 	})
 	if err != nil {
+		return run.Outcome{}, err
+	}
+	if err := s.checkRuleEligibility(ctx, u, *dst); err != nil {
 		return run.Outcome{}, err
 	}
 	current, baseline := maps.Clone(dst.RuleDigests), maps.Clone(op.Baseline)
@@ -366,7 +370,7 @@ func (s *Step) lookupRule(ctx context.Context, it review.Item, deps run.Results)
 	if err != nil {
 		return run.Lookup{}, err
 	}
-	dst, err := s.readTarget(ctx, u)
+	dst, err := s.readRuleTarget(ctx, u, op.SortedReminders)
 	if err != nil {
 		return run.Lookup{}, err
 	}

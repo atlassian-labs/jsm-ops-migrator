@@ -24,7 +24,7 @@ func TestMappedUserPreview(t *testing.T) {
 	ctx := context.Background()
 	p := pdfake.New(t, "pd-key")
 	j := jsmfake.New(t, jsmfake.Account{CloudID: "cloud-1", Email: "admin@example.org", Token: "token"}, jsmfake.PageSize(1))
-	s := Step{pd: p.Client(), ops: ops.New(j.Client(), "cloud-1"), cipher: testkit.NewStore(t).Cipher(), tier: "standard"}
+	s := Step{pd: p.Client(), ops: ops.New(j.Client(), "cloud-1"), store: testkit.NewStore(t), tier: "standard"}
 	u := identity{"P1", "org:account"}
 	num := strings.Repeat("0", 8)
 	email := "personal@example.org"
@@ -103,7 +103,7 @@ func TestMappedUserPreview(t *testing.T) {
 
 func plannedItems(t *testing.T, src sourceInventory, dst targetInventory, tier string) []review.Item {
 	t.Helper()
-	p, err := planUser(identity{"P1", "org:account"}, src, dst, tier)
+	p, err := (&Step{tier: tier}).planUser(identity{"P1", "org:account"}, src, dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestPartialReadsAndChangedMappings(t *testing.T) {
 	st := testkit.NewStore(t)
 	p := pdfake.New(t, "pd-key")
 	j := jsmfake.New(t, jsmfake.Account{CloudID: "cloud-1", Email: "admin@example.org", Token: "token"})
-	s := &Step{pd: p.Client(), ops: ops.New(j.Client(), "cloud-1"), cipher: st.Cipher(), tier: "standard",
+	s := &Step{pd: p.Client(), ops: ops.New(j.Client(), "cloud-1"), store: st, tier: "standard",
 		users: []identity{{"P0", "unreadable"}, {"P1", "ready"}, {"P2", ""}, {"P3", "duplicate-rules"}}}
 	// P0 is denied and P1 can still be reviewed in the same plan.
 	p.Fail("/users/P0/contact_methods", pdfake.Fault{Status: 403})
@@ -202,7 +202,7 @@ func TestPartialReadsAndChangedMappings(t *testing.T) {
 }
 
 func TestContactEligibilityAndPlanLimits(t *testing.T) {
-	s := Step{cipher: testkit.NewStore(t).Cipher()}
+	s := Step{store: testkit.NewStore(t)}
 	for _, raw := range []pdContact{
 		{Type: "phone_contact_method", CountryCode: 1, Address: "***-last"},
 		{Type: "sms_contact_method", CountryCode: 1, Address: "123,4"},
