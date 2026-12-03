@@ -44,7 +44,9 @@ Open the version’s `plan.md`. On paid tiers, the staging plan groups High urge
 
 Apply the reviewed version to stage paid-tier rules disabled. If PagerDuty changes, a new staging plan can update the delivery steps on a disabled rule or re-create a deleted rule. Restaging keeps the rule’s current JSM name and conditions and replaces its steps with those shown in the plan. To keep steps you added in JSM, review them in the activation plan.
 
-A skipped contact has an omission reason. A rule waiting on a mapping names the contact to resolve. A customized JSM default or an unresolved rule can require manual review for that event. Other events can proceed.
+If the user already has customized JSM rules when migration begins, the contact preview, staging plan and activation plan all skip rule migration for that user. Renaming even one default, such as Acknowledged Alert, counts as customization. The workspace uses the JSM snapshot reviewed before its first contact or rule write, so a step JSM adds during contact creation does not change that decision.
+
+For users who started with empty or untouched rules, later edits are reviewed per event. On paid tiers, restaging shows the current delivery steps and reminders alongside their proposed replacements. Activation keeps the operator’s edits to staged rules. A skipped contact has an omission reason, and a rule waiting on a mapping names the contact to resolve.
 
 On Free, staging previews changes to the existing Schedule Start and Schedule End defaults. Handoff delivery continues with its current settings until you apply the activation plan. Each event gets the union of the mapped contacts and rounded advance times. Every listed contact receives every selected reminder. Free skips High and Low urgency.
 

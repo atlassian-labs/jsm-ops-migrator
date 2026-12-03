@@ -18,6 +18,7 @@ func TestReviewedHandoffAndCutover(t *testing.T) {
 			f.s.tier = tier
 			src.Rules = append(src.Rules, rule{"H2", "C1", "oncall", 1440})
 			rules := untouchedRules(t)
+			f.s.initialRules = map[identity]string{f.u: "defaults"}
 			oldGuard := "rule-create-alert"
 			receipts := map[review.Ref]review.Ref{}
 			mapped := func(pd review.Ref, kind string) (review.Ref, bool) {
@@ -211,14 +212,129 @@ func TestCutoverPhoneReadiness(t *testing.T) {
 	}
 }
 
+func TestCustomizedUserIsSkippedAcrossRulePlans(t *testing.T) {
+	f, src, _, mapped := stagedRuleFixture(t)
+	rules := untouchedRules(t)
+	for i := range rules {
+		if rules[i].ActionType == "acknowledged-alert" {
+			rules[i].Name = "My acknowledged alert"
+		}
+	}
+	f.j.Answer("GET", f.j.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": rules})
+	dst, err := f.s.readTarget(t.Context(), f.u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tier := range []string{"free", "standard"} {
+		f.s.tier = tier
+		contacts, err := f.s.planUser(f.u, src, *dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		itemFor(t, contacts, "rule/high/R1", review.Skip)
+		itemFor(t, contacts, "rule/both/H1", review.Skip)
+		for _, activate := range []bool{false, true} {
+			f.s.activate = activate
+			rows, err := f.s.planRules(f.u, src, *dst, mapped, nil)
+			if err != nil || len(rows) != 1 || rows[0].Action != review.Skip || !strings.Contains(rows[0].Summary, "Preserve") {
+				t.Fatalf("tier %s, activation %t: %+v, %v", tier, activate, rows, err)
+			}
+		}
+	}
+	// A pending plan from before this check could contain a create for this user.
+	items, err := planRuleGroups(f.u, src, *dst, "standard", mapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := itemFor(t, run.Planned{Items: items}, "notification-rule/high", review.Create)
+	if _, err := f.s.Apply(t.Context(), old, nil); err == nil || !strings.Contains(err.Error(), "customized JSM rules") || len(f.writes(t)) != 0 {
+		t.Fatalf("legacy plan: %v, writes %v", err, f.writes(t))
+	}
+}
+
+func TestReminderOrderBetweenPlanAndApply(t *testing.T) {
+	f, src, _, mappedContact := stagedRuleFixture(t)
+	f.s.initialRules = map[identity]string{f.u: "defaults"}
+	rules := untouchedRules(t)
+	staged := rules[slices.IndexFunc(rules, func(r opsRule) bool { return r.ActionType == "schedule-start" })]
+	staged.ID, staged.Name = "owned", "Edited reminders"
+	staged.Enabled = new(bool)
+	staged.NotificationTime = []string{"just-before", "1-day-ago"}
+	rules = append(rules, staged)
+	path := f.j.OpsPath("/v1/notification-rules")
+	serve := func() { f.j.Answer("GET", path, 200, map[string]any{"values": rules}) }
+	serve()
+	dst, err := f.s.readTarget(t.Context(), f.u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapped := func(pd review.Ref, kind string) (review.Ref, bool) {
+		if kind == notificationRuleType && pd.ID == "P1/schedule-start-H1" {
+			return review.Ref{Type: kind, ID: "owned"}, true
+		}
+		return mappedContact(pd, kind)
+	}
+	plan := func(activate bool, dst *targetInventory) run.Planned {
+		t.Helper()
+		f.s.activate = activate
+		items, err := f.s.planRules(f.u, src, *dst, mapped, map[string]string{"owned": "schedule-start-H1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.Planned{Items: items}
+	}
+	staging := plan(false, dst)
+	create := itemFor(t, staging, "notification-rule/high", review.Create)
+	restage := itemFor(t, staging, "notification-rule/schedule-start-H1", review.Update)
+	if !strings.Contains(restage.Summary, "Current reminder times: 1-day-ago, just-before.") ||
+		!strings.Contains(restage.Summary, "Reminder times: 15-minutes-ago.") {
+		t.Fatal(restage.Summary)
+	}
+	activate := itemFor(t, plan(true, dst), "notification-rule/schedule-start-H1", review.Update)
+	f.j.Answer("POST", path, 201, map[string]string{"id": "high"})
+	f.j.Answer("PATCH", path+"/owned", 200, map[string]any{})
+	legacy, err := f.s.readRuleTarget(t.Context(), f.u, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := itemFor(t, plan(true, legacy), "notification-rule/schedule-start-H1", review.Update)
+	if strings.Contains(string(old.Payload), "sorted_reminders") {
+		t.Fatal("expected a plan in the previous fingerprint format")
+	}
+	if _, err := f.s.Apply(t.Context(), old, nil); err != nil {
+		t.Fatalf("previously reviewed reminders with their original order: %v", err)
+	}
+	slices.Reverse(staged.NotificationTime)
+	serve()
+	for _, it := range []review.Item{create, activate} {
+		if _, err := f.s.Apply(t.Context(), it, nil); err != nil {
+			t.Fatalf("reordered reminders blocked %s: %v", it.Key, err)
+		}
+	}
+	staged.NotificationTime[0] = "1-hour-ago"
+	serve()
+	for _, it := range []review.Item{create, activate} {
+		if _, err := f.s.Apply(t.Context(), it, nil); err == nil {
+			t.Fatalf("changed reminders allowed %s", it.Key)
+		}
+	}
+	if n := len(f.writes(t)); n != 3 {
+		t.Fatalf("got %d writes, want 3", n)
+	}
+}
+
 func TestRestageAndActivateEditedRule(t *testing.T) {
 	f, src, _, contacts := stagedRuleFixture(t)
+	f.s.initialRules = map[identity]string{f.u: "defaults"}
 	rules := untouchedRules(t)
 	old := untouchedRules(t)[0]
 	old.ID, old.Name = "owned", "Operator name"
 	old.Criteria.Type, old.Criteria.Query = "advanced-query", "priority:P1"
 	off := false
 	old.Enabled = &off
+	push := old.Steps[0]
+	push.Contact.Method, push.Contact.To = "push", "private-device"
+	old.Steps = append(old.Steps, push)
 	src.Rules = []rule{{"R1", "C1", "high", 5}}
 	path := f.j.OpsPath("/v1/notification-rules")
 	owned := map[string]string{"owned": "high"}
@@ -247,6 +363,14 @@ func TestRestageAndActivateEditedRule(t *testing.T) {
 	}
 	rules = append(rules, old)
 	restage := itemFor(t, plan(rules), "notification-rule/high", review.Update)
+	for _, detail := range []string{"Current steps: primary after 0 min, operator-added JSM contact after 0 min.", "Proposed delivery:", "email C1 after 5 min"} {
+		if !strings.Contains(restage.Summary, detail) {
+			t.Fatalf("restaging preview omits %q: %s", detail, restage.Summary)
+		}
+	}
+	if strings.Contains(restage.Summary, push.Contact.To) || strings.Contains(restage.Summary, old.Steps[0].Contact.To) {
+		t.Fatal("restaging preview exposed a contact destination")
+	}
 	f.j.Answer("PATCH", path+"/owned", 200, map[string]any{})
 	if _, err := f.s.Apply(t.Context(), restage, nil); err != nil {
 		t.Fatal(err)
@@ -292,6 +416,7 @@ func TestRestageAndActivateEditedRule(t *testing.T) {
 
 func TestEventSpecificCutoverAndGuardRecovery(t *testing.T) {
 	f, src, _, mapped := stagedRuleFixture(t)
+	f.s.initialRules = map[identity]string{f.u: "defaults"}
 	defaults := untouchedRules(t)
 	for i, r := range defaults {
 		if r.ActionType == "create-alert" {

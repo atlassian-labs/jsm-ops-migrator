@@ -20,6 +20,21 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/pdfake"
 )
 
+func (f contactFixture) engine(t *testing.T) *run.Engine {
+	t.Helper()
+	ws, err := store.OpenWorkspace(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(t.Context(), ws, testkit.NewMemoryKeyProvider(), store.OpenCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f.s.store = st
+	return &run.Engine{Store: st, Workspace: ws, Steps: []run.Step{f.s}, Accounts: map[review.Side]review.MigrationAccount{review.PagerDuty: {ID: "example.pagerduty.com"}, review.JSM: {ID: "cloud", OrgID: "org"}}}
+}
+
 func TestGuardRecoveryInRecordedRun(t *testing.T) {
 	ctx := t.Context()
 	raw := pdContact{ID: "C1", Type: "email_contact_method", Address: "secondary@example.org"}
@@ -27,17 +42,7 @@ func TestGuardRecoveryInRecordedRun(t *testing.T) {
 	f.defaultRules(t, true)
 	f.p.List("/services", "services", []any{})
 	f.p.Answer("/users/P1/notification_rules", map[string]any{"notification_rules": []any{map[string]any{"id": "R1", "type": "assignment_notification_rule", "urgency": "high", "start_delay_in_minutes": 0, "contact_method": map[string]string{"id": "C1"}}}})
-	ws, err := store.OpenWorkspace(t.TempDir(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(ctx, ws, testkit.NewMemoryKeyProvider(), store.OpenCreate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	f.s.cipher = st.Cipher()
-	e := run.Engine{Store: st, Workspace: ws, Steps: []run.Step{f.s}, Accounts: map[review.Side]review.MigrationAccount{review.PagerDuty: {ID: "example.pagerduty.com"}, review.JSM: {ID: "cloud", OrgID: "org"}}}
+	e := f.engine(t)
 	pdRead, err := e.Read(ctx, review.PagerDuty)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +97,7 @@ func TestGuardRecoveryInRecordedRun(t *testing.T) {
 	if len(writes) != 2 || writes[0].Method != "PATCH" || writes[1].Method != "POST" || writes[1].Query.Get("addToDefaultRule") != "false" || res.Record.Counts().Failed != 1 {
 		t.Fatalf("expected one PATCH and one rejected POST: %v, %+v", writes, res.Record.Counts())
 	}
-	report, err := os.ReadFile(filepath.Join(ws.ArtifactsDir(), res.Info.Record))
+	report, err := os.ReadFile(filepath.Join(e.Workspace.ArtifactsDir(), res.Info.Record))
 	if err != nil || !strings.Contains(string(report), "All dependent contact creates failed") || !strings.Contains(string(report), "PagerDuty user P1") {
 		t.Fatalf("missing recovery task in run report: %v, %s", err, report)
 	}
@@ -109,11 +114,83 @@ func TestGuardRecoveryInRecordedRun(t *testing.T) {
 	}
 	next := plan()
 	rows := run.Planned{Items: next.Plan.Items}
-	checkRows(t, rows.Items, map[string]string{"rules": "still off", "rule/high/R1": "Preserve"})
+	checkRows(t, rows.Items, map[string]string{"rules": "still off", "rule/high/R1": "Review this event"})
 	create := itemFor(t, rows, "contact/C1", review.Create)
 	op, _, err := f.s.operation(create)
 	if err != nil || !op.ReplaceAlerts || op.RuleID != ruleID || len(create.DependsOn) != 0 {
 		t.Fatalf("replan lost previous guard: %+v, %v", op, err)
+	}
+}
+
+func TestFreeHandoffUsesRuleStateBeforeContactCreation(t *testing.T) {
+	for _, before := range []string{"defaults", "custom"} {
+		t.Run(before, func(t *testing.T) {
+			ctx := t.Context()
+			email := pdContact{ID: "C1", Type: "email_contact_method", Address: "secondary@example.org"}
+			f := newContactFixture(t, email)
+			e := f.engine(t)
+			f.s.tier = "free"
+			f.p.List("/services", "services", []any{})
+			f.p.Answer("/users/P1/oncall_handoff_notification_rules", map[string]any{"oncall_handoff_notification_rules": []any{
+				map[string]any{"id": "H1", "handoff_type": "oncall", "notify_advance_in_minutes": 60, "contact_method": map[string]string{"id": email.ID}},
+			}})
+			path := f.j.OpsPath("/v1/notification-rules")
+			rules := untouchedRules(t)
+			if before == "custom" {
+				for i := range rules {
+					if rules[i].ActionType == "acknowledged-alert" {
+						rules[i].Name = "Operator name"
+					}
+				}
+			}
+			f.j.Answer("GET", path, 200, map[string]any{"values": rules})
+			pdRead, err := e.Read(ctx, review.PagerDuty)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := func() *run.PlanVersion {
+				t.Helper()
+				jsmRead, err := e.Read(ctx, review.JSM)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := e.Plan(ctx, pdRead, jsmRead)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result.Version
+			}
+			v := plan()
+			f.j.Answer("POST", f.j.OpsPath("/v1/users/contacts"), 201, map[string]any{"data": map[string]string{"id": "added"}})
+			confirm := review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, Via: review.ViaFile, AccountID: "operator", At: time.Now(),
+				Accepted: []review.Accepted{{ID: "contacts/P1/contact/C1/default_contact_step", Reason: "Reviewed the new contact step"}}}
+			res, err := e.Apply(ctx, v, confirm)
+			if err != nil || res.Record.Counts().Failed != 0 || len(f.writes(t)) != 1 {
+				t.Fatalf("contact creation: %v, writes: %v", err, f.writes(t))
+			}
+
+			// Both accounts now look the same, including the step JSM added.
+			rules = untouchedRules(t)
+			for i := range rules {
+				if rules[i].ActionType == "create-alert" {
+					added := rules[i].Steps[0]
+					added.Contact.To = email.Address
+					rules[i].Steps = append(rules[i].Steps, added)
+				}
+			}
+			f.j.Answer("GET", path, 200, map[string]any{"values": rules})
+			f.target(map[string]any{"id": "added", "method": "email", "to": email.Address})
+			f.s.activate = true
+			next := plan()
+			if before == "custom" {
+				itemFor(t, run.Planned{Items: next.Plan.Items}, "rules", review.Skip)
+				if next.Calls != 0 {
+					t.Fatalf("customized user has %d planned writes", next.Calls)
+				}
+			} else {
+				itemFor(t, run.Planned{Items: next.Plan.Items}, "notification-rule/schedule-start", review.Update)
+			}
+		})
 	}
 }
 

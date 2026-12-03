@@ -14,6 +14,7 @@ import (
 
 type targetInventory struct {
 	RuleState        string
+	SortedReminders  bool
 	HasPrimaryEmail  bool
 	NewAlertID       string
 	AlertRuleEnabled map[string]bool
@@ -115,6 +116,12 @@ func defaultContents(r opsRule, primary string) bool {
 }
 
 func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, error) {
+	return s.readRuleTarget(ctx, u, true)
+}
+
+// Older saved plans hashed reminders in wire order. Use the same format as
+// the reviewed snapshot when applying or reconciling one of those plans.
+func (s *Step) readRuleTarget(ctx context.Context, u identity, sortedReminders bool) (*targetInventory, error) {
 	if strings.TrimSpace(u.target) == "" {
 		return nil, errors.New("verified mapping has no target account ID")
 	}
@@ -127,7 +134,7 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 	if err != nil {
 		return nil, err
 	}
-	out := &targetInventory{Existing: map[string][]existingContact{}, AlertRuleEnabled: states}
+	out := &targetInventory{Existing: map[string][]existingContact{}, AlertRuleEnabled: states, SortedReminders: sortedReminders}
 	primary := ""
 	for _, c := range contacts {
 		var value string
@@ -167,6 +174,10 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 		}
 		// Inserting a rule can renumber its siblings. Exclude it from the content fingerprint.
 		r.Order = nil
+		if sortedReminders {
+			// Reminder order can vary between GETs. Delivery step order matters.
+			slices.Sort(r.NotificationTime)
+		}
 		hash, err := s.ruleDigest(u, r)
 		if err != nil {
 			return nil, err
@@ -242,6 +253,6 @@ func (s *Step) ruleDigest(u identity, r opsRule) (string, error) {
 	if err != nil {
 		return "", errors.New("could not compare notification rule")
 	}
-	digest := s.cipher.Fingerprint("notification-rule/"+u.source, data)
+	digest := s.store.Cipher().Fingerprint("notification-rule/"+u.source, data)
 	return fmt.Sprintf("%x", digest), nil
 }

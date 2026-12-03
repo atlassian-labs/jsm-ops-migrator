@@ -31,6 +31,7 @@ func stagedRuleFixture(t *testing.T) (contactFixture, sourceInventory, *targetIn
 
 func TestStagePaidRulesAndReconcile(t *testing.T) {
 	f, src, dst, mapped := stagedRuleFixture(t)
+	f.s.initialRules = map[identity]string{f.u: dst.RuleState}
 	items, err := planRuleGroups(f.u, src, *dst, "standard", mapped)
 	if err != nil || len(items) != 4 {
 		t.Fatalf("items %d: %v", len(items), err)

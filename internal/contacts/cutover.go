@@ -30,6 +30,30 @@ type deliveryStep struct {
 	Minutes int
 }
 
+func (v ruleView) deliverySummary(dst targetInventory) string {
+	var steps []string
+	for _, step := range v.Steps {
+		// Older snapshots can contain a push contact ID. Show only IDs
+		// present in the inventory of supported email, SMS and voice contacts.
+		label := "operator-added JSM contact"
+		for _, contacts := range dst.Existing {
+			if slices.ContainsFunc(contacts, func(c existingContact) bool { return c.ID == step.Target }) {
+				label = step.Target
+				break
+			}
+		}
+		steps = append(steps, fmt.Sprintf("%s after %d min", label, step.Minutes))
+	}
+	summary := "Current steps: none."
+	if len(steps) != 0 {
+		summary = "Current steps: " + strings.Join(steps, ", ") + "."
+	}
+	if len(v.Times) != 0 {
+		summary += " Current reminder times: " + strings.Join(v.Times, ", ") + "."
+	}
+	return summary
+}
+
 func summarizeRule(r opsRule, primary string, contacts []opsContact) ruleView {
 	v := ruleView{Event: r.ActionType, Enabled: r.Enabled, Default: defaultContents(r, primary), Ready: len(r.Steps) > 0, Times: slices.Clone(r.NotificationTime)}
 	if (r.ActionType == "schedule-start" || r.ActionType == "schedule-end") && r.Name == defaultNames[r.ActionType] {
@@ -102,12 +126,34 @@ func (op ruleWrite) matchesDelivery(v ruleView) bool {
 
 type findMapping func(review.Ref, string) (review.Ref, bool)
 
+func (s *Step) preserveRules(u identity, dst targetInventory) bool {
+	state := s.initialRules[u]
+	if state == "" {
+		state = dst.RuleState
+	}
+	return state != "empty" && state != "defaults" && state != "protected"
+}
+
+// Older reviewed plans can contain writes for a user who should have been skipped.
+func (s *Step) checkRuleEligibility(ctx context.Context, u identity, dst targetInventory) error {
+	if err := s.loadInitialRules(ctx, u); err != nil {
+		return err
+	}
+	if s.preserveRules(u, dst) {
+		return errors.New("this user had customized JSM rules before migration; preserve them and review a fresh plan")
+	}
+	return nil
+}
+
 func (s *Step) planRules(u identity, src sourceInventory, dst targetInventory, mapped findMapping, owned map[string]string) ([]review.Item, error) {
 	if dst.Rules == nil {
 		return []review.Item{{Key: "contacts/" + u.source + "/rules", Action: review.Manual, Summary: "Refresh JSM with plan " + s.planFlag() + " --only jsm before continuing."}}, nil
 	}
-	// A user's customization only protects the event it belongs to. A receipt
-	// still identifies a staged rule after a rename or removal at the source.
+	if s.preserveRules(u, dst) {
+		return []review.Item{{Key: "contacts/" + u.source + "/rules", Action: review.Skip, Summary: "Preserve the user's existing JSM rules. Review this user's notification settings manually."}}, nil
+	}
+	// Once an eligible migration begins, edits protect the affected event.
+	// A receipt still identifies a staged rule after a rename or removal at the source.
 	protected := map[string]bool{}
 	defaults := map[string]bool{}
 	for id, v := range dst.Rules {
@@ -171,7 +217,9 @@ func (s *Step) planRules(u identity, src sourceInventory, dst targetInventory, m
 				continue
 			}
 			op.Change, op.Target, op.Content = "restage", ref.ID, v.Content
-			rows[i], err = editItem(row.Key, *row.PagerDuty, op, prior, "Replace the disabled rule's delivery steps and keep its name and conditions. "+strings.TrimPrefix(row.Summary, "Create disabled rule "))
+			summary := "Replace the disabled rule's delivery steps and keep its name and conditions. " + v.deliverySummary(dst) +
+				" Proposed delivery: " + strings.TrimPrefix(row.Summary, "Create disabled rule ")
+			rows[i], err = editItem(row.Key, *row.PagerDuty, op, prior, summary)
 			if err != nil {
 				return nil, err
 			}
@@ -276,22 +324,7 @@ func planActivation(u identity, dst targetInventory, rows []review.Item, mapped 
 				continue
 			}
 			if !op.matchesDelivery(v) {
-				details := make([]string, 0, len(v.Steps))
-				for _, step := range v.Steps {
-					label := "operator-added JSM contact"
-					for _, contacts := range dst.Existing {
-						if slices.ContainsFunc(contacts, func(c existingContact) bool { return c.ID == step.Target }) {
-							label = step.Target
-							break
-						}
-					}
-					details = append(details, fmt.Sprintf("%s after %d min", label, step.Minutes))
-				}
-				summary += " JSM delivery differs from PagerDuty. Current steps: " + strings.Join(details, ", ") + "."
-				if len(v.Times) > 0 {
-					summary += " Reminder times: " + strings.Join(v.Times, ", ") + "."
-				}
-				summary += " To use the source settings, stage again first."
+				summary += " JSM delivery differs from PagerDuty. " + v.deliverySummary(dst) + " To use the source settings, stage again first."
 			}
 			op.Change, op.Target, op.Content, op.Order = "activate", ref.ID, v.Content, nil
 		}
@@ -313,7 +346,7 @@ func planActivation(u identity, dst targetInventory, rows []review.Item, mapped 
 		if id == "" || v.Enabled == nil || (!guard && (tier == "free" || len(active[event]) == 0 || !v.Default || incomplete[event])) {
 			continue
 		}
-		op := ruleWrite{User: u.source, Account: u.target, Tier: tier, Name: defaultNames[event], Event: event, Target: id, Content: v.Content, Baseline: dst.RuleDigests, ActiveRules: active[event]}
+		op := ruleWrite{User: u.source, Account: u.target, Tier: tier, Name: defaultNames[event], Event: event, Target: id, Content: v.Content, Baseline: dst.RuleDigests, ActiveRules: active[event], SortedReminders: dst.SortedReminders}
 		slug, summary := "retire-"+event, "Disable the default "+op.Name+" after confirming its replacements are active."
 		op.Change = "retire"
 		if event == "create-alert" {
@@ -382,7 +415,7 @@ func (s *Step) editState(ctx context.Context, it review.Item, deps run.Results) 
 	if err = s.checkTier(op.Tier); err != nil {
 		return op, nil, v, err
 	}
-	dst, err := s.waitForTarget(ctx, u, func(dst *targetInventory) bool {
+	dst, err := s.waitForTarget(ctx, u, op.SortedReminders, func(dst *targetInventory) bool {
 		for _, key := range it.DependsOn {
 			d := deps[key]
 			if d.State != review.Done || d.JSM == nil {
@@ -411,6 +444,9 @@ func (s *Step) editState(ctx context.Context, it review.Item, deps run.Results) 
 func (s *Step) applyRuleEdit(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {
 	op, dst, v, err := s.editState(ctx, it, deps)
 	if err != nil {
+		return run.Outcome{}, err
+	}
+	if err := s.checkRuleEligibility(ctx, identity{op.User, op.Account}, *dst); err != nil {
 		return run.Outcome{}, err
 	}
 	current := maps.Clone(dst.RuleDigests)
