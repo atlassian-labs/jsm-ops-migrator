@@ -1200,3 +1200,46 @@ func TestBeforeIsTheEarlierVersionOfTheSameHistory(t *testing.T) {
 		t.Errorf("a version the workspace does not have: %v", err)
 	}
 }
+
+// A plan version keeps what it was made with, sealed with it, so a new
+// plan asked for from its review repeats it. A plan that came to the same
+// keeps its version and takes the settings it was made with last, and a
+// version the engine was given none for has none.
+func TestAPlanVersionKeepsWhatItWasMadeWith(t *testing.T) {
+	w := newWorkspace(t)
+	s := newStep("teams", &remote{objects: map[string]int{}})
+	s.plan = teamsPlan("T1", "T2")
+	e := w.engine(s)
+	if first := w.plan(e); first.Version.MadeWith != nil {
+		t.Fatalf("a plan the engine had no settings for: %+v", first.Version.MadeWith)
+	}
+
+	with := run.PlanSettings{UserProvisioning: "non-scim", IncludeStakeholders: "P4,P9", Only: "jsm", Kind: "notification-rules"}
+	e.Settings = &with
+	same := w.plan(e)
+	if !same.Unchanged || same.Version.Version != 1 || same.Version.MadeWith == nil || *same.Version.MadeWith != with {
+		t.Fatalf("the same plan made with settings: %+v, %+v", same, same.Version.MadeWith)
+	}
+	kept, err := e.Version(context.Background(), 1)
+	if err != nil || kept.MadeWith == nil || *kept.MadeWith != with {
+		t.Fatalf("v1 read back: %+v, %v", kept, err)
+	}
+
+	// A new version has its own, and the one before keeps what it had.
+	s.plan = teamsPlan("T1", "T2", "T3")
+	other := run.PlanSettings{UserProvisioning: "scim"}
+	e.Settings = &other
+	next := w.plan(e)
+	if next.Unchanged || next.Version.Version != 2 || next.Version.MadeWith == nil || *next.Version.MadeWith != other {
+		t.Fatalf("a new version: %+v, %+v", next, next.Version.MadeWith)
+	}
+	if kept, err = e.Version(context.Background(), 1); err != nil || kept.MadeWith == nil || *kept.MadeWith != with {
+		t.Errorf("v1 after v2 was made: %+v, %v", kept, err)
+	}
+	// They are sealed: what the column holds is not the settings in clear.
+	var column []byte
+	if err := w.st.DB().QueryRowContext(context.Background(), `SELECT made_with FROM plan_versions WHERE version = 1`).Scan(&column); err != nil ||
+		len(column) == 0 || bytes.Contains(column, []byte("P4")) || bytes.Contains(column, []byte("non-scim")) {
+		t.Errorf("the column of v1: %v, %q", err, column)
+	}
+}

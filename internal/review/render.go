@@ -119,7 +119,7 @@ func RenderPlan(p Plan) []byte {
 
 var classIntro = map[messages.Class]string{
 	messages.Blocker:     "These must be fixed before `apply` can run. Fix each one, then run `plan` again.",
-	messages.Warning:     "`apply` runs only after each of these is accepted, with a reason: in its prompt, or in an acceptance file (`acceptance-template.yaml` lists every ID).",
+	messages.Warning:     "`apply` runs only after each of these is accepted, with a reason: in `review`, in its own prompt, or in an acceptance file (`acceptance-template.yaml` lists every ID).",
 	messages.ManualTask:  "Do these by hand.",
 	messages.Information: "Nothing to do.",
 }

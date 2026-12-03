@@ -113,6 +113,19 @@ func givenSettings(flags *pflag.FlagSet) map[string]bool {
 	return out
 }
 
+// flaggedSettings are the settings this run sets with a flag: what the
+// operator said on this very command, which the environment and the saved
+// settings are not.
+func flaggedSettings(flags *pflag.FlagSet) map[string]bool {
+	out := map[string]bool{}
+	for _, k := range configKeys {
+		if f := flags.Lookup(k.flag); f != nil && f.Changed {
+			out[k.key] = true
+		}
+	}
+	return out
+}
+
 // PagerDuty regions, as pagerduty_region names them.
 const (
 	regionUS = "us"

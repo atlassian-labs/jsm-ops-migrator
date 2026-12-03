@@ -20,7 +20,7 @@ const menuTitle = "JSM Ops Migrator"
 
 var menuItems = []tui.MenuItem{
 	{Key: "plan", Label: "Plan", Description: "read PagerDuty and JSM and build a new plan"},
-	{Key: "review", Label: "Review", Description: "read the plan and decide its user mappings"},
+	{Key: "review", Label: "Review", Description: "read the plan, decide its user mappings and accept its warnings"},
 	{Key: "apply", Label: "Apply", Description: "write the confirmed plan to JSM Operations"},
 	{Key: "resume", Label: "Resume", Description: "continue an apply that was paused or interrupted"},
 	{Key: "pause", Label: "Pause", Description: "stop an apply running in another window after its current write"},
@@ -49,7 +49,16 @@ type PlanStatus struct {
 	NeedsMappingApproval, LegacyMappingExport bool
 	ContactPreview                            bool
 	Version, Changes, Blockers, Warnings      int
-	Dir                                       string // its review files
+	// Accepted is how many of the warnings have a reason in the plan's
+	// acceptance file, which the review writes and apply reads, counted as
+	// the review shows them: a file apply would refuse accepts none.
+	Accepted int
+	// Acceptance says what apply would stop at in that file before it asks
+	// anything, engine.AcceptanceMissing or engine.AcceptanceRefused, and
+	// nothing for a file it takes. Apply needs the file for a plan without
+	// a warning too.
+	Acceptance string
+	Dir        string // its review files
 	// UnusableRead means apply would refuse the plan because other steps or
 	// read formats made the JSM read it was built from: nothing but a new
 	// plan gets past that, so nothing else is the next step.
@@ -119,6 +128,17 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 		var captured bytes.Buffer
 		code, ran := executeOnce(ctx, append(slices.Clone(args), choice), stdin,
 			tui.Tee(stdout, &captured), tui.Tee(stderr, &captured), opts, b, h)
+		// What the operator asked for on the way out of the action's screen
+		// runs before the menu comes back, and is what the menu then shows
+		// the result of.
+		// It gets the global flags the action ran with, which are the
+		// menu's and, after a plan the review asked for, that plan's too.
+		for len(ran.next) > 0 {
+			choice = ran.next[0]
+			captured.Reset()
+			code, ran = executeOnce(ctx, append(slices.Clone(ran.globals), ran.next...), stdin,
+				tui.Tee(stdout, &captured), tui.Tee(stderr, &captured), opts, b, h)
+		}
 		last = lastResult(choice, code, ran.unfinished, ran.summary, ran.failure, captured.String())
 	}
 }
@@ -259,12 +279,16 @@ func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *Me
 		s.Plan = &PlanStatus{ContactPreview: preview, Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
 			Dir: filepath.Join(ws.ArtifactsDir(), p.Dir), NeedsMappingApproval: p.NeedsMappingApproval, LegacyMappingExport: p.LegacyMappingExport,
 			UnusableRead: s.stepFormats != "" && p.UnusableRead(s.stepFormats, s.contactStepFormats)}
+		s.Plan.Accepted, s.Plan.Acceptance = p.AcceptedWarnings(ws), p.AcceptanceProblem(ws)
 	}
 	if r := st.Run; r != nil {
 		s.Run = &RunStatus{PlanVersion: r.PlanVersion, State: RunState(r.State), Written: r.Written, Total: r.Total,
 			Failed: r.Failed, Record: filepath.Join(ws.ArtifactsDir(), r.Record)}
 	}
 }
+
+// toAccept is how many warnings of the plan have no reason yet.
+func (p *PlanStatus) toAccept() int { return max(p.Warnings-p.Accepted, 0) }
 
 // describeMenu turns the state into the lines above the menu and the action
 // the cursor starts on: always the next step. A line's tone says what it is:
@@ -312,12 +336,16 @@ func describeMenu(s MenuState) (lines []tui.Line, selected string) {
 	case p == nil:
 		say(tui.Note, "Next: choose Plan to read PagerDuty and JSM")
 		return lines, "plan"
+	case p.ContactPreview && p.Blockers > 0:
+		say(tui.Note, fmt.Sprintf("Read-only contact preview v%d", p.Version),
+			fmt.Sprintf("Choose Review to read what is missing, then refresh it with '%s'", s.command("plan --contacts")))
+		return lines, "review"
 	case p.ContactPreview:
-		say(tui.Note, fmt.Sprintf("Read-only contact preview v%d", p.Version), previewHint(s, p))
-		return lines, "plan"
+		say(tui.Note, fmt.Sprintf("Read-only contact preview v%d", p.Version), "Choose Review to read its contact and notification rule proposals")
+		return lines, "review"
 	case p.Blockers > 0:
 		say(tui.Bad, fmt.Sprintf("Plan v%d has %s to fix first", p.Version, count(p.Blockers, "blocker")),
-			"See "+displayPath(filepath.Join(p.Dir, "risk-queue.md"))+", then choose Plan again")
+			"Choose Review to read what to fix, then Plan again")
 		return lines, "plan"
 	case run != nil && run.State == RunCompleted && run.PlanVersion == p.Version:
 		tone := tui.Good
@@ -335,27 +363,42 @@ func describeMenu(s MenuState) (lines []tui.Line, selected string) {
 		say(tui.Note, "Choose Plan to refresh the review files for this workspace.")
 		return lines, "plan"
 	case p.NeedsMappingApproval:
-		say(tui.Note, fmt.Sprintf("Plan v%d needs mapping approval", p.Version),
-			"Choose Review to go through the user mappings here",
-			fmt.Sprintf("Or edit %s, quit the menu and run '%s'",
-				displayPath(filepath.Join(p.Dir, "mapping.csv")), s.command("plan approve-mappings")))
+		say(tui.Note, fmt.Sprintf("Plan v%d needs mapping approval", p.Version), "Choose Review to decide the user mappings")
+		return lines, "review"
+	case p.toAccept() > 0:
+		say(tui.Note, fmt.Sprintf("Plan v%d is ready: %s, %s to accept", p.Version, count(p.Changes, "change"), count(p.toAccept(), "warning")),
+			"Choose Review to read it and accept "+its(p.toAccept(), "warning")+", then Apply")
+		return lines, "review"
+	case p.Acceptance != "":
+		// Apply would stop at the file before its question. The review
+		// writes it anew, which a new plan would need new decisions for.
+		say(tui.Caution, fmt.Sprintf("Plan v%d is ready: %s, but %s", p.Version, count(p.Changes, "change"), acceptanceWords[p.Acceptance]),
+			"Choose Review to write the file anew, then Apply")
 		return lines, "review"
 	default:
-		say(tui.Note, fmt.Sprintf("Plan v%d is ready: %s, %s to accept", p.Version, count(p.Changes, "change"), count(p.Warnings, "warning")),
-			"Review "+displayPath(filepath.Join(p.Dir, "plan.md"))+", then choose Apply")
+		say(tui.Note, fmt.Sprintf("Plan v%d is ready: %s", p.Version, count(p.Changes, "change")),
+			"Choose Apply to run it, or Review to read it first")
 		return lines, "apply"
 	}
 }
 
-func previewHint(s MenuState, p *PlanStatus) string {
-	if p.Blockers > 0 {
-		return fmt.Sprintf("Review %s and refresh the preview with '%s'", displayPath(filepath.Join(p.Dir, "risk-queue.md")), s.command("plan --contacts"))
+// acceptanceWords say what is wrong with a plan's acceptance file.
+var acceptanceWords = map[string]string{
+	engine.AcceptanceMissing: "its acceptance file is missing",
+	engine.AcceptanceRefused: "apply would refuse its acceptance file",
+}
+
+// its is "its warning" or "its warnings".
+func its(n int, noun string) string {
+	if n == 1 {
+		return "its " + noun
 	}
-	return "Review " + displayPath(filepath.Join(p.Dir, "plan.md")) + " for contact and notification rule proposals"
+	return "its " + noun + "s"
 }
 
 // nextStep is the command to run next in a workspace in state s, and the
-// hint that says so, in the words the menu has for the same state. Both are
+// hint that says so, in the words the menu has for the same state. It
+// names commands, never files: the review shows what the files hold. Both are
 // empty where there is nothing to run next: before a login, which the
 // commands ask for themselves, while a run is going on in another window,
 // and after an apply that finished.
@@ -371,10 +414,12 @@ func nextStep(s MenuState) (command, hint string) {
 		return "resume", run("resume") + " to continue where it stopped"
 	case p == nil:
 		return "plan", run("plan") + " to read PagerDuty and JSM"
+	case p.ContactPreview && p.Blockers > 0:
+		return "review", run("review") + fmt.Sprintf(" to read what is missing, then refresh the preview with '%s'", s.command("plan --contacts"))
 	case p.ContactPreview:
-		return "contacts", previewHint(s, p)
+		return "review", run("review") + " to read the contact and notification rule proposals"
 	case p.Blockers > 0:
-		return "plan", "fix what " + displayPath(filepath.Join(p.Dir, "risk-queue.md")) + " lists, then " + run("plan") + " again"
+		return "plan", fmt.Sprintf("fix what '%s' shows, then ", s.command("review")) + run("plan") + " again"
 	case r != nil && r.State == RunCompleted && r.PlanVersion == p.Version:
 		return "", ""
 	case p.UnusableRead:
@@ -382,10 +427,16 @@ func nextStep(s MenuState) (command, hint string) {
 	case p.LegacyMappingExport:
 		return "plan", run("plan") + " to refresh the review files for this workspace"
 	case p.NeedsMappingApproval:
-		return "review-mappings", fmt.Sprintf("%s to review the user mappings here, or edit %s and run '%s'",
-			run("plan review-mappings"), displayPath(filepath.Join(p.Dir, "mapping.csv")), s.command("plan approve-mappings"))
+		return "review", run("review") + " to decide the user mappings"
+	case p.toAccept() > 0:
+		// Apply is the step, and asks for the reasons itself: the hint
+		// says where they are given before it, and is left out after an
+		// apply the operator answered no to.
+		return "apply", run("review") + fmt.Sprintf(" to accept the %s of plan v%d, then ", count(p.toAccept(), "warning"), p.Version) + run("apply")
+	case p.Acceptance != "":
+		return "apply", run("review") + fmt.Sprintf(" to write the acceptance file of plan v%d anew, then ", p.Version) + run("apply")
 	default:
-		return "apply", "review " + displayPath(filepath.Join(p.Dir, "plan.md")) + ", then " + run("apply")
+		return "apply", run("apply") + fmt.Sprintf(" to apply plan v%d", p.Version)
 	}
 }
 
@@ -400,7 +451,9 @@ func (r *runner) hintNext(ctx context.Context) {
 	}
 	s := r.menuState(ctx)
 	command, hint := nextStep(s)
-	if hint == "" || command == r.ran {
+	// The operator who just left the review knows it is there, whichever
+	// command showed it.
+	if hint == "" || command == r.ran || (command == specReview.name && r.reviewed) {
 		return
 	}
 	// The hint is about the plan that was shown last. A review of another

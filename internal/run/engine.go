@@ -27,6 +27,9 @@ type Engine struct {
 	Steps []Step
 	// ContactPlan selects the independent history of plan --contacts.
 	ContactPlan bool
+	// Settings are what this invocation makes its plan with. Plan records
+	// them with the version it makes or keeps; nil records nothing.
+	Settings *PlanSettings
 	// Accounts are the identities verified by preflight for this invocation.
 	Accounts map[review.Side]review.MigrationAccount
 	// Now is the clock; nil means time.Now.
