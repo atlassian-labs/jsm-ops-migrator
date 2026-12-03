@@ -20,16 +20,12 @@ const menuTitle = "JSM Ops Migrator"
 
 var menuItems = []tui.MenuItem{
 	{Key: "plan", Label: "Plan", Description: "read PagerDuty and JSM and build a new plan"},
-	{Key: "review", Label: "Review", Description: "go through the plan's user mappings and approve them"},
+	{Key: "review", Label: "Review", Description: "read the plan and decide its user mappings"},
 	{Key: "apply", Label: "Apply", Description: "write the confirmed plan to JSM Operations"},
 	{Key: "resume", Label: "Resume", Description: "continue an apply that was paused or interrupted"},
 	{Key: "pause", Label: "Pause", Description: "stop an apply running in another window after its current write"},
 	{Key: "login", Label: "Login", Description: "store or change the credentials, site and organization"},
 }
-
-// menuCommands are the command lines of the actions that are not a command
-// of their own name.
-var menuCommands = map[string][]string{"review": {"plan", "review-mappings"}}
 
 // MenuState is what the menu shows about the workspace: the saved site and
 // organization, and whether every credential is available. The Run engine
@@ -121,11 +117,7 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 		// The command draws on the screen as usual, so it can still prompt
 		// and show progress; a copy of its output becomes the menu's result.
 		var captured bytes.Buffer
-		command := []string{choice}
-		if c, ok := menuCommands[choice]; ok {
-			command = c
-		}
-		code, ran := executeOnce(ctx, append(slices.Clone(args), command...), stdin,
+		code, ran := executeOnce(ctx, append(slices.Clone(args), choice), stdin,
 			tui.Tee(stdout, &captured), tui.Tee(stderr, &captured), opts, b, h)
 		last = lastResult(choice, code, ran.unfinished, ran.summary, ran.failure, captured.String())
 	}

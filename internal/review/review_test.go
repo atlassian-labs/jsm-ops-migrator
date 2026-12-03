@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -421,6 +422,90 @@ func TestAChangeSaysHowTheItemDiffers(t *testing.T) {
 	came := review.Change{Before: review.Item{Key: "users/PU1"}, After: after, Fields: []string{"user_mapping"}}
 	if got := append(gone.Differences(), came.Differences()...); !slices.Equal(got, []string{"The proposal for its user was removed", "A proposal for its user was added"}) {
 		t.Errorf("added and removed: %q", got)
+	}
+}
+
+// An acceptance file written with reasons reads back with them, whatever
+// they hold, and accepts the plan once every warning has one. The reasons
+// a file holds for a plan are those of its own warnings alone.
+func TestAnAcceptanceFileKeepsTheReasonsItIsWrittenWith(t *testing.T) {
+	p := samplePlan()
+	data, err := review.Encode(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := review.Hash(data)
+	var warnings []string
+	for _, m := range p.Messages {
+		if m.Class == messages.Warning {
+			warnings = append(warnings, m.ID())
+		}
+	}
+	if len(warnings) < 2 {
+		t.Fatalf("the sample plan has %d warnings, the test needs two", len(warnings))
+	}
+	if !bytes.Equal(review.AcceptanceFile(p, hash, nil), review.AcceptanceTemplate(p, hash)) {
+		t.Error("a file without reasons is not the template")
+	}
+
+	// One reason, with what YAML would read as its own: the other warning
+	// keeps its empty reason, for the operator or apply's prompt.
+	tricky := `known: "quoted", #not a comment, \ and é`
+	a, err := review.ParseAcceptance(review.AcceptanceFile(p, hash, map[string]string{warnings[0]: tricky, "not/a_warning": "ignored"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Reasons(p, hash); err != nil || len(got) != 1 || got[warnings[0]] != tricky {
+		t.Errorf("reasons %q, %v", got, err)
+	}
+	if _, err := a.Accept(p, hash); !errors.Is(err, review.ErrMissingReasons) {
+		t.Errorf("a file with one reason of %d: %v", len(warnings), err)
+	}
+
+	all := map[string]string{}
+	for _, id := range warnings {
+		all[id] = "accepted: " + id
+	}
+	if a, err = review.ParseAcceptance(review.AcceptanceFile(p, hash, all)); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := a.Accept(p, hash)
+	if err != nil || len(accepted) != len(warnings) || accepted[0].Reason != "accepted: "+accepted[0].ID {
+		t.Errorf("accepted %+v, %v", accepted, err)
+	}
+	// A reason that shows as nothing is none, and no error: the operator
+	// can give it.
+	blank, err := review.ParseAcceptance(review.AcceptanceFile(p, hash, map[string]string{warnings[0]: " \t"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := blank.Reasons(p, hash); err != nil || len(got) != 0 {
+		t.Errorf("a blank reason: %q, %v", got, err)
+	}
+
+	// A file that apply refuses whatever reasons it is completed with
+	// holds none, and Reasons says why in Accept's words: one for another
+	// plan, one with an entry for what is no warning of the plan, and one
+	// with a warning given twice.
+	stray, twice := a, a
+	stray.Warnings = append(slices.Clone(a.Warnings), review.Accepted{ID: "not/a_warning", Reason: "left over"})
+	twice.Warnings = append(slices.Clone(a.Warnings), a.Warnings[0])
+	for _, c := range []struct {
+		name string
+		file review.Acceptance
+		hash string
+		want string
+	}{
+		{"for another plan", a, "sha256:other", "its plan_hash is not the hash of this plan's plan.json"},
+		{"with an entry for no warning of the plan", stray, hash, `not a warning of this plan: "not/a_warning"`},
+		{"with a warning given twice", twice, hash, "accepted twice: " + strconv.Quote(warnings[0])},
+	} {
+		got, err := c.file.Reasons(p, c.hash)
+		_, refused := c.file.Accept(p, c.hash)
+		if len(got) != 0 || !errors.Is(err, review.ErrAcceptance) || !strings.Contains(err.Error(), c.want) ||
+			refused == nil || !strings.Contains(refused.Error(), c.want) {
+			t.Errorf("a file %s: reasons %q, %v; accept: %v", c.name, got, err, refused)
+		}
 	}
 }
 

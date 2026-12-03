@@ -203,6 +203,23 @@ func (q lineQuestions) choose(ctx context.Context, title string, options []Optio
 	}
 }
 
+// line asks for a line of text and returns it without its line break. The
+// end of the input leaves the question, as it leaves choose, and so does
+// the end of ctx.
+func (q lineQuestions) line(ctx context.Context, prompt string) (string, error) {
+	if _, err := io.WriteString(q.out, prompt+": "); err != nil {
+		return "", err
+	}
+	line, err := q.in.next(ctx)
+	if err != nil && line == "" {
+		if ctx.Err() != nil {
+			_, _ = io.WriteString(q.out, "\n")
+		}
+		return "", ErrCanceled
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
 // chooseByNumber is Choose and the menu where the terminal gets lines only:
 // a numbered question that Ctrl+C and the end of the input leave. An empty
 // line keeps selected, or the first option when selected is none of them,
