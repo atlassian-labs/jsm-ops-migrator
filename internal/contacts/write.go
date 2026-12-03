@@ -107,6 +107,12 @@ func (t *targetInventory) canAdd(method, tier string) error {
 }
 
 func (s *Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {
+	if isRuleEdit(it) {
+		return s.applyRuleEdit(ctx, it, deps)
+	}
+	if isRuleCreate(it) {
+		return s.applyRule(ctx, it, deps)
+	}
 	op, u, err := s.operation(it)
 	if err != nil {
 		return run.Outcome{}, err
@@ -220,9 +226,14 @@ func (s *Step) checkTier(reviewed string) error {
 func (s *Step) targetForCreate(ctx context.Context, u identity, op contactWrite, deps run.Results) (*targetInventory, error) {
 	guard := deps["contacts/"+u.source+"/disable-new-alert"]
 	ownPatch := op.RuleID != "" && guard.State == review.Done && guard.JSM != nil && *guard.JSM == (review.Ref{Type: defaultRuleType, ID: op.RuleID})
+	return s.waitForTarget(ctx, u, true, func(target *targetInventory) bool { return ownPatch && target.AlertRuleEnabled[op.RuleID] })
+}
+
+// Read again only while an acknowledged write is missing from the list.
+func (s *Step) waitForTarget(ctx context.Context, u identity, sortedReminders bool, waiting func(*targetInventory) bool) (*targetInventory, error) {
 	for attempt := 0; ; attempt++ {
-		target, err := s.readTarget(ctx, u)
-		if err != nil || !ownPatch || attempt == 3 || !target.AlertRuleEnabled[op.RuleID] {
+		target, err := s.readRuleTarget(ctx, u, sortedReminders)
+		if err != nil || attempt == 3 || !waiting(target) {
 			return target, err
 		}
 		select {
@@ -240,7 +251,7 @@ func (s *Step) disableDefault(ctx context.Context, u identity, it review.Item, o
 	if err != nil {
 		return run.Outcome{}, err
 	}
-	current, err := planUser(u, *source, *target, s.tier)
+	current, err := s.planUser(u, *source, *target)
 	if err != nil {
 		return run.Outcome{}, err
 	}
@@ -278,7 +289,13 @@ func writeError(err error) error {
 	return fmt.Errorf("contact write failed: %w", httperr.ErrRefused)
 }
 
-func (s *Step) Lookup(ctx context.Context, it review.Item, _ run.Results, before *discover.Snapshot) (run.Lookup, error) {
+func (s *Step) Lookup(ctx context.Context, it review.Item, deps run.Results, before *discover.Snapshot) (run.Lookup, error) {
+	if isRuleEdit(it) {
+		return s.lookupRuleEdit(ctx, it)
+	}
+	if isRuleCreate(it) {
+		return s.lookupRule(ctx, it, deps)
+	}
 	op, u, err := s.operation(it)
 	if err != nil {
 		return run.Lookup{}, err

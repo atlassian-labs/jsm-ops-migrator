@@ -154,3 +154,35 @@ exec jsm-ops-migrator plan --contacts
 exists $W/plans/v13/plan.md
 ! exec jsm-ops-migrator apply --version 10
 stderr 'v12 was written by a plan that did not finish'
+
+# Previously mapped contacts can be used to stage a disabled notification rule.
+env TEST_ACCESS_PHASE=ready
+env TEST_CONTACT_WRITE=visible
+env TEST_NOTIFICATION_RULES=1
+! exec jsm-ops-migrator plan --contacts --notification-rules
+stderr 'none of the others can'
+exec jsm-ops-migrator plan --notification-rules --jsm-plan standard
+stdout '1 call'
+grep 'Changes from plan v13 to v14' $W/plans/v14/diff.md
+grep 'Create disabled rule High urgency' $W/plans/v14/plan.md
+grep 'CS after 5 min' $W/plans/v14/plan.md
+! exec jsm-ops-migrator apply --version 14 --jsm-plan free
+stderr 'Reviewed JSM plan tier'
+exec jsm-ops-migrator apply --version 14 --jsm-plan standard --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+
+# Only an explicitly reviewed cutover can enable the staged rule.
+env TEST_STAGED_RULE=1
+exec jsm-ops-migrator plan --activate-notification-rules --jsm-plan standard
+stdout '1 call'
+grep 'Changes from plan v14 to v15' $W/plans/v15/diff.md
+grep 'Enable the reviewed JSM rule for High urgency' $W/plans/v15/plan.md
+grep 'phones are verified' $W/plans/v15/risk-queue.md
+! exec jsm-ops-migrator apply --version 15 --non-interactive
+! exists $W/plans/v15/confirmation.md
+cp $W/plans/v15/acceptance-template.yaml activate.yaml
+replace-text activate.yaml 'reason: ""' 'reason: "The user verified the phone and the operator reviewed alert routing."'
+exec jsm-ops-migrator apply --version 15 --accept-file activate.yaml --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'

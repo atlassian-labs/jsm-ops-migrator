@@ -89,7 +89,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return out.emit(env, err)
 	}
 	env.Config.CloudID = report.CloudID
-	if e.Steps, err = env.stepsFor(ctx, creds.set, st, contacts); err != nil {
+	if e.Steps, err = env.stepsFor(ctx, creds.set, st, PlanFlags{Contacts: contacts}); err != nil {
 		return out.emit(env, err)
 	}
 	if err := e.CheckPlanSteps(ctx, v); err != nil {

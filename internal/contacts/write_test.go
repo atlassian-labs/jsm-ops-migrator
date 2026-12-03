@@ -28,7 +28,7 @@ func newContactFixture(t *testing.T, raw ...pdContact) contactFixture {
 	p := pdfake.New(t, "pd-key")
 	j := jsmfake.New(t, jsmfake.Account{CloudID: "cloud", Email: "operator@example.org", Token: "token"})
 	u := identity{"P1", "target:account"}
-	s := &Step{pd: p.Client(), ops: ops.New(j.Client(), "cloud"), cipher: testkit.NewStore(t).Cipher(), tier: "standard", users: []identity{u}}
+	s := &Step{pd: p.Client(), ops: ops.New(j.Client(), "cloud"), store: testkit.NewStore(t), tier: "standard", users: []identity{u}}
 	f := contactFixture{s, u, p, j}
 	for _, resource := range []string{"notification_rules", "oncall_handoff_notification_rules", "status_update_notification_rules"} {
 		p.Answer("/users/P1/"+resource, map[string]any{resource: []any{}})
@@ -58,7 +58,7 @@ func (f contactFixture) plan(t *testing.T) run.Planned {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := planUser(f.u, *src, *dst, f.s.tier)
+	plan, err := f.s.planUser(f.u, *src, *dst)
 	if err != nil {
 		t.Fatal(err)
 	}
