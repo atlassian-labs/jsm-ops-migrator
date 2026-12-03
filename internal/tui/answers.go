@@ -179,6 +179,9 @@ func (q lineQuestions) choose(ctx context.Context, title string, options []Optio
 			return "", err
 		}
 		line, err := q.in.next(ctx)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrCanceled) {
+			return "", err
+		}
 		if err != nil && line == "" {
 			if ctx.Err() != nil {
 				// The terminal echoed the Ctrl+C on the question's line,

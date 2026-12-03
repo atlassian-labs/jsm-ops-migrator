@@ -113,6 +113,9 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	}
 	c := review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: report.Operator.AccountID, ActiveOrgAdmin: report.Operator.ActiveOrgAdmin}
 	c.Accepted, err = acceptWarnings(ctx, env, v, f.AcceptFile)
+	if errors.Is(err, tui.ErrCanceled) {
+		return out.declined(env, v.Version)
+	}
 	if err != nil {
 		return out.emit(env, err)
 	}
@@ -123,14 +126,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 			return out.emit(env, err)
 		}
 		if !yes {
-			out.NotConfirmed = true
-			env.summarize([]string{fmt.Sprintf("Plan v%d was not applied: nothing was written", v.Version)})
-			if env.Output == OutputText {
-				if _, err := fmt.Fprintf(env.Stdout, "\nPlan v%d was not applied: nothing was written.\n", v.Version); err != nil {
-					return err
-				}
-			}
-			return out.emit(env, nil)
+			return out.declined(env, v.Version)
 		}
 		c.Via = review.ViaPrompt
 	case f.Version != 0:
@@ -301,16 +297,30 @@ func askToApply(ctx context.Context, env *Env, v *engine.PlanVersion, account st
 		fmt.Sprintf("It makes %s with the API token of account %s, which the confirmation records.",
 			count(v.Calls, "call"), account),
 		[]tui.Option{{Key: "yes", Label: "Yes, apply it"}, {Key: "no", Label: "No, stop here"}}, "no")
+	if errors.Is(err, tui.ErrCanceled) {
+		return false, nil
+	}
 	return choice == "yes", err
 }
 
 // applyOutput is what apply reports: in JSON, one document at the end.
 type applyOutput struct {
 	Preflight preflight.Report `json:"preflight"`
-	// NotConfirmed means the operator answered no at the prompt, so
-	// nothing was written.
+	// NotConfirmed means the operator declined or left a prompt before apply.
 	NotConfirmed bool       `json:"not_confirmed,omitempty"`
 	Run          *runOutput `json:"run,omitempty"`
+}
+
+func (o applyOutput) declined(env *Env, version int) error {
+	o.NotConfirmed = true
+	summary := fmt.Sprintf("Plan v%d was not applied: nothing was written", version)
+	env.summarize([]string{summary})
+	if env.Output == OutputText {
+		if _, err := fmt.Fprintf(env.Stdout, "\n%s.\n", summary); err != nil {
+			return err
+		}
+	}
+	return o.emit(env, nil)
 }
 
 func (o applyOutput) emit(env *Env, err error) error {
