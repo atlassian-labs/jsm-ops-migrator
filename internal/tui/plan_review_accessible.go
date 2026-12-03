@@ -15,7 +15,7 @@ import (
 // of its own for each question could take the lines of the next. A canceled
 // command leaves the review at the question it is on, as it leaves the
 // screen.
-func accessiblePlanReview(ctx context.Context, in io.Reader, out io.Writer, color bool, r PlanReview) error {
+func accessiblePlanReview(ctx context.Context, in io.Reader, out io.Writer, color bool, r PlanReview) (PlanOutcome, error) {
 	ask := lineQuestions{in: answersOf(in), out: out}
 	say := func(lines ...string) error {
 		_, err := io.WriteString(out, strings.Join(lines, "\n")+"\n")
@@ -29,9 +29,9 @@ func accessiblePlanReview(ctx context.Context, in io.Reader, out io.Writer, colo
 		// done, and the command says itself what the save came to.
 		lines, err := decideByLine(ctx, ask, out, color, &r, m.usersLocked())
 		if err != nil || (m.usersLocked() == "" && r.SaveUsers != nil) {
-			return canceled(err)
+			return PlanOutcome{}, canceled(err)
 		}
-		return say(lines...)
+		return PlanOutcome{}, say(lines...)
 	}
 	lines := []string{heading(r.Title, color), r.Made}
 	if r.ReadOnly != "" {
@@ -42,14 +42,8 @@ func accessiblePlanReview(ctx context.Context, in io.Reader, out io.Writer, colo
 		before = "Before the preview is complete:"
 	}
 	lines = append(lines, "", before)
-	checks := m.checks()
-	for _, c := range checks {
+	for _, c := range m.checks() {
 		lines = append(lines, "  "+c.text)
-	}
-	// The screen says how to apply the plan when Enter is pressed on its
-	// line. Here it is said once nothing stands before it.
-	if r.ReadOnly == "" && !r.Preview && r.Apply != "" && checks[len(checks)-1].tone == Note {
-		lines = append(lines, "  To apply it, leave the review and run '"+r.Apply+"'.")
 	}
 	lines = append(lines, "", "What the plan holds:")
 	for _, l := range countsLines(r.Counts, 0) {
@@ -60,7 +54,7 @@ func accessiblePlanReview(ctx context.Context, in io.Reader, out io.Writer, colo
 		lines = append(lines, "", fmt.Sprintf("Since v%d: %s", r.Since, r.Changed))
 	}
 	if err := say(append(lines, "")...); err != nil {
-		return err
+		return PlanOutcome{}, err
 	}
 	options := []Option{
 		{Key: "items", Label: fmt.Sprintf("Items (%d)", len(r.Items))},
@@ -81,11 +75,31 @@ func accessiblePlanReview(ctx context.Context, in io.Reader, out io.Writer, colo
 	if m.count(WarningMessage) > 0 && !r.Preview {
 		options = append(options, Option{Key: "warnings", Label: "Accept the warnings"})
 	}
-	options = append(options, Option{Key: "leave", Label: "Leave"})
 	for {
-		which, err := ask.choose(ctx, "What do you want to see?", options, "")
-		if err != nil || which == "leave" {
-			return canceled(err)
+		// What was saved since the last question can have made apply the
+		// next step: the model says so, as the front page of the screen
+		// does.
+		m = newPlanModel(Theme{}, r)
+		offered := options
+		if checks := m.checks(); r.ReadOnly == "" && !r.Preview && checks[len(checks)-1].tone == Note {
+			offered = append(offered[:len(offered):len(offered)], Option{Key: NextApply, Label: "Apply this plan: " + m.callsWords()})
+		}
+		offered = append(offered[:len(offered):len(offered)], Option{Key: NextPlan, Label: "Plan again"}, Option{Key: "leave", Label: "Leave"})
+		which, err := ask.choose(ctx, "What do you want to see or do?", offered, "")
+		switch {
+		case err != nil || which == "leave":
+			return PlanOutcome{}, canceled(err)
+		case which == NextApply:
+			return PlanOutcome{Next: which}, nil
+		case which == NextPlan:
+			options, plan, err := optionsByLine(ctx, ask, r)
+			if err != nil {
+				return PlanOutcome{}, canceled(err)
+			}
+			if plan {
+				return PlanOutcome{Next: NextPlan, Plan: options}, nil
+			}
+			continue
 		}
 		var section []string
 		switch which {
@@ -97,18 +111,18 @@ func accessiblePlanReview(ctx context.Context, in io.Reader, out io.Writer, colo
 			section = planChangeLines(r)
 		case "users":
 			if err := say(""); err != nil {
-				return err
+				return PlanOutcome{}, err
 			}
 			if section, err = decideByLine(ctx, ask, out, color, &r, m.usersLocked()); err != nil {
-				return canceled(err)
+				return PlanOutcome{}, canceled(err)
 			}
 		case "warnings":
 			if section, err = acceptByLine(ctx, ask, out, &r, m.locked()); err != nil {
-				return canceled(err)
+				return PlanOutcome{}, canceled(err)
 			}
 		}
 		if err := say(append(append([]string{""}, section...), "")...); err != nil {
-			return err
+			return PlanOutcome{}, err
 		}
 	}
 }

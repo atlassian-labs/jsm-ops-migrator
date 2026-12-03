@@ -1,0 +1,198 @@
+package tui
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+)
+
+// A new plan is asked for on the front page: r opens a form with what the
+// plan on screen was made with, the arrows change a setting, the
+// stakeholders are typed, and Enter leaves the review for a plan made with
+// what the form says.
+func TestANewPlanIsAskedForWithItsSettings(t *testing.T) {
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "non-scim", Stakeholders: "P4"}
+	m, ended := planning(t, planSized(r, 110, 34), "r")
+	want := strings.Join([]string{
+		"Plan v2 • acme.atlassian.net",
+		"────────────────────────────",
+		"‹ 1 Overview ›  2 Items 11    3 Messages 3    4 Changes 5    5 Users 7",
+		"",
+		"Plan again",
+		"",
+		"> Who grants JSM access    ‹ the migration admin, by invitation (non-SCIM) ›",
+		"  Stakeholders to include  P4",
+		"  Read                     PagerDuty and JSM",
+		"  Plan                     the migration",
+		"",
+		"The plan proposes an invitation for each login that needs JSM access. Apply sends the ones you accept, and",
+		"each can use an agent seat.",
+		"",
+		"A change to who grants access or to the stakeholders is saved in config.yaml for this workspace, for apply",
+		"and for the plans after this one.",
+		"",
+		"",
+		"↑/↓ move • ←/→ change • enter plan • esc back",
+	}, "\n")
+	if got := planScreen(m); ended || got != want {
+		t.Errorf("ended %v, got:\n%s\nwant:\n%s", ended, got, want)
+	}
+
+	// The arrows turn a setting through its values and back, and what the
+	// value under the cursor means is said under the form.
+	turned, _ := planning(t, m, "→")
+	if got := planScreen(turned); turned.options.Provisioning != "scim" || !strings.Contains(got, "‹ the identity provider (SCIM) ›\n") ||
+		!strings.Contains(got, "\nThe plan leaves access to the identity provider: it names the users to provision there") {
+		t.Errorf("right:\n%s", got)
+	}
+	if again, _ := planning(t, turned, "→←←"); again.options.Provisioning != "non-scim" {
+		t.Errorf("right, left, left: %q", again.options.Provisioning)
+	}
+	// The stakeholders are typed where the cursor is, and the keys of the
+	// screen are letters there.
+	typed, ended := planning(t, m, "↓, q1 ,P9")
+	if got := planScreen(typed); ended || typed.section != overviewSection || typed.options.Stakeholders != "P4, q1 ,P9" ||
+		!strings.Contains(got, "\n> Stakeholders to include  P4, q1 ,P9█\n") || !strings.Contains(got, "\nThe PagerDuty IDs of the stakeholders to plan standard JSM access for") {
+		t.Errorf("typing the stakeholders: ended %v\n%s", ended, got)
+	}
+	if cut, _ := planning(t, typed, "⌫⌫⌫"); cut.options.Stakeholders != "P4, q1 " {
+		t.Errorf("backspace: %q", cut.options.Stakeholders)
+	}
+	next, _ := typed.Update(tea.PasteMsg{Content: ",\nP7"})
+	if pasted := next.(planModel); pasted.options.Stakeholders != "P4, q1 ,P9, P7" {
+		t.Errorf("a paste: %q", pasted.options.Stakeholders)
+	}
+	// On the other settings a letter is no key.
+	if on, ended := planning(t, m, "↓↓q1x↓→"); ended || on.options != (PlanOptions{Provisioning: "non-scim", Stakeholders: "P4", Contacts: true}) || on.field != contactsField {
+		t.Errorf("letters on a setting that is chosen: ended %v, %+v, field %d", ended, on.options, on.field)
+	}
+
+	// Enter plans with what the form says, the IDs as plan takes them.
+	left, ended := planning(t, typed, "↓→→↓→⏎")
+	wantOptions := PlanOptions{Provisioning: "non-scim", Stakeholders: "P4,q1,P9", Only: "jsm", Contacts: true}
+	if !ended || left.outcome() != (PlanOutcome{Next: NextPlan, Plan: wantOptions}) {
+		t.Errorf("enter: ended %v, %+v", ended, left.outcome())
+	}
+	// Esc goes back to the front page, and nothing is planned.
+	if back, ended := planning(t, typed, "⎋"); ended || back.planning || back.next != "" || !strings.Contains(planScreen(back), "\nBefore apply\n") {
+		t.Errorf("esc: ended %v, planning %v, next %q", ended, back.planning, back.next)
+	}
+	if again, _ := planning(t, typed, "⎋r"); again.options != r.Options {
+		t.Errorf("the form opened again with %+v", again.options)
+	}
+}
+
+// A setting the form cannot change for good says so, and one whose value
+// plan does not know is shown as it is until it is turned.
+func TestTheFormSaysWhatItCannotChange(t *testing.T) {
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "manual"}
+	r.OptionsNote = "JSM_OPS_MIGRATOR_USER_PROVISIONING is set in the environment and wins over config.yaml in the commands typed later."
+	m, _ := planning(t, planSized(r, 110, 34), "r")
+	if got := planScreen(m); !strings.Contains(got, "> Who grants JSM access    ‹ manual ›\n") ||
+		!strings.Contains(got, "\nThis is not a value plan knows: turn to one it does.\n") ||
+		!strings.Contains(got, "and for the plans after this one.\nJSM_OPS_MIGRATOR_USER_PROVISIONING is set in the environment and wins over config.yaml in the commands typed\nlater.\n") {
+		t.Errorf("the form:\n%s", got)
+	}
+	if turned, _ := planning(t, m, "→"); turned.options.Provisioning != "" {
+		t.Errorf("right from an unknown value: %q", turned.options.Provisioning)
+	}
+	// The form fits a narrow terminal, with its keys last.
+	narrow, _ := planning(t, planSized(r, 50, 24), "r")
+	lines := strings.Split(planScreen(narrow), "\n")
+	if len(lines) > 23 || !strings.HasSuffix(lines[len(lines)-1], "esc back") {
+		t.Errorf("50 columns:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// The screen and the numbered questions give the settings back with what
+// was asked for.
+func TestReviewPlanGivesBackTheSettingsOfTheNewPlan(t *testing.T) {
+	asAScreen(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	r := decided()
+	r.Options = PlanOptions{Stakeholders: "P4"}
+	// Right on the first setting, down twice, right on the third, Enter.
+	got, err := ReviewPlan(ctx, strings.NewReader("r\x1b[C\x1b[B\x1b[B\x1b[C\r"), &out, false, r)
+	if want := (PlanOutcome{Next: NextPlan, Plan: PlanOptions{Provisioning: "non-scim", Stakeholders: "P4", Only: "pagerduty"}}); err != nil || got != want {
+		t.Errorf("on the screen: %+v, %v, want %+v", got, err, want)
+	}
+
+	t.Setenv("ACCESSIBLE", "1")
+	out.Reset()
+	// Plan again, with the settings as they are.
+	got, err = ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r)
+	if err != nil || got != (PlanOutcome{Next: NextPlan, Plan: r.Options}) ||
+		!strings.Contains(out.String(), "Plan again with these settings? Who grants JSM access: nobody: a plan to review only. Stakeholders to include: P4. Read: PagerDuty and JSM. Plan: the migration.\n"+
+			"1. Plan with these settings\n2. Change the settings first\n3. Back\nEnter a number between 1 and 3 (Enter keeps 1): ") {
+		t.Errorf("by number, as they are: %+v, %v\n%s", got, err, out.String())
+	}
+	// Changed first: the identity provider, no stakeholders, JSM only, and
+	// the plan kept as the migration with an empty line.
+	out.Reset()
+	got, err = ReviewPlan(context.Background(), strings.NewReader("7\n2\n3\n-\n3\n\n"), &out, false, r)
+	if want := (PlanOutcome{Next: NextPlan, Plan: PlanOptions{Provisioning: "scim", Only: "jsm"}}); err != nil || got != want {
+		t.Errorf("by number, changed: %+v, %v, want %+v\n%s", got, err, want, out.String())
+	}
+	for _, s := range []string{
+		"Who grants JSM access?\n1. nobody: a plan to review only. The plan proposes a mapping for each user, to review.",
+		"Stakeholders to include, as PagerDuty IDs separated by commas (Enter keeps P4, - for none): ",
+		"Read?\n1. PagerDuty and JSM. Both accounts are read again.\n",
+		"Plan?\n1. the migration. The plan is the one apply runs.\n2. the users' contacts.",
+	} {
+		if !strings.Contains(out.String(), s) {
+			t.Errorf("output misses %q:\n%s", s, out.String())
+		}
+	}
+	// Back is no plan: the review asks what to see again.
+	out.Reset()
+	if got, err = ReviewPlan(context.Background(), strings.NewReader("7\n3\n8\n"), &out, false, r); err != nil || got != (PlanOutcome{}) ||
+		strings.Count(out.String(), "What do you want to see or do?") != 2 {
+		t.Errorf("back: %+v, %v\n%s", got, err, out.String())
+	}
+}
+
+// The form fits a narrow terminal with each value on a line of its own,
+// and of stakeholders too many for their line the end is on screen.
+func TestTheFormFitsNarrowTerminalsAndLongLists(t *testing.T) {
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "non-scim", Stakeholders: "PAAAAAA,PBBBBBB,PCCCCCC,PDDDDDD,PEEEEEE,PFFFFFF,PGGGGGG,PHHHHHH,PIIIIII"}
+	wide, _ := planning(t, planSized(r, 80, 24), "r↓")
+	got := planScreen(wide)
+	if !strings.Contains(got, "\n> Stakeholders to include  CCC,PDDDDDD,PEEEEEE,PFFFFFF,PGGGGGG,PHHHHHH,PIIIIII█\n") {
+		t.Errorf("80 columns, on the stakeholders:\n%s", got)
+	}
+	if off, _ := planning(t, wide, "↓"); !strings.Contains(planScreen(off), "\n  Stakeholders to include  PAAAAAA,PBBBBBB,PCCCCCC,PDDDDDD,PEEEEEE,PFFFFFF,PGG…\n") {
+		t.Errorf("80 columns, off the stakeholders:\n%s", planScreen(off))
+	}
+	narrow, _ := planning(t, planSized(r, 50, 30), "r")
+	got = planScreen(narrow)
+	if !strings.Contains(got, "\n> Who grants JSM access\n    ‹ the migration admin, by invitation\n      (non-SCIM) ›\n  Stakeholders to include\n    PAAAAAA,PBBBBBB,PCCCCCC,PDDDDDD,PEEEEEE,PFFF…\n  Read\n    PagerDuty and JSM\n") {
+		t.Errorf("50 columns:\n%s", got)
+	}
+	for _, size := range [][2]int{{80, 24}, {50, 18}, {30, 12}, {200, 8}} {
+		for _, keys := range []string{"r", "r↓", "r↓↓↓"} {
+			m, _ := planning(t, planSized(r, size[0], size[1]), keys)
+			lines := strings.Split(planScreen(m), "\n")
+			if len(lines) > size[1]-1 {
+				t.Errorf("%dx%d %q: %d lines", size[0], size[1], keys, len(lines))
+			}
+			for _, l := range lines {
+				if lipgloss.Width(l) > size[0]-1 {
+					t.Errorf("%dx%d %q: a line of %d columns: %q", size[0], size[1], keys, lipgloss.Width(l), l)
+				}
+			}
+			if size[0] >= 50 && !strings.Contains(strings.Join(lines, "\n"), "\n> ") {
+				t.Errorf("%dx%d %q: the setting under the cursor is not on screen:\n%s", size[0], size[1], keys, strings.Join(lines, "\n"))
+			}
+		}
+	}
+}

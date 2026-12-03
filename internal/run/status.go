@@ -60,6 +60,42 @@ func (p PlanSummary) ReadOnlyContactPreview(ws *store.Workspace) (bool, error) {
 	return !review.HasContactActions(plan.Items), nil
 }
 
+// AcceptedWarnings counts the warnings of the plan that have a reason in
+// the acceptance file of its folder, as the review shows them: a file
+// apply would refuse whatever reasons it is completed with accepts none,
+// so one for another plan, one with an entry for what is no warning of the
+// plan and one with two entries for a warning count nothing. Like
+// ReadOnlyContactPreview, it needs no key: the review files are not sealed,
+// and it goes by plan.json only where that is the saved plan's. It is a
+// count for the status. Apply checks the file whole.
+func (p PlanSummary) AcceptedWarnings(ws *store.Workspace) int {
+	if p.Warnings == 0 {
+		return 0
+	}
+	dir := filepath.Join(ws.ArtifactsDir(), p.Dir)
+	data, err := os.ReadFile(filepath.Join(dir, review.PlanFile))
+	if err != nil || review.Hash(data) != p.hash {
+		return 0
+	}
+	plan, err := review.Decode(data)
+	if err != nil {
+		return 0
+	}
+	file, err := os.ReadFile(filepath.Join(dir, review.AcceptanceTemplateFile))
+	if err != nil {
+		return 0
+	}
+	a, err := review.ParseAcceptance(file)
+	if err != nil {
+		return 0
+	}
+	reasons, err := a.Reasons(plan, p.hash)
+	if err != nil {
+		return 0
+	}
+	return len(reasons)
+}
+
 // ReadFormats names steps and the format each reads in, as a read records
 // them, for UnusableRead.
 func ReadFormats(steps []Step) string {

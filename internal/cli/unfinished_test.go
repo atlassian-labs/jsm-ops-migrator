@@ -193,7 +193,7 @@ func TestPauseWithNothingToResumeKeepsItsHint(t *testing.T) {
 	s.terminal = true
 	got := tui.Unstyled(s.run("pause").stdout)
 	if !strings.HasPrefix(got, tui.MarkSkipped+" No apply is running, so there is nothing to pause.\n") ||
-		!strings.Contains(got, "Next: review ") || !strings.Contains(got, "then run 'jsm-ops-migrator apply'") {
+		!strings.Contains(got, "Next: run 'jsm-ops-migrator review' to accept the 1 warning of plan v1, then run 'jsm-ops-migrator apply'") {
 		t.Errorf("pause with a ready plan and no run:\n%s", got)
 	}
 }

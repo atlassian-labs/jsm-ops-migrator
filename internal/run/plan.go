@@ -372,10 +372,17 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	return v, nil
 }
 
-// Blocked is the error for a plan version with blockers: exit code 3.
-func (v *PlanVersion) Blocked() error {
-	return messages.Blocked(fmt.Errorf("plan v%d has %s to fix first; see %s",
-		v.Version, messages.Quantity(v.Blockers, messages.Blocker), filepath.Join(store.ArtifactsDir, v.Dir, review.RiskQueueFile)))
+// Blocked is the error for a plan version with blockers: exit code 3. It
+// names the two places that show them: the review, for an operator at a
+// terminal, and the version's risk queue, for everyone else.
+func (e *Engine) Blocked(v *PlanVersion) error {
+	them := "them"
+	if v.Blockers == 1 {
+		them = "it"
+	}
+	return messages.Blocked(fmt.Errorf("plan v%d has %s to fix first; '%s' shows %s, and so does %s",
+		v.Version, messages.Quantity(v.Blockers, messages.Blocker), e.command("review"), them,
+		filepath.Join(store.ArtifactsDir, v.Dir, review.RiskQueueFile)))
 }
 
 func (e *Engine) mappings(ctx context.Context) (Mappings, error) {

@@ -19,7 +19,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 ./jsm-ops-migrator plan
 ```
 
-With the default settings, this produces a review-only user plan. Open `plan.md` in the directory printed by `plan`. To provision users, choose a provisioning policy, generate the plan with that policy, and review its `mapping.csv` before applying. Use a separate workspace for each source account and destination.
+With the default settings, this produces a review-only user plan. In a terminal, `plan` ends in the review of that plan: read it there, decide its user mappings and accept its warnings, without opening a file. `./jsm-ops-migrator review` opens the same screen again. To provision users, choose a provisioning policy, generate the plan with that policy, and review its user mappings before applying. Without a terminal, the plan's files are in the directory `plan` prints. Use a separate workspace for each source account and destination.
 
 Read the guides offline with `jsm-ops-migrator docs`. For example, `jsm-ops-migrator docs users` explains user mapping and provisioning. These commands work before login.
 

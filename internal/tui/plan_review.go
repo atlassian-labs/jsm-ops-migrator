@@ -123,10 +123,6 @@ type PlanReview struct {
 	ReadOnly string
 	// Preview says the plan is a preview, which apply never runs.
 	Preview bool
-	// Apply is the command that applies this plan, as the operator types
-	// it. It names the version: apply by itself takes the plan shown last,
-	// which may be another.
-	Apply string
 	// Counts are the plan's items by step and action, as a table with its
 	// column names first.
 	Counts [][]string
@@ -158,6 +154,12 @@ type PlanReview struct {
 	// them as saved. It runs while the screen is up, so it writes nothing
 	// to the terminal.
 	SaveUsers func(ctx context.Context, choices []ReviewChoice) (string, error)
+	// Options are what a plan is made with now, which the form for a new
+	// plan starts from. OptionsNote is what the operator should know about
+	// them that the form cannot change, such as a setting the environment
+	// sets for every command.
+	Options     PlanOptions
+	OptionsNote string
 	// Accept saves the reason a warning is accepted with, where apply reads
 	// it, and returns the reasons the plan's warnings are accepted with
 	// from then on, by the ID of their message: the one it saved, as it was
@@ -182,6 +184,23 @@ type Recorded struct{ Err error }
 func (e Recorded) Error() string { return e.Err.Error() }
 func (e Recorded) Unwrap() error { return e.Err }
 
+// What the operator asks for on the way out of a review.
+const (
+	// NextApply is to apply the plan: nothing stands before it anymore.
+	NextApply = "apply"
+	// NextPlan is to read both accounts and plan again.
+	NextPlan = "plan"
+)
+
+// PlanOutcome is how a review ended.
+type PlanOutcome struct {
+	// Next is what the operator asked for on the way out, NextApply or
+	// NextPlan, and empty for one who just left.
+	Next string
+	// Plan is what the new plan is to be made with, for NextPlan.
+	Plan PlanOptions
+}
+
 // ReviewPlan shows a plan version on a screen of its own: a front page
 // that says what stands between the plan and apply, and the plan's items,
 // its messages and what changed since the version before, each a page at
@@ -189,13 +208,15 @@ func (e Recorded) Unwrap() error { return e.Err }
 // are decided in a section of their own, and its warnings accepted among
 // its messages, each with a reason typed there. Both are saved from the
 // screen, as often as the operator likes. It returns once the operator
-// leaves.
+// leaves, with what the operator asked for on the way out: the front page
+// offers to apply the plan once nothing stands before that, and to plan
+// again.
 //
 // It takes the whole screen while it is up: the alternate one, unless the
 // menu already holds it. Where the terminal gets lines only, in accessible
 // mode and on one that knows no escape sequences, it prints the front page
 // and asks what to print next.
-func ReviewPlan(ctx context.Context, in io.Reader, out io.Writer, color bool, r PlanReview) error {
+func ReviewPlan(ctx context.Context, in io.Reader, out io.Writer, color bool, r PlanReview) (PlanOutcome, error) {
 	_, inMenu := out.(*teeTerminal)
 	out = screen(out)
 	if LinesOnly() {
@@ -226,17 +247,23 @@ func ReviewPlan(ctx context.Context, in io.Reader, out io.Writer, color bool, r 
 			return save(saving)
 		}
 	}
-	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(filtered(out)), tea.WithContext(ctx)).Run()
+	final, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(filtered(out)), tea.WithContext(ctx)).Run()
 	// The screen is gone, however it went. A save still under way is called
 	// off, and the review returns only once it is back, so nothing is still
 	// writing when the command closes what it wrote to. One that has not
 	// started by now never does.
 	stop()
 	saves.close()
-	if errors.Is(err, tea.ErrInterrupted) || (err != nil && ctx.Err() != nil) {
-		return nil
+	switch {
+	case errors.Is(err, tea.ErrInterrupted), err != nil && ctx.Err() != nil:
+		return PlanOutcome{}, nil
+	case err != nil:
+		return PlanOutcome{}, err
 	}
-	return err
+	if left, ok := final.(planModel); ok {
+		return left.outcome(), nil
+	}
+	return PlanOutcome{}, nil
 }
 
 // saveGate counts the saves under way beside a screen, and lets none start
@@ -268,6 +295,15 @@ func (g *saveGate) close() {
 	g.closed = true
 	g.mu.Unlock()
 	g.saves.Wait()
+}
+
+// outcome is what the operator asked for on the way out.
+func (m planModel) outcome() PlanOutcome {
+	out := PlanOutcome{Next: m.next}
+	if m.next == NextPlan {
+		out.Plan = m.options
+	}
+	return out
 }
 
 // planSection is one part of the plan review.
@@ -368,6 +404,14 @@ type planModel struct {
 	full   bool
 	scroll int
 	done   bool
+	// next is what the operator asked for on the way out.
+	next string
+	// planning says the front page shows the form a new plan is asked for
+	// with: options are its settings as they stand, and field the one
+	// under the cursor.
+	planning bool
+	options  PlanOptions
+	field    int
 
 	// users is the review of the plan's user mappings, a screen of its own
 	// inside this one, and hasUsers says the plan has any.
@@ -543,6 +587,8 @@ func (m planModel) key(msg tea.KeyPressMsg) (planModel, tea.Cmd) {
 		return m.typeKey(key, msg.Text)
 	case m.full:
 		m = m.fullKey(key)
+	case m.planning:
+		m = m.optionsKey(key, msg.Text)
 	case m.section == usersSection && (m.users.mode != listMode || m.sectionOf(key) < 0):
 		// Every key but those that open a section is the users' review's,
 		// and while it asks or chooses, those are too.
@@ -654,8 +700,11 @@ func (m planModel) saved(res saveDone) (tea.Model, tea.Cmd) {
 // pasted takes a text pasted in one piece: into what is being typed, and
 // nowhere else, where its letters would be keys.
 func (m planModel) pasted(text string) planModel {
-	if m.typing != notTyping {
+	switch {
+	case m.typing != notTyping:
 		m.typed += oneLine(text)
+	case m.planning && m.field == stakeholdersField:
+		m.options.Stakeholders += oneLine(text)
 	}
 	return m
 }
@@ -819,11 +868,12 @@ func (m planModel) checks() []planCheck {
 	if m.plan.ReadOnly != "" {
 		return checks
 	}
-	command := m.plan.Apply
-	if command == "" {
-		command = "apply"
-	}
-	apply := planCheck{Note, "Apply: " + m.callsWords(), said("Run '" + command + "' after leaving the review.")}
+	// Nothing stands before it: Enter leaves the review for apply, which
+	// asks its own question before the first call.
+	apply := planCheck{Note, "Apply: " + m.callsWords(), func(m planModel) planModel {
+		m.next, m.done = NextApply, true
+		return m
+	}}
 	switch {
 	case blockers > 0:
 		apply.tone, apply.text = Muted, apply.text+", once a new plan has no blocker"
@@ -893,6 +943,16 @@ func (m planModel) overviewKey(key string) planModel {
 	case "enter":
 		if m.check < len(checks) {
 			m = checks[m.check].open(m)
+		}
+	case "r":
+		// A new plan can be a new version, which needs decisions of its
+		// own: the ones made here and not saved would be gone without a
+		// word.
+		if m.hasUsers && m.users.changed() > 0 {
+			m.notice = "Save the user decisions first, or leave them: planning again drops what is not saved."
+		} else {
+			// The form opens with what the plan on screen was made with.
+			m.planning, m.options, m.field = true, m.plan.Options, 0
 		}
 	}
 	m.check = max(min(m.check, len(checks)-1), 0)

@@ -78,7 +78,7 @@ func TestTheItemsByLineSayWhatApplyDoesWithACall(t *testing.T) {
 	r.Users.Users[0].Saved = ReviewChoice{Decision: Defer}
 	var out bytes.Buffer
 	// The items, then leave.
-	if err := ReviewPlan(context.Background(), strings.NewReader("1\n6\n"), &out, false, r); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("1\n7\n"), &out, false, r); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []string{
@@ -159,7 +159,7 @@ func TestAWarningSaysWhyApplyWouldRefuseTheAcceptanceFile(t *testing.T) {
 	// By line, the messages say the same.
 	t.Setenv("ACCESSIBLE", "1")
 	var out bytes.Buffer
-	if err := ReviewPlan(context.Background(), strings.NewReader("2\n5\n"), &out, false, r); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("2\n7\n"), &out, false, r); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "\n   Apply runs only after this warning is accepted, with a reason. "+refused+"\n") {
