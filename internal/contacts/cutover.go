@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -32,17 +32,8 @@ type deliveryStep struct {
 
 func summarizeRule(r opsRule, primary string, contacts []opsContact) ruleView {
 	v := ruleView{Event: r.ActionType, Enabled: r.Enabled, Default: defaultContents(r, primary), Ready: len(r.Steps) > 0, Times: slices.Clone(r.NotificationTime)}
-	switch {
-	case r.ActionType == "create-alert" && r.Name == "High urgency":
-		v.Slug = "high"
-	case r.ActionType == "create-alert" && r.Name == "Low urgency":
-		v.Slug = "low"
-	case r.ActionType == "schedule-start" || r.ActionType == "schedule-end":
-		if r.Name == defaultNames[r.ActionType] {
-			v.Slug = r.ActionType
-		} else if id, ok := strings.CutPrefix(r.Name, "PagerDuty "+r.ActionType+" "); ok && safeSegment(id) {
-			v.Slug = r.ActionType + "-" + id
-		}
+	if (r.ActionType == "schedule-start" || r.ActionType == "schedule-end") && r.Name == defaultNames[r.ActionType] {
+		v.Slug = r.ActionType
 	}
 	v.AllStepsEnabled = len(r.Steps) > 0
 	v.Unrestricted = r.Criteria.Type == "match-all" && len(r.Criteria.Conditions) == 0 && r.Criteria.Query == "" &&
@@ -63,8 +54,12 @@ func summarizeRule(r opsRule, primary string, contacts []opsContact) ruleView {
 			matched = c.ID
 			ready = c.Status.Enabled != nil && *c.Status.Enabled || c.Method == "email" && c.Status.Enabled == nil
 		}
-		v.Ready = v.Ready && ready && step.Enabled != nil && *step.Enabled
-		d := deliveryStep{Target: matched}
+		v.Ready = v.Ready && safeSegment(matched) && ready && step.Enabled != nil && *step.Enabled
+		d := deliveryStep{}
+		switch step.Contact.Method {
+		case "email", "sms", "voice":
+			d.Target = matched
+		}
 		if step.SendAfter != nil {
 			d.Minutes = *step.SendAfter
 		}
@@ -107,91 +102,140 @@ func (op ruleWrite) matchesDelivery(v ruleView) bool {
 
 type findMapping func(review.Ref, string) (review.Ref, bool)
 
-func (s *Step) planRules(u identity, src sourceInventory, dst targetInventory, mapped findMapping) ([]review.Item, error) {
+func (s *Step) planRules(u identity, src sourceInventory, dst targetInventory, mapped findMapping, owned map[string]string) ([]review.Item, error) {
 	if dst.Rules == nil {
-		return []review.Item{{Key: "contacts/" + u.source + "/rules", Action: review.Manual, Summary: "Refresh the JSM rules with a two-sided notification plan."}}, nil
+		return []review.Item{{Key: "contacts/" + u.source + "/rules", Action: review.Manual, Summary: "Refresh JSM with plan " + s.planFlag() + " --only jsm before continuing."}}, nil
 	}
-	// Distinguish rules recorded by an earlier apply from a user's own rules,
-	// including after an interrupted staging or cutover.
-	owned := map[string]bool{}
+	// A user's customization only protects the event it belongs to. A receipt
+	// still identifies a staged rule after a rename or removal at the source.
+	protected := map[string]bool{}
 	defaults := map[string]bool{}
-	custom := false
-	knownSlugs := map[string]string{}
-	for _, r := range src.Rules {
-		for _, event := range []string{"schedule-start", "schedule-end"} {
-			slug := event + "-" + r.ID
-			knownSlugs[s.match(u.source, "rule-slug", slug)] = slug
-		}
-	}
 	for id, v := range dst.Rules {
-		if slug, ok := knownSlugs[v.Slug]; ok {
-			v.Slug = slug
-			dst.Rules[id] = v
+		slug := owned[id]
+		if slug != "" && slug != v.Event {
+			continue
 		}
-		ref, ok := mapped(review.Ref{Type: notificationRuleType, ID: u.source + "/" + v.Slug}, notificationRuleType)
-		if v.Slug != "" && ok && ref.ID == id && (v.Slug != v.Event || s.tier == "free") {
-			owned[id] = true
-			if v.Slug != v.Event {
-				continue
-			}
-		} else if !v.Default || v.Enabled == nil {
-			custom = true
-			break
-		} else if !*v.Enabled && id != dst.protectedRuleID {
-			retired, ok := mapped(review.Ref{Type: notificationRuleType, ID: u.source + "/retire-" + v.Event}, notificationRuleType)
-			if !ok || retired.ID != id {
-				custom = true
-				break
-			}
-		}
-		if defaults[v.Event] {
-			custom = true
-			break
+		if defaults[v.Event] || v.Enabled == nil {
+			protected[v.Event] = true
 		}
 		defaults[v.Event] = true
+		if id == dst.protectedRuleID || slug == v.Event && slug != "" {
+			continue
+		}
+		if !v.Default || v.Enabled == nil {
+			protected[v.Event] = true
+		} else if !*v.Enabled {
+			retired, ok := mapped(review.Ref{Type: notificationRuleType, ID: u.source + "/retire-" + v.Event}, notificationRuleType)
+			if !ok || retired.ID != id {
+				protected[v.Event] = true
+			}
+		}
 	}
-	if custom || len(defaults) > 0 && len(defaults) != len(defaultNames) {
-		return []review.Item{{Key: "contacts/" + u.source + "/rules", Action: review.Skip, Summary: "Preserve existing JSM notification rules."}}, nil
-	}
-	dst.RuleState = "defaults"
 	rows, err := planRuleGroups(u, src, dst, s.tier, mapped)
 	if err != nil {
 		return nil, err
 	}
+	var prior []string
+	for i, row := range rows {
+		if !row.Action.Calls() {
+			continue
+		}
+		var op ruleWrite
+		if err := json.Unmarshal(row.Payload, &op); err != nil {
+			return nil, err
+		}
+		ref, recorded := mapped(*row.PagerDuty, notificationRuleType)
+		v, exists := dst.Rules[ref.ID]
+		if protected[op.Event] || len(defaults) > 0 && !defaults[op.Event] {
+			rows[i] = review.Item{Key: row.Key, Action: review.Manual, Summary: "Preserve the customized or missing JSM default for " + op.Event + ". Review this event in JSM."}
+			continue
+		}
+		if s.activate {
+			continue
+		}
+		if op.Change == "free-handoff" {
+			rows[i] = review.Item{Key: row.Key, Action: review.Manual, Summary: "Preview only. " + row.Summary}
+			continue
+		}
+		if recorded && exists {
+			if v.Event != op.Event || v.Enabled == nil {
+				rows[i] = review.Item{Key: row.Key, Action: review.Manual, Summary: "Review the recorded JSM rule's event and enabled state."}
+				continue
+			}
+			if op.matchesDelivery(v) {
+				rows[i] = review.Item{Key: row.Key, Action: review.Skip, Summary: "This workspace already staged the reviewed delivery steps."}
+				continue
+			}
+			if *v.Enabled {
+				rows[i] = review.Item{Key: row.Key, Action: review.Manual, Summary: "The active JSM rule differs from PagerDuty. Review its delivery in JSM before restaging."}
+				continue
+			}
+			op.Change, op.Target, op.Content = "restage", ref.ID, v.Content
+			rows[i], err = editItem(row.Key, *row.PagerDuty, op, prior, "Replace the disabled rule's delivery steps and keep its name and conditions. "+strings.TrimPrefix(row.Summary, "Create disabled rule "))
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			rows[i].DependsOn = slices.Clone(prior)
+			if recorded {
+				rows[i].Summary = "Re-create the missing staged rule. " + row.Summary
+			}
+		}
+		prior = append(prior, row.Key)
+	}
+	planned := map[string]bool{}
+	for _, row := range rows {
+		planned[row.Key] = true
+	}
+	for _, id := range slices.Sorted(maps.Keys(owned)) {
+		slug := owned[id]
+		key := ruleKey(u.source, slug)
+		if _, exists := dst.Rules[id]; exists && !planned[key] {
+			rows = append(rows, review.Item{Key: key, Action: review.Manual, Summary: "The recorded JSM rule " + id + " no longer has a separate PagerDuty proposal. Review its delivery in JSM."})
+		}
+	}
 	if s.activate {
 		return planActivation(u, dst, rows, mapped, s.tier)
 	}
-	var prior []string
-	for i := range rows {
-		it := &rows[i]
-		if !it.Action.Calls() {
-			continue
-		}
-		if ref, ok := mapped(*it.PagerDuty, notificationRuleType); ok {
-			action, summary := review.Manual, "A recorded rule changed or disappeared. Review it in JSM before staging again."
-			if owned[ref.ID] {
-				action, summary = review.Skip, "This workspace already staged the rule."
-			}
-			*it = review.Item{Key: it.Key, Action: action, Summary: summary}
-			continue
-		}
-		it.DependsOn = slices.Clone(prior)
-		prior = append(prior, it.Key)
+	if dst.protectedRuleID != "" {
+		rows = append(rows, review.Item{Key: ruleKey(u.source, "check-fallback"), Action: review.Manual, Summary: "The New Alert rule disabled by this workspace is still off. Use plan --activate-notification-rules to review restoring delivery."})
 	}
 	return rows, nil
 }
 
+func (op ruleWrite) contactsReady(dst *targetInventory) bool {
+	for _, step := range op.Steps {
+		matches := dst.Existing[step.Method]
+		i := slices.IndexFunc(matches, func(c existingContact) bool { return c.ID == step.Target && c.Match == step.Match })
+		if i < 0 {
+			return false
+		}
+		enabled := matches[i].Enabled
+		if enabled == nil && step.Method != "email" || enabled != nil && !*enabled {
+			return false
+		}
+	}
+	return len(op.Steps) > 0
+}
+
 func planActivation(u identity, dst targetInventory, rows []review.Item, mapped findMapping, tier string) ([]review.Item, error) {
 	var result []review.Item
-	prior := []string{}
-	active := map[string]string{}
-	events := map[string]bool{}
+	prior := map[string][]string{}
+	active := map[string]map[string]string{}
+	incomplete := map[string]bool{}
 	var fallbackOrder int
-	incomplete := false
 	for _, row := range rows {
+		slug := strings.TrimPrefix(row.Key, ruleKey(u.source, ""))
 		if !row.Action.Calls() {
 			if row.Action == review.Manual {
-				incomplete = true
+				switch {
+				case slug == "high" || slug == "low":
+					incomplete["create-alert"] = true
+				case strings.HasPrefix(slug, "schedule-start"):
+					incomplete["schedule-start"] = true
+				case strings.HasPrefix(slug, "schedule-end"):
+					incomplete["schedule-end"] = true
+				}
 			}
 			result = append(result, row)
 			continue
@@ -200,65 +244,79 @@ func planActivation(u identity, dst targetInventory, rows []review.Item, mapped 
 		if err := json.Unmarshal(row.Payload, &op); err != nil {
 			return nil, err
 		}
-		ref, ok := mapped(*row.PagerDuty, notificationRuleType)
+		ref, recorded := mapped(*row.PagerDuty, notificationRuleType)
 		v := dst.Rules[ref.ID]
-		slug := strings.TrimPrefix(row.PagerDuty.ID, u.source+"/")
-		if !ok || v.Slug != slug || v.Enabled == nil || !v.Ready || !op.matchesDelivery(v) {
-			result = append(result, review.Item{Key: row.Key, Action: review.Manual, Summary: "Stage this rule and verify its current delivery steps and contacts before activation."})
-			incomplete = true
-			continue
-		}
-		active[ref.ID] = v.Content
-		events[v.Event] = true
-		if v.Event == "create-alert" {
+		summary := "Enable the reviewed JSM rule for " + op.Name + " with its current delivery steps and conditions."
+		if op.Change == "free-handoff" {
+			v = dst.Rules[op.Target]
+			if v.Enabled == nil || !op.contactsReady(&dst) || !v.Default && (!recorded || ref.ID != op.Target) {
+				result = append(result, review.Item{Key: row.Key, Action: review.Manual, Summary: "Review the " + op.Name + " default and verify its proposed contacts before activation."})
+				continue
+			}
+			if *v.Enabled && op.matchesDelivery(v) {
+				result = append(result, review.Item{Key: row.Key, Action: review.Skip, Summary: op.Name + " already has the reviewed delivery settings."})
+				continue
+			}
+			summary = row.Summary
+		} else {
+			if !recorded || v.Event != op.Event || v.Enabled == nil || !v.Ready {
+				result = append(result, review.Item{Key: row.Key, Action: review.Manual, Summary: "Stage " + op.Name + " and verify the contacts in its JSM delivery steps before activation."})
+				incomplete[op.Event] = true
+				continue
+			}
+			if active[v.Event] == nil {
+				active[v.Event] = map[string]string{}
+			}
+			active[v.Event][ref.ID] = v.Content
 			if op.Order != nil {
 				fallbackOrder = max(fallbackOrder, *op.Order+1)
 			}
+			if *v.Enabled {
+				result = append(result, review.Item{Key: row.Key, Action: review.Skip, Summary: op.Name + " is already enabled."})
+				continue
+			}
+			if !op.matchesDelivery(v) {
+				details := make([]string, 0, len(v.Steps))
+				for _, step := range v.Steps {
+					label := "operator-added JSM contact"
+					for _, contacts := range dst.Existing {
+						if slices.ContainsFunc(contacts, func(c existingContact) bool { return c.ID == step.Target }) {
+							label = step.Target
+							break
+						}
+					}
+					details = append(details, fmt.Sprintf("%s after %d min", label, step.Minutes))
+				}
+				summary += " JSM delivery differs from PagerDuty. Current steps: " + strings.Join(details, ", ") + "."
+				if len(v.Times) > 0 {
+					summary += " Reminder times: " + strings.Join(v.Times, ", ") + "."
+				}
+				summary += " To use the source settings, stage again first."
+			}
+			op.Change, op.Target, op.Content, op.Order = "activate", ref.ID, v.Content, nil
 		}
-		if *v.Enabled {
-			result = append(result, review.Item{Key: row.Key, Action: review.Skip, Summary: op.Name + " is already enabled."})
-			continue
-		}
-		op.Change = "activate"
-		op.Target = ref.ID
-		op.Content = v.Content
-		op.Order = nil
-		item, err := editItem(row.Key, *row.PagerDuty, op, prior, "Enable the staged "+op.Name+" rule with its reviewed delivery steps and current conditions.")
+		op.EventOnly, op.Baseline = true, dst.eventDigests(op.Event)
+		item, err := editItem(row.Key, *row.PagerDuty, op, prior[op.Event], summary)
 		if err != nil {
 			return nil, err
 		}
 		result = append(result, item)
-		prior = append(prior, item.Key)
-	}
-	if incomplete {
-		for i, it := range result {
-			if it.Action.Calls() {
-				result[i] = review.Item{Key: it.Key, Action: review.Manual, Summary: "Finish staging and verifying this user's other notification rules before cutover."}
-			}
-		}
-		return result, nil
-	}
-	if tier == "free" || len(active) == 0 {
-		return result, nil
+		prior[op.Event] = append(prior[op.Event], item.Key)
 	}
 	for _, event := range []string{"schedule-start", "schedule-end", "create-alert"} {
-		if !events[event] {
-			continue
-		}
 		id := dst.defaultID(event)
+		guard := event == "create-alert" && dst.protectedRuleID != ""
+		if guard {
+			id = dst.protectedRuleID
+		}
 		v := dst.Rules[id]
-		if id == "" || !v.Default || v.Enabled == nil {
+		if id == "" || v.Enabled == nil || (!guard && (tier == "free" || len(active[event]) == 0 || !v.Default || incomplete[event])) {
 			continue
 		}
-		op := ruleWrite{User: u.source, Account: u.target, Tier: tier, Name: defaultNames[event], Event: event, Target: id, Content: v.Content, Baseline: dst.RuleDigests, ActiveRules: active}
-		slug := "retire-" + event
+		op := ruleWrite{User: u.source, Account: u.target, Tier: tier, Name: defaultNames[event], Event: event, Target: id, Content: v.Content, Baseline: dst.RuleDigests, ActiveRules: active[event]}
+		slug, summary := "retire-"+event, "Disable the default "+op.Name+" after confirming its replacements are active."
 		op.Change = "retire"
-		summary := "Disable the default " + op.Name + " after confirming its replacements are active."
 		if event == "create-alert" {
-			if !*v.Enabled && id != dst.protectedRuleID {
-				continue
-			}
-			// JSM accepts positions starting at zero. Put the fallback after both urgency rules.
 			restored, already := mapped(review.Ref{Type: notificationRuleType, ID: u.source + "/restore-new-alert"}, notificationRuleType)
 			if already && restored.ID == id {
 				if !*v.Enabled {
@@ -266,21 +324,42 @@ func planActivation(u identity, dst targetInventory, rows []review.Item, mapped 
 				}
 				continue
 			}
-			op.Change = "fallback"
+			if !*v.Enabled && !guard {
+				continue
+			}
+			op.Change, slug, summary = "fallback", "restore-new-alert", "Enable New Alert below the migrated urgency rules as a fallback."
 			op.Order = &fallbackOrder
-			slug = "restore-new-alert"
-			summary = "Enable New Alert below the migrated urgency rules as a fallback."
+			if guard {
+				op.Change = "restore-guard"
+				if len(active[event]) == 0 {
+					op.Order = nil
+					summary = "Restore the New Alert rule disabled by this workspace, with its current steps and conditions."
+				}
+			}
 		} else if !*v.Enabled {
 			continue
 		}
-		row, err := editItem(ruleKey(u.source, slug), review.Ref{Type: notificationRuleType, ID: u.source + "/" + slug}, op, prior, summary)
+		op.EventOnly, op.Baseline = true, dst.eventDigests(op.Event)
+		item, err := editItem(ruleKey(u.source, slug), review.Ref{Type: notificationRuleType, ID: u.source + "/" + slug}, op, prior[op.Event], summary)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, row)
-		prior = append(prior, row.Key)
+		result = append(result, item)
+		prior[op.Event] = append(prior[op.Event], item.Key)
 	}
 	return result, nil
+}
+
+// Activation decisions are independent across events. Bind each write to all
+// rules for its event so an unrelated failure cannot withhold a ready cutover.
+func (dst targetInventory) eventDigests(event string) map[string]string {
+	digests := map[string]string{}
+	for id, r := range dst.Rules {
+		if r.Event == event {
+			digests[id] = dst.RuleDigests[id]
+		}
+	}
+	return digests
 }
 
 func editItem(key string, pd review.Ref, op ruleWrite, prior []string, summary string) (review.Item, error) {
@@ -292,7 +371,7 @@ func isRuleEdit(it review.Item) bool {
 	return it.Action == review.Update && it.PagerDuty != nil && it.PagerDuty.Type == notificationRuleType
 }
 
-func (s *Step) editState(ctx context.Context, it review.Item) (ruleWrite, *targetInventory, ruleView, error) {
+func (s *Step) editState(ctx context.Context, it review.Item, deps run.Results) (ruleWrite, *targetInventory, ruleView, error) {
 	var op ruleWrite
 	var v ruleView
 	err := json.Unmarshal(it.Payload, &op)
@@ -303,7 +382,22 @@ func (s *Step) editState(ctx context.Context, it review.Item) (ruleWrite, *targe
 	if err = s.checkTier(op.Tier); err != nil {
 		return op, nil, v, err
 	}
-	dst, err := s.readTarget(ctx, u)
+	dst, err := s.waitForTarget(ctx, u, func(dst *targetInventory) bool {
+		for _, key := range it.DependsOn {
+			d := deps[key]
+			if d.State != review.Done || d.JSM == nil {
+				continue
+			}
+			id := d.JSM.ID
+			if _, active := op.ActiveRules[id]; active {
+				r := dst.Rules[id]
+				if r.Enabled == nil || !*r.Enabled {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	if err != nil {
 		return op, nil, v, err
 	}
@@ -315,11 +409,14 @@ func (s *Step) editState(ctx context.Context, it review.Item) (ruleWrite, *targe
 }
 
 func (s *Step) applyRuleEdit(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {
-	op, dst, v, err := s.editState(ctx, it)
+	op, dst, v, err := s.editState(ctx, it, deps)
 	if err != nil {
 		return run.Outcome{}, err
 	}
 	current := maps.Clone(dst.RuleDigests)
+	if op.EventOnly {
+		current = dst.eventDigests(op.Event)
+	}
 	baseline := maps.Clone(op.Baseline)
 	for _, key := range it.DependsOn {
 		d := deps[key]
@@ -334,7 +431,7 @@ func (s *Step) applyRuleEdit(ctx context.Context, it review.Item, deps run.Resul
 	}
 	// Repeating this exact order PATCH is idempotent. The public list can
 	// truncate relative positions, so an uncertain fallback update needs a receipt.
-	if op.Change == "fallback" && *v.Enabled && v.Content == op.Content {
+	if (op.Change == "fallback" || op.Change == "restore-guard") && *v.Enabled && v.Content == op.Content {
 		current[op.Target] = baseline[op.Target]
 	}
 	if !maps.Equal(current, baseline) || v.Content != op.Content {
@@ -346,26 +443,43 @@ func (s *Step) applyRuleEdit(ctx context.Context, it review.Item, deps run.Resul
 			return run.Outcome{}, errors.New("a replacement rule is not active and ready; keep default delivery")
 		}
 	}
-	enabled := op.Change == "activate" || op.Change == "fallback"
+	// The API requires a name on updates. Preserve the current name, including
+	// an operator rename; the reviewed fingerprint above binds it to this plan.
+	name := ""
+	for _, r := range dst.liveRules {
+		if r.ID == op.Target {
+			name = r.Name
+			break
+		}
+	}
 	var body any
 	switch op.Change {
 	case "stage-handoff":
-		if op.Tier != "free" || !v.Default || !*v.Enabled || op.Event != "schedule-start" && op.Event != "schedule-end" {
-			return run.Outcome{}, errors.New("the Free-tier handoff default differs from the reviewed rule")
+		// A pending plan from an older CLI would disable a live Free default.
+		return run.Outcome{}, errors.New("review a fresh activation plan to update Free handoff delivery")
+	case "free-handoff", "restage":
+		if op.Change == "free-handoff" {
+			if op.Tier != "free" || op.Event != "schedule-start" && op.Event != "schedule-end" || !op.contactsReady(dst) {
+				return run.Outcome{}, errors.New("verify the reviewed Free handoff contacts before activation")
+			}
+		} else if *v.Enabled || op.Tier == "free" {
+			return run.Outcome{}, errors.New("only a disabled staged rule can be restaged")
 		}
 		b, err := op.body(dst)
 		if err != nil {
 			return run.Outcome{}, err
 		}
+		b.Name, b.Criteria, b.Order = name, nil, nil
+		b.Enabled = op.Change == "free-handoff"
 		body = b
-	case "activate", "retire", "fallback":
-		if op.Change == "activate" && (!v.Ready || !op.matchesDelivery(v)) {
+	case "activate", "retire", "fallback", "restore-guard":
+		if op.Change == "activate" && !v.Ready {
 			return run.Outcome{}, errors.New("verify all staged contacts and steps before activation")
 		}
-		if op.Change != "activate" && (!v.Default || len(op.ActiveRules) == 0) {
+		if (op.Change == "retire" || op.Change == "fallback") && (!v.Default || len(op.ActiveRules) == 0) {
 			return run.Outcome{}, errors.New("default replacement has not been verified")
 		}
-		patch := map[string]any{"enabled": enabled, "name": op.Name, "actionType": op.Event}
+		patch := map[string]any{"enabled": op.Change != "retire", "name": name, "actionType": op.Event}
 		if op.Order != nil {
 			patch["order"] = *op.Order
 		}
@@ -378,7 +492,7 @@ func (s *Step) applyRuleEdit(ctx context.Context, it review.Item, deps run.Resul
 }
 
 func (s *Step) lookupRuleEdit(ctx context.Context, it review.Item) (run.Lookup, error) {
-	op, dst, v, err := s.editState(ctx, it)
+	op, dst, v, err := s.editState(ctx, it, nil)
 	if err != nil {
 		return run.Lookup{}, err
 	}
@@ -386,7 +500,12 @@ func (s *Step) lookupRuleEdit(ctx context.Context, it review.Item) (run.Lookup, 
 	switch op.Change {
 	case "stage-handoff":
 		found = !*v.Enabled && v.Unrestricted && op.matchesDelivery(v) && v.Slug == op.Event
-	case "fallback":
+	case "free-handoff", "restage":
+		found = *v.Enabled == (op.Change == "free-handoff") && op.matchesDelivery(v)
+	case "fallback", "restore-guard":
+		if op.Order == nil && *v.Enabled && v.Content == op.Content {
+			return run.Lookup{Outcome: run.LookupFound, JSM: it.JSM}, nil
+		}
 		if v.Content == op.Content {
 			return run.Lookup{Outcome: run.LookupNotFound}, nil
 		}

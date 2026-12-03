@@ -173,10 +173,6 @@ func (s *Step) readTarget(ctx context.Context, u identity) (*targetInventory, er
 		}
 		out.RuleDigests[r.ID] = hash
 		view := summarizeRule(r, primary, contacts)
-		if strings.HasPrefix(view.Slug, "schedule-start-") || strings.HasPrefix(view.Slug, "schedule-end-") {
-			// A user could give an unrelated rule a migration-like name containing private text.
-			view.Slug = s.match(u.source, "rule-slug", view.Slug)
-		}
 		r.Enabled = nil
 		view.Content, err = s.ruleDigest(u, r)
 		if err != nil {

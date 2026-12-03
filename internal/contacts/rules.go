@@ -37,6 +37,7 @@ type ruleWrite struct {
 	Times       []string          `json:"times,omitempty"`
 	Steps       []ruleStep        `json:"steps"`
 	Baseline    map[string]string `json:"baseline"`
+	EventOnly   bool              `json:"event_only,omitempty"`
 	Change      string            `json:"change,omitempty"`
 	Target      string            `json:"target,omitempty"`
 	Content     string            `json:"content,omitempty"`
@@ -51,11 +52,8 @@ func isRuleCreate(it review.Item) bool {
 
 func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier string, mapped func(review.Ref, string) (review.Ref, bool)) ([]review.Item, error) {
 	prefix := "contacts/" + u.source + "/"
-	if dst.RuleState == "custom" {
-		return []review.Item{{Key: prefix + "rules", Action: review.Skip, Summary: "Preserve existing JSM notification rules."}}, nil
-	}
 	if dst.RuleDigests == nil {
-		return []review.Item{{Key: prefix + "rules", Action: review.Manual, Summary: "Refresh JSM with plan --notification-rules before staging rules."}}, nil
+		return []review.Item{{Key: prefix + "rules", Action: review.Manual, Summary: "Refresh both sides in the current rule plan before continuing."}}, nil
 	}
 	contacts := map[string]contact{}
 	for _, c := range src.Contacts {
@@ -64,7 +62,15 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 	groups := map[string]*ruleWrite{}
 	var items []review.Item
 	var order []string
-	missing := map[string]bool{}
+	missing := map[string][]string{}
+	skipped := map[string]string{}
+	contactRows, _, _ := planContacts(u, src, dst, tier, nil)
+	for _, row := range contactRows {
+		if row.Action == review.Skip {
+			skipped[strings.TrimPrefix(row.Key, prefix+"contact/")] = row.Summary
+		}
+	}
+	notes := map[string][]string{}
 	for _, r := range src.Rules {
 		var events []string
 		switch r.Kind {
@@ -85,8 +91,15 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 			continue
 		}
 		c := contacts[r.ContactID]
-		if c.Method == "" || c.Skip != "" || tier == "free" && c.Method == "voice" {
-			items = append(items, review.Item{Key: prefix + "rule/" + r.Kind + "/" + r.ID, Action: review.Skip, Summary: "The source contact cannot be migrated."})
+		if c.Method == "" || skipped[r.ContactID] != "" {
+			reason := skipped[r.ContactID]
+			if reason == "" {
+				reason = "The source contact is missing or unsupported."
+			}
+			if r.Kind == "high" || r.Kind == "low" {
+				notes[r.Kind] = append(notes[r.Kind], "Omitted contact "+r.ContactID+". "+reason)
+			}
+			items = append(items, review.Item{Key: prefix + "rule/" + r.Kind + "/" + r.ID, Action: review.Skip, Summary: "Omit the step for contact " + r.ContactID + ". " + reason})
 			continue
 		}
 		ref, known := mapped(review.Ref{Type: "contact", ID: c.ID}, "contact")
@@ -114,6 +127,9 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 					name = defaultNames[event]
 				}
 			}
+			if event != "create-alert" && nearestAdvance(r.Minutes) != r.Minutes {
+				notes[slug] = append(notes[slug], fmt.Sprintf("%s rounded from %d minutes to %d.", r.ID, r.Minutes, nearestAdvance(r.Minutes)))
+			}
 			op := groups[slug]
 			if op == nil {
 				op = &ruleWrite{User: u.source, Account: u.target, Tier: tier, Name: name, Event: event, Order: position, Times: times, Baseline: dst.RuleDigests}
@@ -121,7 +137,7 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 				order = append(order, slug)
 			}
 			if tier == "free" {
-				op.Change = "stage-handoff"
+				op.Change = "free-handoff"
 				if !slices.Contains(op.Times, times[0]) {
 					op.Times = append(op.Times, times[0])
 				}
@@ -129,29 +145,65 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 					continue
 				}
 			}
-			if !ready {
-				missing[slug] = true
+			if !ready && !slices.Contains(missing[slug], c.ID) {
+				missing[slug] = append(missing[slug], c.ID)
 			}
 			op.Steps = append(op.Steps, ruleStep{r.ID, c.ID, ref.ID, c.Method, c.Match, minutes})
 		}
 	}
 	// High and Low take explicit positions in this order; handoff rules have independent event types.
 	slices.Sort(order)
+	if tier != "free" {
+		// Prefer an existing staged rule if another source reminder later rounds
+		// to the same slot. A new source ID must not replace its recorded target.
+		type slot struct{ event, target, time string }
+		survivors := map[slot]string{}
+		for _, slug := range order {
+			op := groups[slug]
+			if len(op.Times) == 0 || len(missing[slug]) != 0 {
+				continue
+			}
+			k := slot{op.Event, op.Steps[0].Target, op.Times[0]}
+			first := survivors[k]
+			if first == "" {
+				survivors[k] = slug
+				continue
+			}
+			recorded := func(key string) bool {
+				ref, ok := mapped(review.Ref{Type: notificationRuleType, ID: u.source + "/" + key}, notificationRuleType)
+				_, exists := dst.Rules[ref.ID]
+				return ok && exists
+			}
+			if recorded(slug) && !recorded(first) {
+				first, slug = slug, first
+				survivors[k] = first
+			}
+			notes[first] = append(notes[first], "Includes "+groups[slug].Steps[0].SourceRule+" at the same reminder.")
+			notes[first] = append(notes[first], notes[slug]...)
+			delete(groups, slug)
+		}
+	}
 	var prior []string
 	for _, slug := range order {
 		op := groups[slug]
+		if op == nil {
+			continue
+		}
 		slices.SortFunc(op.Steps, func(a, b ruleStep) int {
 			return cmp.Or(cmp.Compare(a.Minutes, b.Minutes), strings.Compare(a.SourceRule, b.SourceRule))
 		})
 		key := ruleKey(u.source, slug)
-		if missing[slug] {
-			items = append(items, review.Item{Key: key, Action: review.Manual, Summary: "Apply and verify the contact mappings for " + op.Name + ", then plan notification rules again."})
+		if len(missing[slug]) > 0 {
+			items = append(items, review.Item{Key: key, Action: review.Manual, Summary: "Review the contact mappings for " + strings.Join(missing[slug], ", ") + " before staging " + op.Name + "."})
 			continue
 		}
 		action := review.Create
 		var target *review.Ref
-		if op.Change == "stage-handoff" {
+		if op.Change == "free-handoff" {
 			id := dst.defaultID(op.Event)
+			if ref, ok := mapped(review.Ref{Type: notificationRuleType, ID: u.source + "/" + slug}, notificationRuleType); ok && dst.Rules[ref.ID].Event == op.Event {
+				id = ref.ID
+			}
 			if id == "" {
 				items = append(items, review.Item{Key: key, Action: review.Manual, Summary: "No unique default " + op.Name + " rule is available for Free-tier handoff staging."})
 				continue
@@ -172,13 +224,16 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 		}
 		summary := fmt.Sprintf("Create disabled rule %s (%s). Steps: %s.", op.Name, op.Event, strings.Join(details, ", "))
 		if action == review.Update {
-			summary = fmt.Sprintf("Replace the steps in %s with %s and leave it disabled until activation.", op.Name, strings.Join(details, ", "))
+			summary = fmt.Sprintf("Replace the steps in %s with %s at activation, keeping handoff delivery enabled.", op.Name, strings.Join(details, ", "))
 		}
 		if op.Order != nil {
 			summary += fmt.Sprintf(" Order %d.", *op.Order)
 		}
 		if len(op.Times) > 0 {
 			summary += " Reminder times: " + strings.Join(op.Times, ", ") + "."
+		}
+		if len(notes[slug]) > 0 {
+			summary += " " + strings.Join(notes[slug], " ")
 		}
 		if slug == "low" {
 			summary += " Review the priority condition on High urgency before cutover."
@@ -228,7 +283,7 @@ type apiRule struct {
 	Name       string            `json:"name"`
 	ActionType string            `json:"actionType"`
 	Enabled    bool              `json:"enabled"`
-	Criteria   map[string]string `json:"criteria"`
+	Criteria   map[string]string `json:"criteria,omitempty"`
 	Steps      []apiRuleStep     `json:"steps"`
 	Order      *int              `json:"order,omitempty"`
 	Times      []string          `json:"notificationTime,omitempty"`
@@ -261,11 +316,6 @@ func (s *Step) applyRule(ctx context.Context, it review.Item, deps run.Results) 
 	if err != nil {
 		return run.Outcome{}, err
 	}
-	dst, err := s.readTarget(ctx, u)
-	if err != nil {
-		return run.Outcome{}, err
-	}
-	current := maps.Clone(dst.RuleDigests)
 	for _, key := range it.DependsOn {
 		result := deps[key]
 		if result.State != review.Done {
@@ -274,13 +324,28 @@ func (s *Step) applyRule(ctx context.Context, it review.Item, deps run.Results) 
 		if result.JSM == nil || result.JSM.Type != notificationRuleType {
 			return run.Outcome{}, errors.New("preceding rule has no confirmed target ID")
 		}
-		i := slices.IndexFunc(dst.liveRules, func(r opsRule) bool { return r.ID == result.JSM.ID })
-		if i < 0 || dst.liveRules[i].Enabled == nil || *dst.liveRules[i].Enabled {
+	}
+	dst, err := s.waitForTarget(ctx, u, func(dst *targetInventory) bool {
+		for _, key := range it.DependsOn {
+			if _, ok := dst.Rules[deps[key].JSM.ID]; !ok {
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return run.Outcome{}, err
+	}
+	current, baseline := maps.Clone(dst.RuleDigests), maps.Clone(op.Baseline)
+	for _, key := range it.DependsOn {
+		id := deps[key].JSM.ID
+		if prev := dst.Rules[id]; prev.Enabled == nil || *prev.Enabled {
 			return run.Outcome{}, errors.New("a staged rule changed or is not visible; review the target rules")
 		}
-		delete(current, result.JSM.ID)
+		delete(current, id)
+		delete(baseline, id)
 	}
-	if current == nil || !maps.Equal(current, op.Baseline) {
+	if current == nil || !maps.Equal(current, baseline) {
 		return run.Outcome{}, errors.New("target notification rules changed; review a fresh plan")
 	}
 	body, err := op.body(dst)

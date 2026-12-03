@@ -177,7 +177,7 @@ env TEST_STAGED_RULE=1
 exec jsm-ops-migrator plan --activate-notification-rules --jsm-plan standard
 stdout '1 call'
 grep 'Changes from plan v14 to v15' $W/plans/v15/diff.md
-grep 'Enable the staged High urgency' $W/plans/v15/plan.md
+grep 'Enable the reviewed JSM rule for High urgency' $W/plans/v15/plan.md
 grep 'phones are verified' $W/plans/v15/risk-queue.md
 ! exec jsm-ops-migrator apply --version 15 --non-interactive
 ! exists $W/plans/v15/confirmation.md

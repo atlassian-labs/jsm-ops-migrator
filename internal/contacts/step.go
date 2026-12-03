@@ -106,6 +106,16 @@ func (s *Step) Read(ctx context.Context, side review.Side, w *discover.Writer) e
 	return readErr
 }
 
+func (s *Step) planFlag() string {
+	if s.activate {
+		return "--activate-notification-rules"
+	}
+	if s.rulesOnly {
+		return "--notification-rules"
+	}
+	return "--contacts"
+}
+
 func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	var result run.Planned
 	var coverageNote string
@@ -125,6 +135,21 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 		}
 		result.Items = append(result.Items, review.Item{Key: "contacts/services/" + svc.ID, Action: review.Manual, Summary: summary})
 	}
+	// A receipt identifies our rule even if its display name or source changes.
+	owned := map[string]map[string]string{}
+	for link := range in.Mappings.All() {
+		if link.PagerDuty.Type != notificationRuleType || link.JSM.Type != notificationRuleType {
+			continue
+		}
+		user, slug, ok := strings.Cut(link.PagerDuty.ID, "/")
+		if !ok || link.Item != ruleKey(user, slug) || strings.HasPrefix(slug, "retire-") || slug == "restore-new-alert" {
+			continue
+		}
+		if owned[user] == nil {
+			owned[user] = map[string]string{}
+		}
+		owned[user][link.JSM.ID] = slug
+	}
 	for _, u := range s.users {
 		var src, dst inventory
 		sourceOK, err := in.PagerDuty.Get(ctx, s.Name(), "inventory", u.source, &src)
@@ -140,7 +165,7 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 		if !mappingMatches {
 			result.Messages = append(result.Messages, messages.Message{
 				Class: messages.Blocker, Code: "refresh_contacts", Item: key,
-				Text: "This mapping differs from the saved reads. Run plan --contacts again with both sides.",
+				Text: "This mapping differs from the saved reads. Run plan " + s.planFlag() + " again with both sides.",
 			})
 		}
 		summary := strings.TrimSpace(src.Problem + " " + dst.Problem)
@@ -159,21 +184,21 @@ func (s *Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) 
 			if ok {
 				if dst.Target.AlertRuleEnabled == nil {
 					result.Messages = append(result.Messages, messages.Message{Class: messages.Blocker, Code: "refresh_contact_rules", Item: key,
-						Text: "Refresh this user’s recorded New Alert rule with plan --contacts --only jsm."})
+						Text: "Refresh this user’s recorded New Alert rule with plan " + s.planFlag() + " --only jsm."})
 					continue
 				}
 				dst.Target.recognizeGuard(prior.ID)
 			}
 			if s.rulesOnly || s.activate {
-				rows, err := s.planRules(u, *src.Source, *dst.Target, in.Mappings.Find)
+				rows, err := s.planRules(u, *src.Source, *dst.Target, in.Mappings.Find, owned[u.source])
 				if err != nil {
 					return result, err
 				}
 				result.Items = append(result.Items, rows...)
-				if slices.ContainsFunc(rows, func(row review.Item) bool { return row.Action == review.Update }) {
-					text := "Staging pauses this user's default handoff notifications until activation. Each selected reminder applies to every listed contact on that event."
-					if s.activate {
-						text = "Confirm this user's phones are verified in JSM. Review the High urgency priority condition and whether central notification settings override these personal rules before activating delivery."
+				if s.activate && slices.ContainsFunc(rows, func(row review.Item) bool { return row.Action == review.Update }) {
+					text := "Confirm this user's phones are verified in JSM. Review the High urgency priority condition and whether central notification settings override these personal rules before activating delivery."
+					if s.tier == "free" {
+						text = "Confirm the reviewed Free handoff changes. Every listed contact receives every selected reminder. Verify phone contacts before enabling delivery."
 					}
 					result.Messages = append(result.Messages, messages.Message{Class: messages.Warning, Item: key, Code: "notification_delivery_change", Text: text})
 				}

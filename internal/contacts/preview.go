@@ -30,13 +30,6 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 	case "empty":
 		add("rules", review.Manual, "No existing JSM rules. Review the proposed disabled rules.")
 	}
-	usable := map[string]bool{}
-	proposed := map[string]map[string]string{}
-	type candidate struct {
-		index   int
-		contact contact
-	}
-	var writes []candidate
 	var warnings []messages.Message
 	if src.HighOnly {
 		add("urgency", review.Skip, "PagerDuty returned only high-urgency rules because the account lacks low urgency.")
@@ -44,63 +37,7 @@ func planUser(u identity, src sourceInventory, dst targetInventory, tier string)
 	if src.StatusUnavailable {
 		add("status-updates", review.Skip, "The PagerDuty plan does not include status-update rules.")
 	}
-	for _, c := range contactsByRuleUse(src, dst.RuleState, tier) {
-		why := c.Skip
-		action := review.Skip
-		existing := dst.Existing[c.Method]
-		match := slices.IndexFunc(existing, func(e existingContact) bool { return e.Match == c.Match })
-		item := review.Item{Key: key + "/contact/" + c.ID}
-		switch {
-		case why != "":
-		case c.Method == "voice" && tier == "free":
-			why = "Voice notifications require a paid JSM plan."
-		case match >= 0:
-			if slices.ContainsFunc(existing[match+1:], func(e existingContact) bool { return e.Match == c.Match }) {
-				why = "Multiple JSM contacts match this destination. Review the duplicates."
-				break
-			}
-			usable[c.ID] = true
-			action = review.Map
-			item.JSM = &review.Ref{Type: "contact", ID: existing[match].ID}
-			why = "Reuse the matching destination."
-			if existing[match].Enabled == nil {
-				why += " JSM did not report whether the contact is enabled."
-			} else if !*existing[match].Enabled {
-				why += " The JSM contact is disabled. Check its status before activating rules."
-			}
-		case proposed[c.Method][c.Match] != "":
-			usable[c.ID] = true
-			action = review.Verify
-			item.DependsOn = []string{proposed[c.Method][c.Match]}
-			writes = append(writes, candidate{len(items), c})
-			why = "Reuse the destination already proposed for this user."
-		case len(dst.Existing[c.Method])+len(proposed[c.Method]) >= 2:
-			why = "The two contact slots for this method are already allocated."
-		case c.Method == "email" && !dst.HasPrimaryEmail:
-			action = review.Manual
-			why = "The account email is not visible yet. Refresh JSM before allocating the additional email slot."
-		default:
-			usable[c.ID] = true
-			if proposed[c.Method] == nil {
-				proposed[c.Method] = make(map[string]string)
-			}
-			proposed[c.Method][c.Match] = item.Key
-			writes = append(writes, candidate{len(items), c})
-			action = review.Create
-			why = "Create this contact."
-			if c.Method == "email" {
-				why += " JSM checks the destination against its disposable-email policy on creation."
-			}
-			if c.Method == "sms" || c.Method == "voice" {
-				why += " The user may need to verify the number before activation."
-			}
-		}
-		if action == review.Map || action.Calls() {
-			item.PagerDuty = &review.Ref{Type: "contact", ID: c.ID}
-		}
-		item.Action, item.Summary = action, c.Method+": "+why
-		items = append(items, item)
-	}
+	items, usable, writes := planContacts(u, src, dst, tier, items)
 	replaceAlerts := dst.RuleState != "custom" && tier != "free" && slices.ContainsFunc(src.Rules, func(r rule) bool {
 		return (r.Kind == "high" || r.Kind == "low") && usable[r.ContactID]
 	})
@@ -229,4 +166,75 @@ func nearestAdvance(n int) int {
 		}
 	}
 	return best
+}
+
+type contactCandidate struct {
+	index   int
+	contact contact
+}
+
+// Both plan modes use the same allocation order and skip decisions.
+func planContacts(u identity, src sourceInventory, dst targetInventory, tier string, items []review.Item) ([]review.Item, map[string]bool, []contactCandidate) {
+	key := "contacts/" + u.source
+	usable := map[string]bool{}
+	proposed := map[string]map[string]string{}
+	var writes []contactCandidate
+	for _, c := range contactsByRuleUse(src, dst.RuleState, tier) {
+		why := c.Skip
+		action := review.Skip
+		existing := dst.Existing[c.Method]
+		match := slices.IndexFunc(existing, func(e existingContact) bool { return e.Match == c.Match })
+		item := review.Item{Key: key + "/contact/" + c.ID}
+		switch {
+		case why != "":
+		case c.Method == "voice" && tier == "free":
+			why = "Voice notifications require a paid JSM plan."
+		case match >= 0:
+			if slices.ContainsFunc(existing[match+1:], func(e existingContact) bool { return e.Match == c.Match }) {
+				why = "Multiple JSM contacts match this destination. Review the duplicates."
+				break
+			}
+			usable[c.ID] = true
+			action = review.Map
+			item.JSM = &review.Ref{Type: "contact", ID: existing[match].ID}
+			why = "Reuse the matching destination."
+			if existing[match].Enabled == nil {
+				why += " JSM did not report whether the contact is enabled."
+			} else if !*existing[match].Enabled {
+				why += " The JSM contact is disabled. Check its status before activating rules."
+			}
+		case proposed[c.Method][c.Match] != "":
+			usable[c.ID] = true
+			action = review.Verify
+			item.DependsOn = []string{proposed[c.Method][c.Match]}
+			writes = append(writes, contactCandidate{len(items), c})
+			why = "Reuse the destination already proposed for this user."
+		case len(dst.Existing[c.Method])+len(proposed[c.Method]) >= 2:
+			why = "The two contact slots for this method are already allocated."
+		case c.Method == "email" && !dst.HasPrimaryEmail:
+			action = review.Manual
+			why = "The account email is not visible yet. Refresh JSM before allocating the additional email slot."
+		default:
+			usable[c.ID] = true
+			if proposed[c.Method] == nil {
+				proposed[c.Method] = make(map[string]string)
+			}
+			proposed[c.Method][c.Match] = item.Key
+			writes = append(writes, contactCandidate{len(items), c})
+			action = review.Create
+			why = "Create this contact."
+			if c.Method == "email" {
+				why += " JSM checks the destination against its disposable-email policy on creation."
+			}
+			if c.Method == "sms" || c.Method == "voice" {
+				why += " The user may need to verify the number before activation."
+			}
+		}
+		if action == review.Map || action.Calls() {
+			item.PagerDuty = &review.Ref{Type: "contact", ID: c.ID}
+		}
+		item.Action, item.Summary = action, c.Method+": "+why
+		items = append(items, item)
+	}
+	return items, usable, writes
 }

@@ -40,13 +40,15 @@ After applying the contact plan, use the same workspace to plan rules for the ma
 jsm-ops-migrator plan --notification-rules --workspace "$WORKSPACE"
 ```
 
-Open the version's `plan.md`. A paid plan groups the reviewed steps into High urgency and Low urgency rules, in that order. Each handoff produces a schedule-start rule, a schedule-end rule, or both. The review names the contact IDs, step delays and reminder times. A missing contact mapping requires another contact plan. Users with customized rules keep their settings.
+Open the version’s `plan.md`. On paid tiers, the staging plan groups High urgency and Low urgency steps into separate rules. It shows the contact IDs, step delays and any rounding of handoff reminders. Handoffs with the same event, contact and rounded time share one rule.
 
-On Free, the plan updates the existing Schedule Start and Schedule End defaults for the events present in PagerDuty. Each event gets the union of the mapped contacts and rounded advance times. Every listed contact receives every selected reminder. The default email and immediate reminder appear only when a source rule calls for them. Free reports High and Low urgency as skipped.
+Apply the reviewed version to stage paid-tier rules disabled. If PagerDuty changes, a new staging plan can update the delivery steps on a disabled rule or re-create a deleted rule. Restaging keeps the rule’s current JSM name and conditions and replaces its steps with those shown in the plan. To keep steps you added in JSM, review them in the activation plan.
 
-If JSM rejects an additional rule because of a plan limit, inspect the run for rules already written. Generate a fresh Free-tier plan to review handoff updates before applying it.
+A skipped contact has an omission reason. A rule waiting on a mapping names the contact to resolve. A customized JSM default or an unresolved rule can require manual review for that event. Other events can proceed.
 
-Apply the reviewed plan version to stage the rules disabled. On Free, review the warning before applying because updating an enabled handoff default pauses its notifications until cutover.
+On Free, staging previews changes to the existing Schedule Start and Schedule End defaults. Handoff delivery continues with its current settings until you apply the activation plan. Each event gets the union of the mapped contacts and rounded advance times. Every listed contact receives every selected reminder. Free skips High and Low urgency.
+
+If JSM rejects an additional rule because of a plan limit, inspect the run for rules already written. Generate a fresh plan for the site’s actual tier before cutover.
 
 ## Activate staged rules
 
@@ -56,7 +58,9 @@ Ask each user to verify their SMS and voice contacts in JSM. The contacts API re
 jsm-ops-migrator plan --activate-notification-rules --workspace "$WORKSPACE"
 ```
 
-Open the new version’s `plan.md`. It lists the staged rules to enable, any matching paid-tier handoff defaults to disable, and any New Alert fallback to restore below the urgency rules. Activation preserves the reviewed rule conditions. Verify the final urgency and fallback order in JSM because the API can truncate reported positions. If a staged rule or a contact is missing, changed, or disabled for delivery, review that user's manual items before cutover.
+Open the new version’s `plan.md`. On paid tiers, activation enables the staged rules with their reviewed JSM steps and conditions, including changes you made in JSM. When all replacements for a handoff event are ready and active, the CLI can disable that event’s untouched default. On Free, activation updates each applicable default’s steps and reminders and enables it in one request. A contact awaiting verification keeps the affected rule available for manual review.
+
+If this workspace disabled New Alert during contact creation, the plan offers to restore it even when no urgency replacement is ready. With migrated urgency rules, verify their conditions and the final fallback order in JSM because the API can truncate reported positions.
 
 Record a reason for each delivery warning in the version’s `acceptance-template.yaml`, then apply the version you reviewed using the same workspace and JSM tier.
 

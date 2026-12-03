@@ -182,6 +182,18 @@ func TestPartialReadsAndChangedMappings(t *testing.T) {
 	if len(plan.Messages) != 1 || plan.Messages[0].Code != "refresh_contacts" || plan.Messages[0].Item != "contacts/P1" {
 		t.Fatal("stale mapping was not blocked")
 	}
+	for _, mode := range []struct {
+		rules, activate bool
+		flag            string
+	}{
+		{false, false, "--contacts"}, {true, false, "--notification-rules"}, {false, true, "--activate-notification-rules"},
+	} {
+		s.rulesOnly, s.activate = mode.rules, mode.activate
+		current, err := s.Plan(ctx, in)
+		if err != nil || len(current.Messages) != 1 || !strings.Contains(current.Messages[0].Text, "plan "+mode.flag+" again") {
+			t.Fatalf("refresh %s: %v %v", mode.flag, current.Messages, err)
+		}
+	}
 	for _, item := range plan.Items {
 		if strings.HasPrefix(item.Key, "contacts/P1/") {
 			t.Fatal("planned from a different account's cached data")
