@@ -37,7 +37,15 @@ const (
 	// nothing and takes no lock, so a command such as pause never blocks a
 	// running apply.
 	OpenShared
+	// OpenUnchanged requires state.db at the binary's schema version and
+	// applies nothing, as OpenShared does, and takes the workspace lock. It
+	// is for a command that only shows what the workspace holds: showing it
+	// must not make the workspace one an earlier binary can no longer open.
+	OpenUnchanged
 )
+
+// asIs reports whether the mode leaves state.db as it finds it.
+func (m OpenMode) asIs() bool { return m == OpenShared || m == OpenUnchanged }
 
 var (
 	// ErrStateNotFound means state.db is missing or was never initialized.
@@ -46,6 +54,10 @@ var (
 	ErrSchemaTooNew = errors.New("state.db was written by a newer jsm-ops-migrator; upgrade it first")
 	// ErrSchemaMismatch means a shared open found a different schema version.
 	ErrSchemaMismatch = errors.New("state.db schema version does not match this jsm-ops-migrator")
+	// ErrSchemaOlder means an open that applies nothing found state.db as
+	// an earlier jsm-ops-migrator left it: a command that writes upgrades
+	// it.
+	ErrSchemaOlder = errors.New("state.db was written by an earlier jsm-ops-migrator and is not upgraded yet")
 	// ErrUnfinishedRunBeforeUpgrade preserves the schema the run can use.
 	ErrUnfinishedRunBeforeUpgrade = errors.New("an unfinished run must be reconciled before upgrading this workspace")
 	// ErrKeyUnavailable means the data key could not be unwrapped, so
@@ -114,7 +126,7 @@ func open(ctx context.Context, ws *Workspace, kp KeyProvider, mode OpenMode, mig
 	}
 	latest := len(migrations)
 	switch {
-	case mode == OpenShared && current == 0:
+	case mode.asIs() && current == 0:
 		return nil, ErrStateNotFound
 	case current > latest && mode == OpenShared:
 		return nil, fmt.Errorf("%w: %w (schema %d, this binary knows %d)", ErrSchemaMismatch, ErrSchemaTooNew, current, latest)
@@ -122,7 +134,9 @@ func open(ctx context.Context, ws *Workspace, kp KeyProvider, mode OpenMode, mig
 		return nil, fmt.Errorf("%w (schema %d, this binary knows %d)", ErrSchemaTooNew, current, latest)
 	case mode == OpenShared && current != latest:
 		return nil, fmt.Errorf("%w (schema %d, this binary knows %d)", ErrSchemaMismatch, current, latest)
-	case mode != OpenShared:
+	case mode == OpenUnchanged && current != latest:
+		return nil, fmt.Errorf("%w (schema %d, this binary uses %d)", ErrSchemaOlder, current, latest)
+	case !mode.asIs():
 		if err := applyMigrations(ctx, s.db, migrations, current); err != nil {
 			return nil, err
 		}
@@ -168,7 +182,7 @@ func prepareFile(path string, create bool) error {
 }
 
 func (s *Store) initKeys(ctx context.Context, kp KeyProvider, mode OpenMode) error {
-	if mode == OpenShared {
+	if mode.asIs() {
 		return s.loadKeys(ctx, kp)
 	}
 	// The workspace ID is committed on its own, before the key provider runs.
