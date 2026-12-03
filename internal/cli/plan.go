@@ -22,7 +22,8 @@ import (
 )
 
 // runPlan runs the pre-flight checks, reads each side whose checks found
-// every credential, and builds a new plan version from both reads. A missing
+// every credential, and builds a new plan version from both reads. In a
+// terminal it then opens the review of that plan. A missing
 // credential exits with ExitAwaitingInput after the other side has been read
 // and saved, so the next plan needs only the missing side; with --only, the
 // other side's latest read is used again. A plan with a blocker exits with
@@ -142,6 +143,13 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		return err
 	}
 
+	// Kept with the version: a new plan asked for from its review repeats
+	// this one, with what it was made with and not what the workspace is
+	// set to by then.
+	e.Settings = &engine.PlanSettings{
+		UserProvisioning: env.Config.UserProvisioning, IncludeStakeholders: stakeholderIDs(env.Config.IncludeStakeholders),
+		Only: f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
+	}
 	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])
 	act.Done()
@@ -158,11 +166,14 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 			out.Plan.AppliedBy = applied.ID
 		}
 	}
+	// In a terminal the plan ends in its review, where it is read and
+	// decided. Everywhere else its files are the way, the CSV among them.
+	reviewed := env.Interactive && env.Output == OutputText
 	if env.Output == OutputText {
 		if err := writePlan(env, out.Plan); err != nil {
 			return err
 		}
-		if res.Version.Plan.HasUserMappings() && res.Version.Blockers == 0 {
+		if !reviewed && res.Version.Plan.HasUserMappings() && res.Version.Blockers == 0 {
 			path := displayPath(filepath.Join(out.Plan.Dir, review.MappingFile))
 			if _, err := fmt.Fprintf(env.Stdout, "Edit %s and enter one choice in review_decision for every user row. Then run '%s'.\n", path, env.command("plan approve-mappings")); err != nil {
 				return err
@@ -170,8 +181,16 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		}
 	}
 	env.summarize(planSummary(out.Plan))
+	if reviewed {
+		// How the plan ends does not depend on what is done there: one with
+		// a blocker is still blocked once the operator has read why, and a
+		// save that failed there is said, not made the plan's error.
+		if err := (&reviewSession{env: env, st: st, e: e, v: res.Version, summary: planSummary(out.Plan)}).open(ctx); err != nil {
+			return out.emit(env, err)
+		}
+	}
 	if res.Version.Blockers > 0 {
-		return out.emit(env, res.Version.Blocked())
+		return out.emit(env, e.Blocked(res.Version))
 	}
 	return out.emit(env, nil)
 }
@@ -416,7 +435,8 @@ func writePlan(env *Env, v *planVersion) error {
 	b.WriteString(env.columns(steps, "  "))
 	fmt.Fprintf(&b, "Messages: %s.\n", messageCounts(t, v.Summary.Messages))
 	if v.ContactPreview {
-		fmt.Fprintf(&b, "Read-only preview: open %s to review contact and notification rule proposals.\n", displayPath(filepath.Join(v.Dir, review.PlanMarkdownFile)))
+		fmt.Fprintf(&b, "Read-only preview of contact and notification rule proposals: '%s' shows them, and so does %s.\n",
+			env.command("review"), displayPath(filepath.Join(v.Dir, review.PlanMarkdownFile)))
 	} else {
 		fmt.Fprintf(&b, "Review files: %s (plan.md lists every call, risk-queue.md every message).\n", t.Paint(tui.Note, displayPath(v.Dir)))
 	}
@@ -456,7 +476,7 @@ func messageCounts(t tui.Theme, c messages.Counts) string {
 
 func planSummary(v *planVersion) []string {
 	if v.ContactPreview {
-		return []string{fmt.Sprintf("Read-only contact preview v%d", v.Version), "Review " + displayPath(filepath.Join(v.Dir, review.PlanMarkdownFile))}
+		return []string{fmt.Sprintf("Read-only contact preview v%d", v.Version), "Review files: " + displayPath(v.Dir)}
 	}
 	first := fmt.Sprintf("Plan v%d: %s; %s", v.Version, count(v.Summary.Calls, "call"), v.Summary.Messages)
 	if v.Unchanged {

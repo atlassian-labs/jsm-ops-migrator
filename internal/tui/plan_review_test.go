@@ -135,7 +135,7 @@ func TestThePlanReviewOpensOnWhatStandsBeforeApply(t *testing.T) {
 		"  2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed",
 		"",
 		"",
-		"↑/↓ move • enter open • 1-5 section • q leave",
+		"↑/↓ move • enter open • r plan again • 1-5 section • q leave",
 	}, "\n")
 	if got := planScreen(m); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
@@ -572,7 +572,7 @@ func TestThePlanReviewInAccessibleMode(t *testing.T) {
 	var out bytes.Buffer
 	// The items, a number that is no answer, the messages, the changes, and
 	// then leave.
-	if err := ReviewPlan(context.Background(), strings.NewReader("1\n7\n2\n3\n6\n"), &out, false, elevenItems()); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("1\n9\n2\n3\n7\n"), &out, false, elevenItems()); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []string{
@@ -580,12 +580,12 @@ func TestThePlanReviewInAccessibleMode(t *testing.T) {
 		"\nBefore apply:\n  No blockers\n  User mappings: not saved yet, 2 need review\n  1 warning to accept\n  Apply: 8 calls, after the lines above\n",
 		"\nWhat the plan holds:\n  Step   create  update  map  skip  manual  verify\n  users       4       0    0     1       2       4\n  Messages: 0 blockers, 1 warning, 0 manual tasks, 0 information\n",
 		"\nSince v1: 2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed\n",
-		"What do you want to see?\n1. Items (11)\n2. Messages (1)\n3. Changes since v1 (5)\n4. User mappings (7, 2 need review)\n5. Accept the warnings\n6. Leave\nEnter a number between 1 and 6: ",
+		"What do you want to see or do?\n1. Items (11)\n2. Messages (1)\n3. Changes since v1 (5)\n4. User mappings (7, 2 need review)\n5. Accept the warnings\n6. Plan again\n7. Leave\nEnter a number between 1 and 7: ",
 		"Items in the order apply takes them:\n1. users/access/P1 create: " + inviteSummary + "\n   New since v1\n   Sends: {\"email\":\"changed@example.com\"}\n",
 		"\n2. users/P1 verify: " + waitSummary + "\n   Changed since v1\n   After users/access/P1\n   User mapping of changed@example.com: accept, not saved yet\n" +
 			"   Runs only once this user is accepted and the user mappings are saved.\n3. users/access/P2 create",
 		"\n5. users/P3 skip: PagerDuty invitation is pending.\n   User mapping of pending@example.com: defer, not saved yet\n6. ",
-		"That is not a number between 1 and 6.\n",
+		"That is not a number between 1 and 7.\n",
 		"\nMessages: 0 blockers, 1 warning, 0 manual tasks, 0 information\nWarning user_seats: " + seatsText +
 			"\n   Apply runs only after this warning is accepted, with a reason.\n   Changed since v1\n   Was information in v1.\n",
 		"\nChanges since v1: 2 items added, 0 removed, 2 changed • 0 new messages, 0 no longer raised, 1 changed\nAdded users/access/P1 (create): " + inviteSummary + "\n",
@@ -596,7 +596,7 @@ func TestThePlanReviewInAccessibleMode(t *testing.T) {
 			t.Errorf("output misses %q:\n%s", s, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "\x1b[") || strings.Count(out.String(), "What do you want to see?") != 4 {
+	if strings.Contains(out.String(), "\x1b[") || strings.Count(out.String(), "What do you want to see or do?") != 4 {
 		t.Errorf("drew on the screen, or did not ask again after each section:\n%s", out.String())
 	}
 	// A first version has no changes to print, and a preview says what its
@@ -604,21 +604,21 @@ func TestThePlanReviewInAccessibleMode(t *testing.T) {
 	first := elevenItems()
 	first.Since, first.Preview, first.Messages, first.Users = 0, true, nil, nil
 	out.Reset()
-	if err := ReviewPlan(context.Background(), strings.NewReader("2\n3\n"), &out, false, first); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("2\n4\n"), &out, false, first); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.Contains(got, "\n1. Items (11)\n2. Messages (0)\n3. Leave\n") || !strings.Contains(got, "\nThe plan raises no message.\n") ||
+	if got := out.String(); !strings.Contains(got, "\n1. Items (11)\n2. Messages (0)\n3. Plan again\n4. Leave\n") || !strings.Contains(got, "\nThe plan raises no message.\n") ||
 		!strings.Contains(got, "\nBefore the preview is complete:\n  No blockers\n\nWhat the plan holds:") {
 		t.Errorf("a first preview:\n%s", got)
 	}
 	// Input that ends leaves the review, as a canceled command does.
 	out.Reset()
-	if err := ReviewPlan(context.Background(), strings.NewReader(""), &out, false, elevenItems()); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader(""), &out, false, elevenItems()); err != nil {
 		t.Errorf("end of input: %v", err)
 	}
 	done, stop := context.WithCancel(context.Background())
 	stop()
-	if err := ReviewPlan(done, strings.NewReader("1\n"), &out, false, elevenItems()); err != nil {
+	if _, err := ReviewPlan(done, strings.NewReader("1\n"), &out, false, elevenItems()); err != nil {
 		t.Errorf("canceled: %v", err)
 	}
 }
@@ -632,7 +632,7 @@ func TestReviewPlanTakesTheKeysOfATerminal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	if err := ReviewPlan(ctx, strings.NewReader("2\x1b[B/p7\rq"), &out, false, elevenItems()); err != nil {
+	if _, err := ReviewPlan(ctx, strings.NewReader("2\x1b[B/p7\rq"), &out, false, elevenItems()); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.HasPrefix(got, "\x1b[?1049h") || !strings.HasSuffix(got, "\x1b[?1049l") {
@@ -641,7 +641,7 @@ func TestReviewPlanTakesTheKeysOfATerminal(t *testing.T) {
 	// A canceled command ends the review.
 	done, stop := context.WithCancel(context.Background())
 	stop()
-	if err := ReviewPlan(done, strings.NewReader(""), &out, false, elevenItems()); err != nil {
+	if _, err := ReviewPlan(done, strings.NewReader(""), &out, false, elevenItems()); err != nil {
 		t.Errorf("canceled: %v", err)
 	}
 
@@ -651,7 +651,7 @@ func TestReviewPlanTakesTheKeysOfATerminal(t *testing.T) {
 	}
 	defer func() { _ = f.Close() }()
 	var copied bytes.Buffer
-	if err := ReviewPlan(ctx, strings.NewReader("q"), Tee(f, &copied), false, elevenItems()); err != nil {
+	if _, err := ReviewPlan(ctx, strings.NewReader("q"), Tee(f, &copied), false, elevenItems()); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(f.Name())

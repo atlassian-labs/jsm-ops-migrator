@@ -61,7 +61,8 @@ type loginSetup struct {
 	onChoose, onSteps func()
 	// reviewPlan, when set, stands in for the operator at the plan review,
 	// and menu for the operator at the menu.
-	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
+	// Without one, the operator leaves every review at once.
+	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error)
 	menu       func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
 	// now is the commands' clock; zero means loginNow. wait moves it on.
 	now time.Time
@@ -157,13 +158,19 @@ func (s *loginSetup) run(args ...string) result {
 	if s.menu != nil {
 		menu = s.menu
 	}
+	reviewPlan := s.reviewPlan
+	if reviewPlan == nil {
+		reviewPlan = func(context.Context, io.Reader, io.Writer, bool, tui.PlanReview) (tui.PlanOutcome, error) {
+			return tui.PlanOutcome{}, nil
+		}
+	}
 	h := hooks{
 		isTerminal: func(any) bool { return s.terminal },
 		menu:       menu,
 		accessible: func() bool { return false },
 		ask:        s.ask,
 		choose:     s.choose,
-		reviewPlan: s.reviewPlan,
+		reviewPlan: reviewPlan,
 	}
 	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, s.options(), defaultBodies(), h)
 	return result{code, out.String(), errOut.String()}

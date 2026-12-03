@@ -90,8 +90,10 @@ func (r *runner) newRootCommand() *cobra.Command {
 		Long: "Migrate a PagerDuty configuration into JSM Operations.\n\n" +
 			"Run jsm-ops-migrator without a command to choose from a menu. Your files are kept in\n" +
 			"~/jsm-ops-migrator unless you give another folder with --workspace.\n\n" +
-			"Start with login, then plan. Review the exported user mappings and record your\n" +
-			"decisions with plan approve-mappings before confirming the run with apply.",
+			"Start with login, then plan. In a terminal, plan ends in the review of what it\n" +
+			"planned: read the plan there, decide its user mappings and accept its warnings,\n" +
+			"then confirm the run with apply. Without a terminal, the plan's review files and\n" +
+			"plan approve-mappings do the same.",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		// Without a command: the menu in a terminal, the help everywhere else,
@@ -160,9 +162,12 @@ func (r *runner) newRootCommand() *cobra.Command {
 	plan := &cobra.Command{
 		Use:   "plan",
 		Short: "Read PagerDuty and JSM and save a migration plan for review",
-		Long: "Read both accounts and save the proposed actions under artifacts/plans/v<N>/.\n" +
-			"Open plan.md for actions, risk-queue.md for blockers and warnings, and mapping.csv\n" +
-			"for user decisions. Planning makes no changes to either account.\n\n" +
+		Long: "Read both accounts and save a plan of the proposed actions. Planning makes no\n" +
+			"changes to either account.\n\n" +
+			"In a terminal, plan ends in the review of the plan it made: read it there, decide\n" +
+			"its user mappings and accept its warnings. See review. The plan's files are under\n" +
+			"artifacts/plans/v<N>/ for everything else: plan.md for actions, risk-queue.md for\n" +
+			"blockers and warnings, and mapping.csv for user decisions without a terminal.\n\n" +
 			"The default user plan is review only. Choose --user-provisioning scim for access\n" +
 			"managed by an identity provider, or non-scim to propose direct invitations.\n" +
 			"Use --only to refresh one side when the workspace has a compatible read of the other.",
@@ -226,7 +231,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 
 	review := &cobra.Command{
 		Use:   "review",
-		Short: "Review a plan in the terminal",
+		Short: "Read a plan in the terminal, decide its user mappings and accept its warnings",
 		Long: "Review the latest plan in the terminal, without opening its review files.\n\n" +
 			"The front page says what stands between the plan and apply, and Enter on a line\n" +
 			"opens what clears it. Three lists follow: every item in the order apply takes\n" +
@@ -237,11 +242,16 @@ func (r *runner) newRootCommand() *cobra.Command {
 			"Accept a warning among the messages with a and a reason: apply reads it from\n" +
 			"the plan's acceptance file and does not ask again. Saving changes only the\n" +
 			"workspace.\n\n" +
+			"Once nothing stands before apply, Enter on its line leaves the review for apply,\n" +
+			"which asks before the first call. Press r on the front page to plan again: a form\n" +
+			"asks who grants JSM access, which stakeholders to include, which side to read and\n" +
+			"whether to plan the migration or the users' contacts, as plan's flags do.\n\n" +
 			"Review does not upgrade a workspace that an earlier jsm-ops-migrator wrote\n" +
-			"last. Use --version to open another plan version than the one shown last: an\n" +
-			"earlier one takes no decisions. The command needs a terminal: without one, read\n" +
-			"the review files under artifacts/plans/v<N>/ and record the user mappings with\n" +
-			"plan approve-mappings.",
+			"last. Use --version to open another plan version than the one shown last.\n" +
+			"Decisions are taken only for the plan apply would run next: an earlier version\n" +
+			"shows what it held. The command needs a terminal: without one, read the review\n" +
+			"files under artifacts/plans/v<N>/ and record the user mappings with plan\n" +
+			"approve-mappings.",
 		Example: "  jsm-ops-migrator review\n  jsm-ops-migrator review --version 2",
 		Args:    cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -254,13 +264,14 @@ func (r *runner) newRootCommand() *cobra.Command {
 			return r.bodies.review(ctx, env, r.review)
 		}),
 	}
-	review.Flags().IntVar(&r.review.Version, "version", 0, "show this plan version (default: the latest)")
+	review.Flags().IntVar(&r.review.Version, "version", 0, "show this plan version (default: the one shown last, as apply takes it)")
 
 	apply := &cobra.Command{
 		Use:   "apply",
 		Short: "Confirm the latest plan and run its approved actions",
 		Long: "Apply the latest unblocked plan after the user mappings have been approved.\n" +
-			"Fill in the plan's acceptance-template.yaml or use --accept-file for another file.\n" +
+			"Accept its warnings in review, fill in the plan's acceptance-template.yaml, or use\n" +
+			"--accept-file for another file.\n" +
 			"In a terminal, supply any remaining reasons and confirm the destination.\n" +
 			"Without a terminal, confirm the reviewed plan with --version N or --accept-file PATH.\n" +
 			"Read artifacts/runs/<run-id>/run.md for results and pending work.",

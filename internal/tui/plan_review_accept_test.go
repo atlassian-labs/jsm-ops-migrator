@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -164,14 +165,14 @@ func TestTheWarningsAreAcceptedByLine(t *testing.T) {
 		Todo: "Apply runs only after this warning is accepted, with a reason."}}, r.Messages...)
 	// The warnings: leave the first, give the second a reason; then the
 	// messages, and leave.
-	if err := ReviewPlan(context.Background(), strings.NewReader("5\n\nthe owner agreed\n2\n6\n"), &out, false, r); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("5\n\nthe owner agreed\n2\n7\n"), &out, false, r); err != nil {
 		t.Fatal(err)
 	}
 	if len(accepted) != 1 || accepted[0] != [2]string{"users/P4/stakeholder_access", "the owner agreed"} {
 		t.Fatalf("accepted %v\n%s", accepted, out.String())
 	}
 	for _, s := range []string{
-		"4. User mappings (7, 2 need review)\n5. Accept the warnings\n6. Leave\n",
+		"4. User mappings (7, 2 need review)\n5. Accept the warnings\n6. Plan again\n7. Leave\n",
 		"\nWarning user_seats: " + seatsText + "\nWhy is this acceptable? (Enter leaves it as it is): ",
 		"\nWarning users/P4/stakeholder_access: A stakeholder gets standard access.\nWhy is this acceptable? (Enter leaves it as it is): Accepted users/P4/stakeholder_access.\n",
 		"\n1 warning left to accept.\n",
@@ -186,7 +187,7 @@ func TestTheWarningsAreAcceptedByLine(t *testing.T) {
 	// decided for lists its warnings and asks nothing.
 	out.Reset()
 	fail := errors.New("the workspace cannot be written to")
-	if err := ReviewPlan(context.Background(), strings.NewReader("5\nknown\n6\n"), &out, false, acceptedHere(&accepted, &fail)); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("5\nknown\n7\n"), &out, false, acceptedHere(&accepted, &fail)); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "Not saved: the workspace cannot be written to\n\n1 warning left to accept.\n") {
@@ -195,10 +196,96 @@ func TestTheWarningsAreAcceptedByLine(t *testing.T) {
 	out.Reset()
 	old := acceptedHere(&accepted, nil)
 	old.ReadOnly = "Plan v2 is not the latest plan version."
-	if err := ReviewPlan(context.Background(), strings.NewReader("5\n6\n"), &out, false, old); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("5\n7\n"), &out, false, old); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); strings.Contains(got, "Why is this acceptable?") || !strings.Contains(got, "\nNothing can be decided for this plan: the Overview says why.\n") {
 		t.Errorf("a plan nothing can be decided for:\n%s", got)
+	}
+}
+
+// decided is a plan with its user mappings saved and its warning
+// accepted: nothing stands before apply.
+func decided() PlanReview {
+	var accepted [][2]string
+	r := acceptedHere(&accepted, nil)
+	r.Messages[0].Reason = "known"
+	for i := range r.Users.Users {
+		r.Users.Users[i].Saved = startChoice(r.Users.Users[i])
+	}
+	return r
+}
+
+// The front page is where the review is left for the next step: Enter on
+// apply, once nothing stands before it, and r to plan again. Both end the
+// review and say what was asked for.
+func TestTheReviewIsLeftForApplyOrForANewPlan(t *testing.T) {
+	m := planSized(decided(), 110, 34)
+	if got := planScreen(m); !strings.HasSuffix(got, "\n↑/↓ move • enter open • r plan again • 1-5 section • q leave") {
+		t.Errorf("the keys of the front page:\n%s", got)
+	}
+	if left, ended := planning(t, m, "↓↓↓⏎"); !ended || left.next != NextApply {
+		t.Errorf("enter on apply: ended %v, next %q", ended, left.next)
+	}
+	if left, ended := planning(t, m, "r⏎"); !ended || left.next != NextPlan {
+		t.Errorf("r, enter: ended %v, next %q", ended, left.next)
+	}
+	if left, ended := planning(t, m, "q"); !ended || left.next != "" {
+		t.Errorf("q: ended %v, next %q", ended, left.next)
+	}
+	// r is a key of the front page alone, and a letter where one is typed.
+	if in, ended := planning(t, m, "2r3ar"); ended || in.next != "" || in.typed != "knownr" {
+		t.Errorf("r elsewhere: ended %v, next %q, typed %q", ended, in.next, in.typed)
+	}
+	// Decisions that are not saved would be gone with a new plan: r says
+	// so, and plans nothing.
+	changed, ended := planning(t, m, "5→1r")
+	if ended || changed.next != "" || changed.notice != "Save the user decisions first, or leave them: planning again drops what is not saved." {
+		t.Errorf("r with a decision not saved: ended %v, next %q, notice %q", ended, changed.next, changed.notice)
+	}
+	// A plan nothing can be decided for is still left for a new one.
+	old := elevenItems()
+	old.ReadOnly = "Plan v2 is not the latest plan version."
+	if left, ended := planning(t, planSized(old, 110, 34), "r⏎"); !ended || left.next != NextPlan {
+		t.Errorf("r, enter on an earlier version: ended %v, next %q", ended, left.next)
+	}
+}
+
+// The screen and the numbered questions both give back what the operator
+// asked for on the way out.
+func TestReviewPlanSaysWhatWasAskedForOnTheWayOut(t *testing.T) {
+	asAScreen(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	for keys, want := range map[string]string{"q": "", "r\r": NextPlan, "\x1b[B\x1b[B\x1b[B\r": NextApply, "2r\x1b": ""} {
+		got, err := ReviewPlan(ctx, strings.NewReader(keys), &out, false, decided())
+		if err != nil || got.Next != want {
+			t.Errorf("%q: next %q, %v, want %q", keys, got.Next, err, want)
+		}
+	}
+
+	t.Setenv("ACCESSIBLE", "1")
+	out.Reset()
+	got, err := ReviewPlan(context.Background(), strings.NewReader("6\n"), &out, false, decided())
+	if err != nil || got.Next != NextApply || !strings.Contains(out.String(), "5. Accept the warnings\n6. Apply this plan: 8 calls\n7. Plan again\n8. Leave\n") {
+		t.Errorf("apply by number: next %q, %v\n%s", got.Next, err, out.String())
+	}
+	// A plan with something left to decide does not offer apply, and
+	// offers it once that is saved.
+	var accepted [][2]string
+	r := acceptedHere(&accepted, nil)
+	for i := range r.Users.Users {
+		r.Users.Users[i].Saved = startChoice(r.Users.Users[i])
+	}
+	out.Reset()
+	got, err = ReviewPlan(context.Background(), strings.NewReader("5\nthe owner agreed\n6\n"), &out, false, r)
+	if err != nil || got.Next != NextApply || strings.Count(out.String(), "Apply this plan") != 1 ||
+		!strings.Contains(out.String(), "5. Accept the warnings\n6. Plan again\n7. Leave\n") {
+		t.Errorf("apply once the warning is accepted: next %q, %v\n%s", got.Next, err, out.String())
+	}
+	out.Reset()
+	if got, err = ReviewPlan(context.Background(), strings.NewReader("6\n\n"), &out, false, r); err != nil || got.Next != NextPlan {
+		t.Errorf("plan again by number: next %q, %v", got.Next, err)
 	}
 }

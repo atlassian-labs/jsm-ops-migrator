@@ -52,7 +52,8 @@ func (e *Engine) CheckPlan(ctx context.Context, v *PlanVersion) error {
 		return e.UnfinishedError(r)
 	}
 	if v.ContactPreview || v.Plan.ContactPreview {
-		return messages.ValidationFailed(fmt.Errorf("plan v%d is a read-only contact preview; review %s", v.Version, filepath.Join(e.Workspace.ArtifactsDir(), v.Dir, review.PlanMarkdownFile)))
+		return messages.ValidationFailed(fmt.Errorf("plan v%d is a read-only contact preview, which apply never runs; '%s' shows it, and so does %s",
+			v.Version, e.command(fmt.Sprintf("review --version %d", v.Version)), filepath.Join(e.Workspace.ArtifactsDir(), v.Dir, review.PlanMarkdownFile)))
 	}
 	if r, err := e.RunOf(ctx, v.Version); err != nil {
 		return err
@@ -75,7 +76,7 @@ func (e *Engine) CheckPlan(ctx context.Context, v *PlanVersion) error {
 			filepath.Join(store.ArtifactsDir, review.PlanDir(onDisk)), v.Version))
 	}
 	if v.Blockers > 0 {
-		return v.Blocked()
+		return e.Blocked(v)
 	}
 	return e.checkPlanFile(v, "run plan again")
 }

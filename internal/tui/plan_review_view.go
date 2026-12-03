@@ -72,6 +72,9 @@ func (m planModel) sectionFrame() frame {
 	case m.section == usersSection:
 		return m.renderUsers()
 	}
+	if m.planning {
+		return m.renderOptions()
+	}
 	return m.renderOverview()
 }
 
@@ -151,7 +154,7 @@ func (m planModel) framed(lines []string, pin int, notice, keys string) frame {
 	if pin >= 0 {
 		pin += len(head)
 	}
-	f := footed(m.theme, width, append(head, lines...), pin, notice, keys, m.plan.Apply)
+	f := footed(m.theme, width, append(head, lines...), pin, notice, keys)
 	f.head = planHead
 	return f
 }
@@ -204,7 +207,12 @@ func (m planModel) renderOverview() frame {
 		lines = append(lines, "", t.Strong(fmt.Sprintf("Since v%d", p.Since)))
 		lines = append(lines, strings.Split("  "+wrapUnder(p.Changed, width-2, "  "), "\n")...)
 	}
-	return m.framed(lines, pin, m.notice, "↑/↓ move • enter open • "+m.sectionKeys()+" • q leave")
+	keys := "↑/↓ move • enter open • r plan again • "
+	if m.plan.NoPlan != "" {
+		// No key is named that only says why it does nothing.
+		keys = "↑/↓ move • enter open • "
+	}
+	return m.framed(lines, pin, m.notice, keys+m.sectionKeys()+" • q leave")
 }
 
 // checkMark is the mark of a line that says what stands between the plan

@@ -109,7 +109,7 @@ func TestThePlanReviewDecidesAndSavesTheUserMappings(t *testing.T) {
 	}
 	if got := planScreen(after); after.section != overviewSection || after.users.changed() != 0 || after.saving != "" ||
 		!strings.Contains(got, "\n  ✓ User mappings saved: 3 accept, 4 defer, 0 skip\n  ! 1 warning to accept\n  - Apply: 6 calls, 2 left out by the user mappings, after the line above\n") ||
-		!strings.HasSuffix(got, "\n\n✓ Recorded 7 mapping decisions for plan v2, approved by \"admin-account\".\n↑/↓ move • enter open • 1-5 section • q leave") {
+		!strings.HasSuffix(got, "\n\n✓ Recorded 7 mapping decisions for plan v2, approved by \"admin-account\".\n↑/↓ move • enter open • r plan again • 1-5 section • q leave") {
 		t.Errorf("after the save:\n%s", got)
 	}
 	// What it recorded is said until the next key, and the users' list
@@ -269,7 +269,7 @@ func TestReviewPlanSavesFromARealScreen(t *testing.T) {
 	r.OpenUsers = true
 	var out bytes.Buffer
 	// Turn the first decision, save, and leave: the q waits for the save.
-	if err := ReviewPlan(ctx, strings.NewReader("\x1b[Cp\rq"), &out, false, r); err != nil {
+	if _, err := ReviewPlan(ctx, strings.NewReader("\x1b[Cp\rq"), &out, false, r); err != nil {
 		t.Fatal(err)
 	}
 	if len(saved) != 1 || saved[0][0] != (ReviewChoice{Decision: Defer}) {
@@ -287,7 +287,7 @@ func TestThePlanReviewDecidesTheUsersByLine(t *testing.T) {
 	r := savedHere(&saved, nil)
 	// The users, only the two who need review: skip the first and keep the
 	// second, save, then leave.
-	if err := ReviewPlan(context.Background(), strings.NewReader("4\n1\n2\n\n1\n6\n"), &out, false, r); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("4\n1\n2\n\n1\n7\n"), &out, false, r); err != nil {
 		t.Fatal(err)
 	}
 	want := []ReviewChoice{{Decision: Accept}, {Decision: Accept}, {Decision: Defer}, {Decision: Accept}, {Decision: Skip}, {Decision: Defer}, {Accept, "id-7"}}
@@ -295,11 +295,11 @@ func TestThePlanReviewDecidesTheUsersByLine(t *testing.T) {
 		t.Fatalf("saved %v, want %v\n%s", saved, want, out.String())
 	}
 	for _, s := range []string{
-		"4. User mappings (7, 2 need review)\n5. Accept the warnings\n6. Leave\n",
+		"4. User mappings (7, 2 need review)\n5. Accept the warnings\n6. Plan again\n7. Leave\n",
 		"Review user mappings: plan v2\n",
 		"Which users do you want to go through?\n1. Only the 2 who need review\n",
 		"Save these decisions?\n1. Save\n2. Leave without saving\n",
-		"\nRecorded 7 mapping decisions for plan v2, approved by \"admin-account\".\n\nWhat do you want to see?\n",
+		"\nRecorded 7 mapping decisions for plan v2, approved by \"admin-account\".\n\nWhat do you want to see or do?\n",
 	} {
 		if !strings.Contains(out.String(), s) {
 			t.Errorf("output misses %q:\n%s", s, out.String())
@@ -310,7 +310,7 @@ func TestThePlanReviewDecidesTheUsersByLine(t *testing.T) {
 	out.Reset()
 	fail := errors.New("the directory is not reachable")
 	r = savedHere(&saved, &fail)
-	if err := ReviewPlan(context.Background(), strings.NewReader("4\n3\n1\n4\n3\n2\n6\n"), &out, false, r); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("4\n3\n1\n4\n3\n2\n7\n"), &out, false, r); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "\nNot saved: the directory is not reachable\n") ||
@@ -322,10 +322,10 @@ func TestThePlanReviewDecidesTheUsersByLine(t *testing.T) {
 	out.Reset()
 	r = savedHere(&saved, nil)
 	r.OpenUsers = true
-	if err := ReviewPlan(context.Background(), strings.NewReader("3\n1\n"), &out, false, r); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("3\n1\n"), &out, false, r); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.HasPrefix(got, "Review user mappings: plan v2\n") || strings.Contains(got, "What do you want to see?") ||
+	if got := out.String(); !strings.HasPrefix(got, "Review user mappings: plan v2\n") || strings.Contains(got, "What do you want to see or do?") ||
 		!strings.HasSuffix(got, "\nEnter a number between 1 and 2: ") || len(saved) != 3 {
 		t.Errorf("opened on the users, %d saves:\n%s", len(saved), got)
 	}
@@ -333,7 +333,7 @@ func TestThePlanReviewDecidesTheUsersByLine(t *testing.T) {
 	out.Reset()
 	old := elevenItems()
 	old.ReadOnly = "Plan v2 is not the latest plan version."
-	if err := ReviewPlan(context.Background(), strings.NewReader("4\n6\n"), &out, false, old); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("4\n7\n"), &out, false, old); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "\nNothing can be decided for this plan: the Overview says why.\n"+

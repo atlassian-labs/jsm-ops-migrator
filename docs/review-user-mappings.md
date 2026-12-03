@@ -16,7 +16,7 @@ jsm-ops-migrator login --workspace "$WORKSPACE"
 jsm-ops-migrator plan --workspace "$WORKSPACE"
 ```
 
-Read the plan version and review directory printed by `plan`. Resolve any blockers it reports. Use the file under `artifacts/plans/` for review. The similarly named file under `artifacts/runs/` lists mappings recorded during a run.
+In a terminal, `plan` ends in the review of the plan it made, where you can decide the user mappings at once: see [Review in the terminal instead](#review-in-the-terminal-instead). The steps below are for a review of the exported CSV. Read the plan version and review directory printed by `plan`. Resolve any blockers it reports. Use the file under `artifacts/plans/` for review. The similarly named file under `artifacts/runs/` lists mappings recorded during a run.
 
 Review a plan with the version of `jsm-ops-migrator` that made it. After an upgrade that changes how the tool reads JSM, `apply` cannot run an earlier plan that has calls, so neither way of reviewing that plan opens: both stop and tell you to run `plan` again, and you review the new version instead.
 
