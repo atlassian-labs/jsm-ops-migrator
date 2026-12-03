@@ -121,19 +121,12 @@ func (e *Env) Ask(ctx context.Context, heading string, qs []tui.Question) ([]str
 	return e.ask(ctx, e.Stdin, e.promptOut, e.Color, heading, qs)
 }
 
-// Choose asks for one of the options in the terminal. Callers check
-// Interactive first.
-func (e *Env) Choose(ctx context.Context, title, description string, options []tui.Option, selected string) (string, error) {
-	if !e.Interactive || e.choose == nil {
-		return "", errors.New("cannot ask: not running in a terminal")
-	}
+// A line-only terminal delivers Ctrl+C as an interrupt. Apply and resume
+// keep their main context alive at the first one to finish in-flight writes,
+// but a question waiting for input can stop immediately.
+func (e *Env) promptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	asking, cancel := context.WithCancel(ctx)
 	if e.linesOnly && e.Interrupted != nil {
-		// On a screen Ctrl+C is a key of the question and leaves it. Here
-		// it comes as the command's interrupt, and apply and resume cancel
-		// their context only at the second one, so the question would wait
-		// on for an answer after the operator asked to stop.
-		asking, cancel := context.WithCancel(ctx)
-		defer cancel()
 		go func() {
 			select {
 			case <-e.Interrupted:
@@ -141,8 +134,27 @@ func (e *Env) Choose(ctx context.Context, title, description string, options []t
 			case <-asking.Done():
 			}
 		}()
-		ctx = asking
 	}
+	return asking, cancel
+}
+
+func (e *Env) askWarningNotes(ctx context.Context, heading string, qs []tui.Question) ([]string, error) {
+	if !e.linesOnly {
+		return e.Ask(ctx, heading, qs)
+	}
+	ctx, cancel := e.promptContext(ctx)
+	defer cancel()
+	return tui.ReadWarningNotes(ctx, e.Stdin, e.promptOut, heading, qs)
+}
+
+// Choose asks for one of the options in the terminal. Callers check
+// Interactive first.
+func (e *Env) Choose(ctx context.Context, title, description string, options []tui.Option, selected string) (string, error) {
+	if !e.Interactive || e.choose == nil {
+		return "", errors.New("cannot ask: not running in a terminal")
+	}
+	ctx, cancel := e.promptContext(ctx)
+	defer cancel()
 	return e.choose(ctx, e.Stdin, e.promptOut, e.Color, title, description, options, selected)
 }
 
@@ -169,17 +181,41 @@ func (e *Env) Steps(creds credentials.Set) ([]engine.Step, error) {
 	if e.newSteps == nil {
 		return engine.Placeholders(), nil
 	}
-	// Step clients use the normalized site and PagerDuty region.
+	if err := e.normalizeAPIConfig(); err != nil {
+		return nil, err
+	}
+	return e.newSteps(e, creds)
+}
+
+// Step clients use the normalized site and PagerDuty region.
+func (e *Env) normalizeAPIConfig() error {
 	site, err := normalizeSite(e.Config.Site)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	region, err := pagerDutyRegion(e.Config.PagerDutyRegion)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	e.Config.Site, e.Config.PagerDutyRegion = site, region
-	return e.newSteps(e, creds)
+	return nil
+}
+
+func (e *Env) stepsFor(ctx context.Context, creds credentials.Set, st *store.Store, contacts bool) ([]engine.Step, error) {
+	if !contacts {
+		return e.Steps(creds)
+	}
+	if e.newContactPlan == nil {
+		return nil, errors.New("contact planning is unavailable in this build")
+	}
+	if err := e.normalizeAPIConfig(); err != nil {
+		return nil, err
+	}
+	step, err := e.newContactPlan(ctx, e, creds, st)
+	if err != nil {
+		return nil, err
+	}
+	return []engine.Step{step}, nil
 }
 
 // isTerminal checks the file behind a stream. A stream without one, such as a

@@ -3,6 +3,7 @@ package tui
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -34,7 +35,7 @@ type answerLine struct {
 	err  error
 }
 
-// leftWaiting are the readers whose read a canceled question left behind.
+// leftWaiting holds readers with a pending read or input for the next prompt.
 var leftWaiting struct {
 	sync.Mutex
 	readers []*answerReader
@@ -77,14 +78,18 @@ func (a *answerReader) next(ctx context.Context) (string, error) {
 	case <-ctx.Done():
 		// The next question finds the read by its input, which it can tell
 		// from another only by its pointer. A terminal is always one.
-		if reflect.ValueOf(a.in).Kind() == reflect.Pointer {
-			leftWaiting.Lock()
-			if !slices.Contains(leftWaiting.readers, a) {
-				leftWaiting.readers = append(leftWaiting.readers, a)
-			}
-			leftWaiting.Unlock()
-		}
+		a.keep()
 		return "", ErrCanceled
+	}
+}
+
+func (a *answerReader) keep() {
+	if reflect.ValueOf(a.in).Kind() == reflect.Pointer {
+		leftWaiting.Lock()
+		if !slices.Contains(leftWaiting.readers, a) {
+			leftWaiting.readers = append(leftWaiting.readers, a)
+		}
+		leftWaiting.Unlock()
 	}
 }
 
@@ -98,6 +103,51 @@ type lineQuestions struct {
 	// bold shows a question's title in bold, as the plain prompts have it
 	// on a terminal with color.
 	bold bool
+}
+
+// ReadWarningNotes asks for plain-text reasons on a line-only terminal.
+// The form library's accessible input ignores cancellation while waiting
+// for a line, so use the same interruptible reader as the apply confirmation.
+func ReadWarningNotes(ctx context.Context, in io.Reader, out io.Writer, heading string, qs []Question) ([]string, error) {
+	out = screen(out)
+	if _, err := fmt.Fprintln(out, heading); err != nil {
+		return nil, err
+	}
+	reader := answersOf(in)
+	notes := make([]string, 0, len(qs))
+	for _, q := range qs {
+		if _, err := fmt.Fprintf(out, "\n%s\n%s\n", q.Title, q.Description); err != nil {
+			return nil, err
+		}
+		for {
+			if _, err := fmt.Fprint(out, q.Placeholder+": "); err != nil {
+				return nil, err
+			}
+			line, err := reader.next(ctx)
+			if errors.Is(err, io.EOF) || errors.Is(err, ErrCanceled) {
+				_, _ = fmt.Fprintln(out)
+				return nil, ErrCanceled
+			}
+			if err != nil {
+				return nil, err
+			}
+			note := strings.TrimSpace(line)
+			if q.Validate != nil {
+				err = q.Validate(note)
+			}
+			if err == nil {
+				notes = append(notes, note)
+				break
+			}
+			if _, err := fmt.Fprintln(out, err); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if reader.lines.Buffered() > 0 {
+		reader.keep()
+	}
+	return notes, nil
 }
 
 // choose asks for one of the options by its number and returns its Key. An
@@ -129,6 +179,9 @@ func (q lineQuestions) choose(ctx context.Context, title string, options []Optio
 			return "", err
 		}
 		line, err := q.in.next(ctx)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrCanceled) {
+			return "", err
+		}
 		if err != nil && line == "" {
 			if ctx.Err() != nil {
 				// The terminal echoed the Ctrl+C on the question's line,

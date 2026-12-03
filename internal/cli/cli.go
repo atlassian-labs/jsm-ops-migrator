@@ -62,7 +62,9 @@ type Options struct {
 	// latest plan was built from a read they cannot use. Empty means the
 	// status does not look.
 	StepFormats string
-	// NewContactPlan builds the read-only step from mappings saved by an identity run.
+	// ContactStepFormats identifies the reader used by the contact executor.
+	ContactStepFormats string
+	// NewContactPlan builds the contact step from mappings saved by an identity run.
 	NewContactPlan func(context.Context, *Env, credentials.Set, *store.Store) (engine.Step, error)
 	// RenderError prints an error that stopped a command. The default writes
 	// "Error: " and what each layer of the error says, a line each, to

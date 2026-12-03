@@ -41,8 +41,8 @@ func TestMappedUserPreview(t *testing.T) {
 	}})
 	p.Answer("/users/P1/status_update_notification_rules", map[string]any{"status_update_notification_rules": []any{map[string]string{"id": "R2"}}})
 	j.List("GET", j.OpsPath("/v1/users/contacts"), "values", []any{
-		map[string]any{"method": "email", "to": strings.ToUpper(email), "applyOrder": 0},
-		map[string]any{"method": "sms", "to": "1-" + num, "status": map[string]bool{"enabled": false}},
+		map[string]any{"id": "J1", "method": "email", "to": strings.ToUpper(email), "applyOrder": 0},
+		map[string]any{"id": "J2", "method": "sms", "to": "1-" + num, "status": map[string]bool{"enabled": false}},
 	})
 	j.Answer("GET", j.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": []any{}})
 
@@ -64,7 +64,7 @@ func TestMappedUserPreview(t *testing.T) {
 			t.Fatalf("wrong target or method for %s", req.Path)
 		}
 	}
-	items := preview("contacts/P1", *source, *target, s.tier)
+	items := plannedItems(t, *source, *target, s.tier)
 	checkRows(t, items, map[string]string{
 		"contact/C1": "Reuse the matching destination", "contact/C2": "contact is disabled",
 		"contact/C3": "Device-bound", "rule/low/R1": "delay 3 minutes", "rule/both/H1": "Rounded from 20",
@@ -94,18 +94,27 @@ func TestMappedUserPreview(t *testing.T) {
 	if err != nil || !fallback.HighOnly {
 		t.Fatalf("high-only fallback: %v", err)
 	}
-	checkRows(t, preview("contacts/P1", *fallback, *target, s.tier), map[string]string{"urgency": "only high-urgency", "rule/high/R1": "High urgency"})
+	checkRows(t, plannedItems(t, *fallback, *target, s.tier), map[string]string{"urgency": "only high-urgency", "rule/high/R1": "High urgency"})
 	p.Answer("/users/P1/contact_methods", map[string]any{"contact_methods": nil})
 	if _, err := s.readSource(ctx, u); err == nil {
 		t.Fatal("null contact list was accepted")
 	}
 }
 
+func plannedItems(t *testing.T, src sourceInventory, dst targetInventory, tier string) []review.Item {
+	t.Helper()
+	p, err := planUser(identity{"P1", "org:account"}, src, dst, tier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.Items
+}
+
 func checkRows(t *testing.T, items []review.Item, want map[string]string) {
 	t.Helper()
 	for _, item := range items {
-		if item.Action.Calls() || len(item.Payload) != 0 {
-			t.Fatal("preview contains a write")
+		if strings.Contains(item.Key, "/rule/") && (item.Action.Calls() || len(item.Payload) != 0) {
+			t.Fatal("notification-rule proposal contains a write")
 		}
 		key := strings.TrimPrefix(item.Key, "contacts/P1/")
 		if fragment, ok := want[key]; ok {
@@ -189,20 +198,22 @@ func TestContactEligibilityAndPlanLimits(t *testing.T) {
 		{Type: "email_contact_method", Address: "user@example.org", Blacklisted: true},
 		{Type: "whatsapp_contact_method"}, {Type: "other"},
 	} {
-		c := s.sourceContact("P1", raw)
+		c, _ := s.decodeContact("P1", raw)
 		if c.Skip == "" || c.Match != "" {
 			t.Errorf("unexpected proposal for %s", raw.Type)
 		}
 	}
 	raw := pdContact{Type: "email_contact_method", Address: "user@example.org"}
-	if s.sourceContact("P1", raw).Match == s.sourceContact("P2", raw).Match {
+	c1, _ := s.decodeContact("P1", raw)
+	c2, _ := s.decodeContact("P2", raw)
+	if c1.Match == c2.Match {
 		t.Fatal("destination fingerprint was shared between users")
 	}
 	src := sourceInventory{Contacts: []contact{{ID: "A", Method: "email", Match: "new"}, {ID: "B", Method: "email", Match: "extra"}, {ID: "C", Method: "voice", Match: "voice"}, {ID: "D", Method: "email", Match: "new"}}, Rules: []rule{{"R1", "A", "high", 0}, {"H1", "A", "offcall", 60}}}
 	dst := targetInventory{RuleState: "empty", HasPrimaryEmail: true, Existing: map[string][]existingContact{"email": {{Match: "primary"}}}}
-	checkRows(t, preview("contacts/P1", src, dst, "free"), map[string]string{"contact/A": "Propose adding", "contact/B": "two contact slots", "contact/C": "require a paid", "contact/D": "already proposed", "rule/high/R1": "Report only", "rule/offcall/H1": "Merge into the default"})
+	checkRows(t, plannedItems(t, src, dst, "free"), map[string]string{"contact/A": "Create this", "contact/B": "two contact slots", "contact/C": "require a paid", "contact/D": "already proposed", "rule/high/R1": "Report only", "rule/offcall/H1": "Merge into the default"})
 	dst.RuleState = "custom"
-	checkRows(t, preview("contacts/P1", src, dst, "free"), map[string]string{"rules": "immediate step", "contact/A": "Propose adding", "rule/high/R1": "Preserve", "rule/offcall/H1": "Preserve"})
+	checkRows(t, plannedItems(t, src, dst, "free"), map[string]string{"rules": "immediate step", "contact/A": "Create this", "rule/high/R1": "Preserve", "rule/offcall/H1": "Preserve"})
 }
 
 func TestLimitedSlotsGoToMigratableRules(t *testing.T) {
@@ -210,11 +221,11 @@ func TestLimitedSlotsGoToMigratableRules(t *testing.T) {
 		Contacts: []contact{{ID: "A", Method: "sms", Match: "a"}, {ID: "B", Method: "sms", Match: "b"}, {ID: "C", Method: "sms", Match: "c"}},
 		Rules:    []rule{{"R0", "A", "unsupported-alert", 0}, {"R1", "B", "high", 0}, {"R2", "C", "both", 0}},
 	}
-	dst := targetInventory{RuleState: "defaults"}
-	checkRows(t, preview("contacts/P1", src, dst, "standard"), map[string]string{"contact/A": "slots", "rule/high/R1": "High urgency", "rule/both/R2": "Propose schedule"})
-	checkRows(t, preview("contacts/P1", src, dst, "free"), map[string]string{"contact/A": "Propose adding", "contact/B": "slots", "rule/both/R2": "Merge into the default"})
+	dst := targetInventory{RuleState: "defaults", NewAlertID: "rule-create-alert"}
+	checkRows(t, plannedItems(t, src, dst, "standard"), map[string]string{"contact/A": "slots", "rule/high/R1": "High urgency", "rule/both/R2": "Propose schedule"})
+	checkRows(t, plannedItems(t, src, dst, "free"), map[string]string{"contact/A": "Create this", "contact/B": "slots", "rule/both/R2": "Merge into the default"})
 	dst.RuleState = "custom"
-	checkRows(t, preview("contacts/P1", src, dst, "standard"), map[string]string{"contact/A": "Propose adding", "contact/C": "slots", "rule/high/R1": "Preserve"})
+	checkRows(t, plannedItems(t, src, dst, "standard"), map[string]string{"contact/A": "Create this", "contact/C": "slots", "rule/high/R1": "Preserve"})
 }
 
 func TestCappedServiceUrgencyIsAdvisory(t *testing.T) {
@@ -239,7 +250,8 @@ func TestCappedServiceUrgencyIsAdvisory(t *testing.T) {
 	checkRows(t, plan.Items, map[string]string{"contacts/services/S0": "low-urgency incidents"})
 }
 
-func TestOnlyUntouchedRulesCountAsDefaults(t *testing.T) {
+func untouchedRules(t *testing.T) []opsRule {
+	t.Helper()
 	data, err := os.ReadFile("testdata/default-notification-rules.json")
 	if err != nil {
 		t.Fatal(err)
@@ -248,6 +260,14 @@ func TestOnlyUntouchedRulesCountAsDefaults(t *testing.T) {
 	if err := json.Unmarshal(data, &rules); err != nil {
 		t.Fatal(err)
 	}
+	for i := range rules {
+		rules[i].ID = "rule-" + rules[i].ActionType
+	}
+	return rules
+}
+
+func TestOnlyUntouchedRulesCountAsDefaults(t *testing.T) {
+	rules := untouchedRules(t)
 	primary := "primary@example.org"
 	if got := classifyRules(rules, primary); got != "defaults" {
 		t.Fatalf("untouched defaults classified as %s", got)

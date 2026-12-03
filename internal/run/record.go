@@ -53,6 +53,13 @@ func (e *Engine) record(ctx context.Context, info RunInfo, p review.Plan) (revie
 		}
 		r.Entries[i] = entry
 	}
+	for _, step := range e.Steps {
+		if reporter, ok := step.(interface {
+			AnnotateRun(review.Plan, *review.Run)
+		}); ok {
+			reporter.AnnotateRun(p, &r)
+		}
+	}
 	return r, nil
 }
 

@@ -49,20 +49,9 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	if v == nil {
 		return fmt.Errorf("there is no plan to apply yet; run '%s' first", env.command("plan"))
 	}
-	// An explicit confirmation may refer to a pending migration even when
-	// the operator most recently opened a read-only preview. The acceptance
-	// file is still validated against the selected migration version and hash.
-	if v.ContactPreview && f.Version != v.Version && (f.Version != 0 || f.AcceptFile != "") {
-		migration, err := e.LatestMigration(ctx)
-		if err != nil {
-			return err
-		}
-		if migration != nil {
-			v = migration
-		}
-	}
-	if f.Version != 0 && f.Version != v.Version {
-		return messages.ValidationFailed(fmt.Errorf("requested plan v%d, but the latest plan is v%d", f.Version, v.Version))
+	v, err = confirmedVersion(ctx, e, v, f)
+	if err != nil {
+		return err
 	}
 	// Every refusal comes before the confirmation is asked for, so nobody
 	// fills in a file for a plan that can never be applied.
@@ -75,7 +64,8 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return err
 	}
 
-	report, err := runChecks(ctx, env, creds, preflight.All, true)
+	contacts := v.ContactPlan
+	report, err := runChecks(ctx, env, creds, planChecks(preflight.All, contacts), true)
 	if err != nil {
 		return err
 	}
@@ -99,7 +89,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return out.emit(env, err)
 	}
 	env.Config.CloudID = report.CloudID
-	if e.Steps, err = env.Steps(creds.set); err != nil {
+	if e.Steps, err = env.stepsFor(ctx, creds.set, st, contacts); err != nil {
 		return out.emit(env, err)
 	}
 	if err := e.CheckPlanSteps(ctx, v); err != nil {
@@ -123,6 +113,9 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	}
 	c := review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: report.Operator.AccountID, ActiveOrgAdmin: report.Operator.ActiveOrgAdmin}
 	c.Accepted, err = acceptWarnings(ctx, env, v, f.AcceptFile)
+	if errors.Is(err, tui.ErrCanceled) {
+		return out.declined(env, v.Version)
+	}
 	if err != nil {
 		return out.emit(env, err)
 	}
@@ -133,14 +126,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 			return out.emit(env, err)
 		}
 		if !yes {
-			out.NotConfirmed = true
-			env.summarize([]string{fmt.Sprintf("Plan v%d was not applied: nothing was written", v.Version)})
-			if env.Output == OutputText {
-				if _, err := fmt.Fprintf(env.Stdout, "\nPlan v%d was not applied: nothing was written.\n", v.Version); err != nil {
-					return err
-				}
-			}
-			return out.emit(env, nil)
+			return out.declined(env, v.Version)
 		}
 		c.Via = review.ViaPrompt
 	case f.Version != 0:
@@ -160,6 +146,39 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 	res, err := e.Apply(ctx, v, c)
 	view.close()
 	return finishRun(env, out, res, err)
+}
+
+// A version or acceptance file can name the current plan in either history.
+func confirmedVersion(ctx context.Context, e *engine.Engine, latest *engine.PlanVersion, f ApplyFlags) (*engine.PlanVersion, error) {
+	version := f.Version
+	if version == latest.Version || version == 0 && f.AcceptFile == "" {
+		return latest, nil
+	}
+	other, err := e.LatestOfKind(ctx, !latest.ContactPlan)
+	if err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		if other == nil {
+			return latest, nil
+		}
+		data, err := os.ReadFile(f.AcceptFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading the acceptance file: %w", err)
+		}
+		a, err := review.ParseAcceptance(data)
+		if err != nil {
+			return nil, messages.ValidationFailed(err)
+		}
+		version = a.PlanVersion
+	}
+	if version == latest.Version {
+		return latest, nil
+	}
+	if other != nil && version == other.Version {
+		return other, nil
+	}
+	return nil, messages.ValidationFailed(fmt.Errorf("requested plan v%d, but the latest plan is v%d", version, latest.Version))
 }
 
 // writeNeeds are the checks apply and resume write on: the API token makes every call,
@@ -245,17 +264,23 @@ func askMissingReasons(ctx context.Context, env *Env, v *engine.PlanVersion, a *
 		qs = append(qs, tui.Question{
 			Title:       messages.Clean(w.ID),
 			Description: messages.Clean(descriptions[w.ID]),
-			Placeholder: "why this is acceptable",
+			Placeholder: "Your reason for accepting this risk",
 			Validate: func(s string) error {
 				if !review.IsReason(s) {
-					return errors.New("give a reason")
+					return errors.New("enter a short reason or press Ctrl+C to stop")
 				}
 				return nil
 			},
 		})
 	}
-	heading := fmt.Sprintf("Accept the %s of plan v%d", messages.Quantity(len(qs), messages.Warning), v.Version)
-	answers, err := env.Ask(ctx, heading, qs)
+	record := filepath.Join(store.ArtifactsDir, v.Dir, review.ConfirmationFile)
+	heading := fmt.Sprintf("Review %s for plan v%d\n"+
+		"Each warning needs a note so reviewers know why you accepted the risk.\n"+
+		"If you apply, your notes are saved in your workspace at %s.\n"+
+		"Press Ctrl+C to stop if you don't accept a risk.\n"+
+		"Enter submits each note. You'll confirm separately before applying the plan.",
+		messages.Quantity(len(qs), messages.Warning), v.Version, record)
+	answers, err := env.askWarningNotes(ctx, heading, qs)
 	if err != nil {
 		return err
 	}
@@ -272,16 +297,30 @@ func askToApply(ctx context.Context, env *Env, v *engine.PlanVersion, account st
 		fmt.Sprintf("It makes %s with the API token of account %s, which the confirmation records.",
 			count(v.Calls, "call"), account),
 		[]tui.Option{{Key: "yes", Label: "Yes, apply it"}, {Key: "no", Label: "No, stop here"}}, "no")
+	if errors.Is(err, tui.ErrCanceled) {
+		return false, nil
+	}
 	return choice == "yes", err
 }
 
 // applyOutput is what apply reports: in JSON, one document at the end.
 type applyOutput struct {
 	Preflight preflight.Report `json:"preflight"`
-	// NotConfirmed means the operator answered no at the prompt, so
-	// nothing was written.
+	// NotConfirmed means the operator declined or left a prompt before apply.
 	NotConfirmed bool       `json:"not_confirmed,omitempty"`
 	Run          *runOutput `json:"run,omitempty"`
+}
+
+func (o applyOutput) declined(env *Env, version int) error {
+	o.NotConfirmed = true
+	summary := fmt.Sprintf("Plan v%d was not applied: nothing was written", version)
+	env.summarize([]string{summary})
+	if env.Output == OutputText {
+		if _, err := fmt.Fprintf(env.Stdout, "\n%s.\n", summary); err != nil {
+			return err
+		}
+	}
+	return o.emit(env, nil)
 }
 
 func (o applyOutput) emit(env *Env, err error) error {
