@@ -18,7 +18,7 @@ stdout '^# Migration domains$'
 stdout 'jsm-ops-migrator docs user-notifications'
 exec jsm-ops-migrator docs --help
 stdout '^  users '
-stdout '^  user-notifications '
+stdout '^  user-notifications +Migrate contact methods, stage rules and activate notifications$'
 exec jsm-ops-migrator docs users
 stdout '^# Users$'
 stdout '^## Resume user access$'
