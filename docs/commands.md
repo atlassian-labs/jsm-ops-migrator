@@ -22,7 +22,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 
 ## docs
 
-Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
+Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs escalation-policies` for escalations and the policies left for manual setup, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
 
 The binary prints Markdown to standard output, so you can pipe a long guide to a pager. Use `--output json` for an object with `topic` and `markdown` fields. The guides work without credentials, a workspace or a network connection.
 
@@ -57,7 +57,7 @@ jsm-ops-migrator plan
 
 The first full plan checks both systems, reads PagerDuty first, then looks up the source users in the destination directory. It saves snapshots and review files locally. Planning makes no changes to either account. Supply the site's actual JSM tier when prompted, or set `--jsm-plan` for a script. Finish any outstanding write run with `resume` before planning again.
 
-Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. The default is review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access.
+Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. The default is review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access. With a provisioning policy, the same plan also proposes one JSM escalation for each PagerDuty escalation policy it can migrate. [Escalation policies](domains/escalation-policies.md)
 
 Use `plan --only pagerduty` or `plan --only jsm` to refresh one side and reuse the other side's latest compatible snapshot. A full plan establishes both snapshots. The output shows which read was reused and when it was taken. If new or changed source logins lack a matching directory lookup, refresh JSM. When a credential is missing, plan can save the available side and ask for the missing input.
 
@@ -176,7 +176,7 @@ Use item keys from `run.md`. Both skip flags are repeatable.
 | `--skip-create ITEM_KEY` | Leave an eligible unsent create for a future plan. For an attempted create with an unknown outcome, verify in JSM that it is absent and wait at least ten minutes from the recorded attempt. The CLI also requires a fresh lookup to find no match. An acknowledged create must be reconciled to its object. |
 | `--skip-verify ITEM_KEY` | Decline a pending readiness check in this run. Any change already made in the destination stays in effect. |
 
-The domain guide identifies which items support these flags and what skipping means for dependent work. [User recovery examples](domains/users.md#resume-user-access)
+The domain guide identifies which items support these flags and what skipping means for dependent work. [User recovery examples](domains/users.md#resume-user-access) · [Escalation recovery examples](domains/escalation-policies.md#resume-an-escalation)
 
 Finish any unfinished write run created by a build that predates snapshot coverage with its original build before upgrading that workspace.
 
@@ -198,6 +198,7 @@ The following settings can also come from the workspace's `config.yaml` or an en
 | `--pagerduty-region` | Region (`us` or `eu`). Login can discover the region. |
 | `--pagerduty-subdomain` | Accepted as a configuration setting. This build identifies the source account from the API response to the supplied key. Changing this setting does not switch accounts. |
 | `--jsm-plan` | Operator-stated site tier of `free`, `standard`, `premium` or `enterprise`. |
+| `--escalation-owner-team` | ID of the Atlassian team that gets the escalation policies PagerDuty lists no team for, where they cannot be global escalations: on JSM Free, or on a site without global escalations. The team must have Operations. |
 | `--user-provisioning` | Omit for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
 | `--include-stakeholders` | Comma-separated PagerDuty stakeholder IDs to consider for standard JSM access. |
 

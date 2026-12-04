@@ -97,9 +97,9 @@ func TestCheckAccessReportsARejectedToken(t *testing.T) {
 	}
 }
 
-func TestHasAPIReportsEveryAPIAsMissingWithoutACall(t *testing.T) {
+func TestHasAPIReportsAnUnbuiltAPIAsMissingWithoutACall(t *testing.T) {
 	f, c := fake(t)
-	for _, api := range []preflight.API{preflight.ServicesAPI, preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI} {
+	for _, api := range []preflight.API{preflight.ServicesAPI, preflight.UserNotificationsAPI} {
 		ok, err := c.HasAPI(context.Background(), "cloud-1", api)
 		if ok || err != nil {
 			t.Errorf("%s: got %v, %v", api, ok, err)
@@ -110,6 +110,44 @@ func TestHasAPIReportsEveryAPIAsMissingWithoutACall(t *testing.T) {
 	}
 	if n := len(f.Requests()); n != 0 {
 		t.Fatalf("%d requests sent", n)
+	}
+}
+
+// A site has global escalations when it lists them. One that does not have
+// the API answers 404 and one whose plan does not include them answers 402,
+// which are answers, and any other failure leaves the question open.
+func TestHasAPIFindsGlobalEscalationsByListingOne(t *testing.T) {
+	ctx := context.Background()
+	f, c := fake(t)
+	path := f.OpsPath("/v1/escalations")
+
+	if ok, err := c.HasAPI(ctx, "cloud-1", preflight.GlobalEscalationsAPI); ok || err != nil {
+		t.Errorf("a site without the list: got %v, %v", ok, err)
+	}
+
+	f.List(http.MethodGet, path, "values", []any{map[string]string{"id": "e1"}, map[string]string{"id": "e2"}})
+	if ok, err := c.HasAPI(ctx, "cloud-1", preflight.GlobalEscalationsAPI); !ok || err != nil {
+		t.Errorf("a site with the list: got %v, %v", ok, err)
+	}
+
+	f.Answer(http.MethodGet, path, http.StatusPaymentRequired, nil)
+	if ok, err := c.HasAPI(ctx, "cloud-1", preflight.GlobalEscalationsAPI); ok || err != nil {
+		t.Errorf("a site whose plan does not include the list: got %v, %v", ok, err)
+	}
+
+	f.Answer(http.MethodGet, path, http.StatusForbidden, nil)
+	if ok, err := c.HasAPI(ctx, "cloud-1", preflight.GlobalEscalationsAPI); ok || !errors.Is(err, httperr.ErrForbidden) {
+		t.Errorf("a caller that may not list: got %v, %v", ok, err)
+	}
+
+	sent := f.Requests()
+	if len(sent) != 4 {
+		t.Fatalf("%d requests sent, want one per check", len(sent))
+	}
+	for _, r := range sent {
+		if r.Method != http.MethodGet || r.Path != path || r.Query.Get("offset") != "0" || r.Query.Get("size") != "1" {
+			t.Errorf("request %s %s?%s", r.Method, r.Path, r.Query.Encode())
+		}
 	}
 }
 

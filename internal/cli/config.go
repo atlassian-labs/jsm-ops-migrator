@@ -38,6 +38,10 @@ type Config struct {
 	// JSMPlan is the site's JSM plan as the operator states it; no API
 	// reports it.
 	JSMPlan string `mapstructure:"jsm_plan" yaml:"jsm_plan,omitempty"`
+	// EscalationOwnerTeam is the Atlassian team that gets the escalation
+	// policies PagerDuty lists no team for, where the site cannot hold them
+	// as global escalations.
+	EscalationOwnerTeam string `mapstructure:"escalation_owner_team" yaml:"escalation_owner_team,omitempty"`
 }
 
 type configKey struct{ key, flag, usage string }
@@ -52,6 +56,7 @@ var configKeys = []configKey{
 	{"pagerduty_subdomain", "pagerduty-subdomain", "PagerDuty subdomain (overrides the workspace config)"},
 	{"pagerduty_region", "pagerduty-region", "where the PagerDuty account is hosted: us or eu (overrides the workspace config; login finds it when not given)"},
 	{"jsm_plan", "jsm-plan", "the site's JSM plan: free, standard, premium or enterprise (overrides the workspace config)"},
+	{"escalation_owner_team", "escalation-owner-team", "ID of the Atlassian team that gets the escalation policies PagerDuty lists no team for, where they cannot be global escalations"},
 }
 
 // loadConfig resolves the settings: the file, then the environment, then the

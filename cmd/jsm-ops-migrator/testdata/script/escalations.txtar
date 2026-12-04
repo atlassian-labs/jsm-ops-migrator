@@ -1,0 +1,73 @@
+# An escalation policy becomes a JSM escalation in the run that verifies the users it notifies.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env TEST_ESCALATIONS=planned
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# The default plan verifies no user, so it shows what it would do and writes
+# nothing. A policy that JSM cannot hold as it is waits for the operator.
+exec jsm-ops-migrator plan
+stdout 'escalations: 4 manual'
+grep '`escalations/EP1` manual: Review only, nothing is written[.] With a user provisioning policy: Create the escalation "Platform on-call" as a global escalation, with 2 rules[.] It repeats 2 times, 10 minutes after its last rule[.]' $W/plans/v1/plan.md
+grep '`escalations/EP2` manual: Not migrated[.]' $W/plans/v1/plan.md
+! grep '"action": "create"' $W/plans/v1/plan.json
+
+# With a provisioning policy the escalation is created after the user it
+# notifies. Every policy that is not migrated says why.
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
+exec jsm-ops-migrator plan
+stdout 'escalations: 1 create, 3 manual'
+grep '`escalations/EP1` create: Create the escalation "Platform on-call" as a global escalation, with 2 rules[.] It repeats 2 times, 10 minutes after its last rule[.]\n +After `users/P2`[.]' $W/plans/v2/plan.md
+grep 'escalations/EP2/target_not_migrated.*schedules, which this build does not migrate: "SCHED1"' $W/plans/v2/risk-queue.md
+grep 'escalations/EP3/delay_over_a_day.*rule 2 is reached 1441 minutes' $W/plans/v2/risk-queue.md
+grep 'escalations/EP4/team_not_migrated.*PagerDuty team "T1"' $W/plans/v2/risk-queue.md
+grep 'escalations/EP1/service_settings.*an acknowledgement timeout on "S1"' $W/plans/v2/risk-queue.md
+grep 'escalations_teamless.*becomes a global escalation of the site' $W/plans/v2/risk-queue.md
+cp $W/plans/v2/mapping.csv reviewed.csv
+review-all reviewed.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
+
+# The reviewed plan holds for the JSM plan it was made for.
+! exec jsm-ops-migrator apply --version 2 --jsm-plan free
+stderr 'planned for the JSM plan "standard", and the current JSM plan is "free"'
+! exists $W/runs
+
+# The escalation waits for the invited user, and is created once the user is ready.
+env TEST_ACCESS_PHASE=invite
+! exec jsm-ops-migrator apply --version 2 --output json
+stdout '"state": "interrupted"'
+stdout '"pending": 2'
+stdout 'invitation_pending'
+
+env TEST_ACCESS_PHASE=ready
+exec jsm-ops-migrator resume --output json
+stdout '"state": "completed"'
+stdout '"done": 13'
+stdout '"failed": 0'
+
+# The next plan knows the escalation the run created by its link and plans no
+# call for it. A policy added since is planned on its own.
+env TEST_ESCALATIONS=created
+exec jsm-ops-migrator plan
+grep '`escalations/EP1` map .*: Already migrated to the JSM escalation "esc-1" by an earlier run' $W/plans/v3/plan.md
+grep '`escalations/EP5` create: Create the escalation "Storage on-call" as a global escalation, with 1 rule[.]' $W/plans/v3/plan.md
+grep 'escalations/EP5/unused' $W/plans/v3/risk-queue.md
+
+# JSM Free has no global escalations, so a policy without a PagerDuty team
+# goes to the team the operator names, and waits until one is named.
+exec jsm-ops-migrator plan --jsm-plan free
+grep '`escalations/EP5` manual: Not migrated[.] PagerDuty lists no team for the policy, and JSM Free has no global escalations[.]' $W/plans/v4/plan.md
+grep 'escalations/EP5/owner_team_needed.*--escalation-owner-team' $W/plans/v4/risk-queue.md
+exec jsm-ops-migrator plan --jsm-plan free --escalation-owner-team team-ops
+grep '`escalations/EP5` create: Create the escalation "Storage on-call" in the Atlassian team "team-ops", with 1 rule[.]' $W/plans/v5/plan.md
+! grep 'owner_team_needed' $W/plans/v5/risk-queue.md
+env JSM_OPS_MIGRATOR_ESCALATION_OWNER_TEAM=team-ops
+exec jsm-ops-migrator plan --jsm-plan free
+stdout 'Plan v5 is unchanged'
