@@ -101,6 +101,14 @@ type reviewSession struct {
 	// it, whatever reasons it is completed with. Such a file accepts no
 	// warning, and a reason saved here writes it anew.
 	refused string
+	// summary is what the command that opened the review has for the menu
+	// already, as plan has its counts. What was saved here comes after it.
+	// A command that has one ends as it would without the review: a save
+	// that failed there is said, and is not that command's error.
+	summary []string
+	// form is what the form for a new plan started from: what this run
+	// would plan with, from config.yaml, the environment and the flags.
+	form tui.PlanOptions
 }
 
 // failure is why a save from the screen did not record what the operator
@@ -117,18 +125,22 @@ func (s *reviewSession) failure() error {
 }
 
 // open shows the plan until the operator leaves, and then says what was
-// saved from the screen. A save that failed is the command's error: what
-// the operator decided is not what the workspace holds.
+// saved from the screen. A save that failed is the command's error where
+// the review is all the command is for and the operator just left: what
+// was decided is not what the workspace holds. Where the operator left for
+// apply or a new plan, or the command is plan itself, it is said, and what
+// was asked for goes on.
 func (s *reviewSession) open(ctx context.Context) error {
 	env, v := s.env, s.v
 	r, err := s.review(ctx)
 	if err != nil {
 		return err
 	}
-	if err := env.ReviewPlan(ctx, r); err != nil {
+	out, err := env.ReviewPlan(ctx, r)
+	if err != nil {
 		return err
 	}
-	var saved []string
+	saved := slices.Clone(s.summary)
 	if s.receipt != nil {
 		if err := writeReceipt(env, v, s.receipt); err != nil {
 			return err
@@ -143,28 +155,132 @@ func (s *reviewSession) open(ctx context.Context) error {
 		saved = append(saved, line)
 	}
 	if failed := s.failure(); failed != nil {
-		return failed
+		if s.summary == nil && out.Next == "" {
+			return failed
+		}
+		// A save that recorded the decisions and did not finish says so
+		// itself: they are saved, and its error is what is left to do.
+		line := strings.Join(errorLines(failed), ". ")
+		if !errors.As(failed, new(tui.Recorded)) {
+			line = "Not saved in the review: " + line
+		}
+		if _, err := fmt.Fprintln(env.Stderr, env.marked(tui.Caution, tui.MarkCaution, line)); err != nil {
+			return err
+		}
+		saved = append(saved, line)
 	}
 	switch {
 	case len(saved) > 0:
 		// Only now: a summary is what the menu shows in place of an error.
 		env.summarize(saved)
-	case s.onUsers:
+	case s.onUsers && out.Next == "":
 		env.summarize([]string{"Left the review without saving"})
-		_, err := fmt.Fprintln(env.Stdout, "Left the review without saving: the decisions are as they were.")
-		return err
+		if _, err := fmt.Fprintln(env.Stdout, "Left the review without saving: the decisions are as they were."); err != nil {
+			return err
+		}
 	default:
 		env.summarize([]string{fmt.Sprintf("Reviewed %s", planName(v))})
 	}
 	// Apply by itself takes the plan shown last. Where that is another
-	// one, as after plan --contacts, the plan that was read here has to be
-	// named, and the hint after the command would speak of the other.
-	// Saving the user mappings makes this plan the one shown last.
-	if shown, err := s.e.Latest(ctx); err == nil && shown != nil && shown.Version != v.Version && r.ReadOnly == "" && !r.Preview {
+	// one, as after plan --contacts, and the operator just left, the plan
+	// that was read here has to be named: the hint after the command would
+	// speak of the other. Saving the user mappings makes this plan the one
+	// shown last.
+	if shown, err := s.e.Latest(ctx); out.Next == "" && err == nil && shown != nil && shown.Version != v.Version && r.ReadOnly == "" && !r.Preview {
 		_, err := fmt.Fprintln(env.Stdout, env.wrapped(fmt.Sprintf("Apply by itself takes %s, which was shown last. To apply %s, run '%s'.",
-			planName(shown), planName(v), r.Apply)))
+			planName(shown), planName(v), env.command(fmt.Sprintf("apply --version %d", v.Version)))))
 		return err
 	}
+	// What the operator asked for on the way out runs once this command
+	// has ended and given the workspace back. Apply is told the version
+	// that was reviewed: it may not be the one apply would take by itself,
+	// as after a contact plan. It asks its own question before the first
+	// call, and a new plan ends in its own review.
+	switch out.Next {
+	case tui.NextApply:
+		env.runNext("apply", fmt.Sprintf("--version=%d", v.Version))
+	case tui.NextPlan:
+		return s.planAgain(out.Plan)
+	}
+	return nil
+}
+
+// planOptions are what a plan of this workspace is made with now, for the
+// form a new plan is asked for with, and what the operator should know
+// about them that the form cannot change.
+func (s *reviewSession) planOptions() (tui.PlanOptions, string) {
+	// The IDs as the form gives them back, so one that was not touched
+	// reads the same afterwards.
+	var ids []string
+	for _, id := range strings.Split(messages.OneLine(s.env.Config.IncludeStakeholders), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	o := tui.PlanOptions{
+		Provisioning: s.env.Config.UserProvisioning,
+		Stakeholders: strings.Join(ids, ","),
+		Contacts:     s.v.ContactPlan,
+	}
+	var set []string
+	for _, key := range []string{"user_provisioning", "include_stakeholders"} {
+		if name := envPrefix + "_" + strings.ToUpper(key); os.Getenv(name) != "" {
+			set = append(set, name)
+		}
+	}
+	if len(set) == 0 {
+		return o, ""
+	}
+	verb := "is"
+	if len(set) > 1 {
+		verb = "are"
+	}
+	return o, fmt.Sprintf("%s %s set in the environment, which wins over config.yaml: the plan made here uses what the form says, "+
+		"and commands typed later use the environment.", joinWords(set), verb)
+}
+
+// planAgain has plan run once the review has ended, with the settings the
+// operator chose. Who grants access and the stakeholders are settings of
+// the workspace: apply needs the same policy as the plan it runs, so one
+// the operator changed in the form is saved in config.yaml, as the answer
+// to the JSM plan is. One that was left as it was is not: it can be this
+// run's flag or the environment's, which config.yaml never takes over. The
+// plan is given both as flags either way, which win over an environment
+// that says otherwise.
+func (s *reviewSession) planAgain(o tui.PlanOptions) error {
+	env := s.env
+	switch o.Provisioning {
+	case "", "non-scim", "scim":
+	default:
+		return fmt.Errorf("user-provisioning must be non-scim or scim, not %s", review.Quote(o.Provisioning))
+	}
+	if !slices.Contains(onlyValues, o.Only) {
+		return fmt.Errorf("plan reads pagerduty, jsm or both, not %s", review.Quote(o.Only))
+	}
+	saved, err := LoadConfigFile(env.Workspace)
+	if err != nil {
+		return err
+	}
+	before := saved
+	if o.Provisioning != s.form.Provisioning {
+		saved.UserProvisioning = o.Provisioning
+	}
+	if o.Stakeholders != s.form.Stakeholders {
+		saved.IncludeStakeholders = o.Stakeholders
+	}
+	if saved != before {
+		if err := SaveConfig(env.Workspace, saved); err != nil {
+			return err
+		}
+	}
+	args := []string{"plan", "--user-provisioning=" + o.Provisioning, "--include-stakeholders=" + o.Stakeholders}
+	if o.Only != "" {
+		args = append(args, "--only="+o.Only)
+	}
+	if o.Contacts {
+		args = append(args, "--contacts")
+	}
+	env.runNext(args...)
 	return nil
 }
 
@@ -374,7 +490,6 @@ func (s *reviewSession) review(ctx context.Context) (tui.PlanReview, error) {
 		Title:     capitalize(planName(v)),
 		Made:      madeLine(v.Plan),
 		Preview:   v.ContactPreview,
-		Apply:     env.command(fmt.Sprintf("apply --version %d", v.Version)),
 		Since:     diff.From,
 		Reordered: reordered(diff),
 		Changes:   reviewChanges(diff),
@@ -399,6 +514,8 @@ func (s *reviewSession) review(ctx context.Context) (tui.PlanReview, error) {
 		r.Counts = append(r.Counts, cells)
 	}
 	r.ReadOnly = s.undecidable(ctx, saved)
+	r.Options, r.OptionsNote = s.planOptions()
+	s.form = r.Options
 	// Decisions are saved for the plan apply would run next, which is one
 	// without a blocker: a new plan gets past a blocker, and its decisions
 	// are its own.

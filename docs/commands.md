@@ -12,7 +12,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 | --- | --- |
 | [`docs`](#docs) | Read the migration domain guides and command reference offline. |
 | [`login`](#login) | Check credentials and select the source and destination. |
-| [`plan`](#plan) | Preview changes and export review files. |
+| [`plan`](#plan) | Preview changes, then review them in the terminal. |
 | [`plan approve-mappings`](#plan-approve-mappings) | Record an admin's decisions for one plan version. |
 | [`plan review-mappings`](#plan-review-mappings) | Go through the user mappings in the terminal and record the decisions. |
 | [`review`](#review) | Read a plan in the terminal instead of opening its review files, and decide its user mappings there. |
@@ -57,13 +57,15 @@ jsm-ops-migrator plan
 
 The first full plan checks both systems, reads PagerDuty first, then looks up the source users in the destination directory. It saves snapshots and review files locally. Planning makes no changes to either account. Supply the site's actual JSM tier when prompted, or set `--jsm-plan` for a script. Finish any outstanding write run with `resume` before planning again.
 
-Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. The default is review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access.
+Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. The default is review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access. In a terminal you can also choose it after a first plan: press `r` in its [review](#review) and plan again with the policy, the stakeholders and the side to read that you pick there.
 
 Use `plan --only pagerduty` or `plan --only jsm` to refresh one side and reuse the other side's latest compatible snapshot. A full plan establishes both snapshots. The output shows which read was reused and when it was taken. If new or changed source logins lack a matching directory lookup, refresh JSM. When a credential is missing, plan can save the available side and ask for the missing input.
 
-Open the printed `artifacts/plans/v<N>/` directory. An unchanged plan can reuse the same version. Each new version needs its own review.
+In a terminal, `plan` ends in the [review](#review) of the plan it made: read the plan there, decide its user mappings and accept its warnings. `plan` exits as it would without the screen, so a plan with a blocker still ends with exit code 3 once you have read why, and a save that failed in the review is reported without changing how `plan` ends. An unchanged plan can reuse the same version. Each new version needs its own review.
 
 After applying the user mapping plan, run `plan --contacts` to review contact methods and notification-rule proposals for verified users. Contact plans have their own diff history. Apply a reviewed version to create or map contacts. A preview containing only manual and skipped items is read-only. Run `plan --notification-rules` to review disabled rule creation on paid tiers or preview Free-tier handoff changes. Run `plan --activate-notification-rules` when their owners are ready for delivery. [User notifications](domains/user-notifications.md)
+
+Without a terminal, with `--non-interactive` or with `--output json`, `plan` opens no screen. The plan's files in the printed `artifacts/plans/v<N>/` directory hold the same.
 
 | File | What to do with it |
 | --- | --- |
@@ -116,12 +118,24 @@ The lists show a page at a time, with the details of the entry under the cursor 
 | Key | What it does |
 | --- | --- |
 | `↑` `↓`, `n` `b` | Move by an entry or by a page. |
-| `enter` | On the Overview, open what clears the line. On an item, open the user it is decided with. On a message, open its item. On a change, open the item or message as it is now. |
+| `enter` | On the Overview, open what clears the line. Once nothing stands before `apply`, `enter` on its line leaves the review and runs `apply`, which asks before the first call. On an item, open the user it is decided with. On a message, open its item. On a change, open the item or message as it is now. |
 | `d` | Show the entry under the cursor in full, a line or a page at a time: everything the item sends, waits for and is waited for by. `esc` goes back to the list. |
 | `a` | On a warning, type why it is acceptable and press `enter`. The reason goes into the plan's `acceptance-template.yaml`, which `apply` reads, so `apply` does not ask for it again. Press `a` again to change it. |
 | `f` | Narrow the items to those that make a call, then to those new or changed. Narrow the messages to one class at a time. |
 | `/` | Search the item keys, actions and summaries. Search for nothing to show every item again. |
+| `r` | On the Overview, plan again. A form asks with which settings first, and the new plan ends in its own review. |
 | `q` | Leave. The screen asks first when a user decision is not saved. |
+
+The form that `r` opens holds what `plan` otherwise takes as flags. `↑` `↓` move among the settings, `←` `→` change the one under the cursor, and `enter` plans.
+
+| Setting | Flag it stands for |
+| --- | --- |
+| Who grants JSM access | `--user-provisioning`: nobody for a plan to review only, the migration admin by invitation (`non-scim`), or the identity provider (`scim`). |
+| Stakeholders to include | `--include-stakeholders`: PagerDuty IDs separated by commas, typed in the form. |
+| Read | `--only`: both sides, PagerDuty only or JSM only. |
+| Plan | `--contacts`: the migration, or the users' contacts, which creates or maps contact methods and previews notification rules. |
+
+The first two are settings of the workspace: `apply` needs the same policy as the plan it runs. The form saves the ones you change in `config.yaml`, and gives both to the plan it starts. One you leave as it was is not saved, so a flag you gave for one run stays that run's. An environment variable for either still wins in the commands you type later, and the form says so when one is set. The form does not offer `plan --notification-rules` or `plan --activate-notification-rules`: type those.
 
 Anyone can read a plan. Saving the user mappings records them as `plan approve-mappings` does, for an active org admin, and changes only the workspace. The check of who approves runs when you save. If a save says that the decisions were recorded but that it did not finish, `apply` goes by them already, and the review shows them as saved: save again to write their receipt.
 
@@ -133,7 +147,9 @@ Opening the review changes nothing. It does not upgrade a workspace either: one 
 
 The title names the site the plan was made for, by the cloudId the plan holds. The Overview counts the calls `apply` will make: a call for a user that the saved user mappings defer or skip is left out, and its item says so. A decision you change on the screen counts once you save it. A plan whose read this version's steps cannot use says that a new plan is needed, as `apply` would.
 
-`review` opens the plan that was shown last. Use `--version N` to open another: an earlier one, for which nothing can be decided, or the migration plan that is still to apply after `plan --contacts`. `apply` by itself takes the plan shown last, so the review names the command with the version it shows, as in `apply --version 2`.
+`review` opens the plan that was shown last. Use `--version N` to open another: an earlier one, for which nothing can be decided, or the migration plan that is still to apply after `plan --contacts`. `apply` by itself takes the plan shown last, so the review names the version it shows: `enter` on the line of apply leaves for `apply --version N`.
+
+`review` exits with an error when the last save of the user mappings or of a reason failed and you left without asking for anything else.
 
 The command needs a terminal. Without one, read the files under `artifacts/plans/v<N>/` and use `plan approve-mappings`.
 

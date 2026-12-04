@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -100,7 +101,7 @@ type hooks struct {
 	accessible func() bool
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
-	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
+	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error)
 }
 
 // linesOnly is tui.LinesOnly as a command sees it, through the seam tests
@@ -130,6 +131,12 @@ func executeWith(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		opts.DescribeWorkspace = describeWorkspace
 	}
 	code, r := executeOnce(ctx, args, stdin, stdout, stderr, opts, b, h)
+	// A command can end with what the operator asked for on the way out of
+	// its screen, as the review ends with apply. That runs next, exactly as
+	// if it had been typed with the same global flags.
+	for len(r.next) > 0 && !r.wantMenu {
+		code, r = executeOnce(ctx, append(slices.Clone(r.globals), r.next...), stdin, stdout, stderr, opts, b, h)
+	}
 	if !r.wantMenu {
 		if code == ExitOK {
 			r.hintNext(ctx)
@@ -338,6 +345,14 @@ type runner struct {
 	failure    []string // the lines of the error that stopped the command
 	unfinished bool     // that error is a stop without a failure; see messages.Unfinished
 
+	// reviewed says the command showed the review of a plan, whatever its
+	// name: the hint after it need not send the operator there.
+	reviewed bool
+	// next is the command line the command that ran asked to have run after
+	// it, without the global flags, and globals are the global flags it ran
+	// with, as a command line gives them.
+	next, globals []string
+
 	// wantMenu is set when jsm-ops-migrator runs without a command in a
 	// terminal.
 	wantMenu bool
@@ -387,6 +402,13 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 	return func(cmd *cobra.Command, _ []string) error {
 		r.started, r.ran, r.flags = true, spec.name, cmd.Flags()
 		r.interrupts.setGraceful(spec.graceful)
+		// The flags are the root's, set on this command's own copy of the
+		// set: what marks one as given is on the flag, not on the set.
+		cmd.InheritedFlags().VisitAll(func(f *pflag.Flag) {
+			if f.Changed {
+				r.globals = append(r.globals, "--"+f.Name+"="+f.Value.String())
+			}
+		})
 
 		dir, err := r.workspaceDir()
 		if err != nil {
@@ -475,6 +497,8 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			choose:           r.hooks.choose,
 			reviewPlan:       r.hooks.reviewPlan,
 			setSummary:       func(lines []string) { r.summary = lines },
+			setNext:          func(args []string) { r.next = args },
+			setReviewed:      func() { r.reviewed = true },
 		}
 		return renderHere(body(cmd.Context(), env))
 	}

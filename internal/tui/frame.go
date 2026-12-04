@@ -80,15 +80,13 @@ func (f frame) drawn(width, height int) string {
 // footed ends a frame with a free line, the notice and the keys. An empty
 // notice keeps its line while there is room, so the keys stay in place when
 // one comes: it is a line of the top then. A notice longer than the line
-// takes the lines it needs, as the keys do: it can name a command to run,
-// which is of no use cut short. Each of commands that the notice names in
-// quotes stays on one line while a line has room for it, as wrap has it.
-func footed(t Theme, width int, top []string, pin int, notice, keys string, commands ...string) frame {
+// takes the lines it needs, as the keys do.
+func footed(t Theme, width int, top []string, pin int, notice, keys string) frame {
 	f := frame{top: append(top, ""), pin: pin, head: titleHead}
 	if notice == "" {
 		f.top = append(f.top, "")
 	} else {
-		f.foot = append(f.foot, strings.Split(paintLines(t, Caution, wrap(notice, width, commands...)), "\n")...)
+		f.foot = append(f.foot, wrappedLines(t, Caution, notice, width)...)
 	}
 	f.foot = append(f.foot, wrappedLines(t, Muted, keys, width)...)
 	return f

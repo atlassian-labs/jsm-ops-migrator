@@ -10,43 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// Apply by itself takes the plan shown last, which may be another than the
-// one on screen. The line of apply names the command with the version.
-func TestApplyIsNamedWithTheVersionOnScreen(t *testing.T) {
-	ready := elevenItems()
-	ready.Messages = nil
-	for i := range ready.Users.Users {
-		ready.Users.Users[i].Saved = startChoice(ready.Users.Users[i])
-	}
-	ready.Apply = "jsm-ops-migrator apply --version 2"
-	if m, _ := planning(t, planSized(ready, 120, 40), "↓↓⏎"); m.notice != "Run 'jsm-ops-migrator apply --version 2' after leaving the review." {
-		t.Errorf("enter on apply: %q", m.notice)
-	}
-	// While something stands before apply, its line says that and no more.
-	if m, _ := planning(t, planSized(elevenItems(), 120, 40), "↓↓↓⏎"); m.notice != "Apply comes after the lines above it." {
-		t.Errorf("enter on an apply that is not next: %q", m.notice)
-	}
-
-	// A reader who takes the review a line at a time is told the same once
-	// apply is next, and not before.
-	t.Setenv("ACCESSIBLE", "1")
-	said := func(r PlanReview) string {
-		var out bytes.Buffer
-		if err := ReviewPlan(context.Background(), strings.NewReader(""), &out, false, r); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
-	}
-	if got := said(ready); !strings.Contains(got, "  Apply: 8 calls\n  To apply it, leave the review and run 'jsm-ops-migrator apply --version 2'.\n") {
-		t.Errorf("a plan ready to apply, by lines:\n%s", got)
-	}
-	waiting := elevenItems()
-	waiting.Apply = ready.Apply
-	if got := said(waiting); strings.Contains(got, "To apply it") {
-		t.Errorf("a plan with something before apply, by lines:\n%s", got)
-	}
-}
-
 // The user mappings saved for a plan leave out the calls of the users they
 // defer or skip. Those calls are not counted as apply's, not shown as
 // items that make a call, and marked where the item is read. What counts
@@ -195,59 +158,11 @@ func TestTheDetailsOfAnEntryAreAllReachable(t *testing.T) {
 	// A reader who takes the review a line at a time gets every name too.
 	t.Setenv("ACCESSIBLE", "1")
 	var out bytes.Buffer
-	if err := ReviewPlan(context.Background(), strings.NewReader("1\n4\n"), &out, false, longItem()); err != nil {
+	if _, err := ReviewPlan(context.Background(), strings.NewReader("1\n"), &out, false, longItem()); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "\n   Needed by teams/T1, teams/T2, teams/T3, teams/T4, teams/T5, teams/T6, teams/T7\n") || strings.Contains(got, "and 5 more") {
 		t.Errorf("by lines:\n%s", got)
-	}
-}
-
-// A notice can name the command to run next, which is of no use cut short:
-// with a workspace given, the command that applies the plan does not fit
-// beside the words around it in 80 columns, and the version at its end is
-// what the operator came to read. The notice takes the lines it needs, and
-// the command stays on one line while a line has room for it.
-func TestANoticeThatNamesACommandIsShownWhole(t *testing.T) {
-	const keys = "\n↑/↓ move • enter open • 1-5 section • q leave"
-	ready := elevenItems()
-	ready.Messages = nil
-	for i, u := range ready.Users.Users {
-		ready.Users.Users[i].Saved = startChoice(u)
-	}
-	ready.Since, ready.Changed, ready.Changes = 0, "", nil
-	fits := func(got string) {
-		t.Helper()
-		for _, l := range strings.Split(got, "\n") {
-			if len([]rune(l)) > 79 || strings.HasSuffix(l, "…") {
-				t.Errorf("a line is cut or too long: %q", l)
-			}
-		}
-	}
-	ready.Apply = "jsm-ops-migrator --workspace /srv/migrations/acme apply --version 2"
-	m, _ := planning(t, planSized(ready, 80, 24), "↓↓⏎")
-	got := planScreen(m)
-	if !strings.HasSuffix(got, "\n\nRun 'jsm-ops-migrator --workspace /srv/migrations/acme apply --version 2' after\nleaving the review."+keys) {
-		t.Errorf("a command a line has room for:\n%s", got)
-	}
-	fits(got)
-
-	// A command longer than the line breaks between its words, and a path
-	// longer than the line at its slashes.
-	ready.Apply = "jsm-ops-migrator --workspace /Users/operator/Documents/migrations/acme-production apply --version 2"
-	m, _ = planning(t, planSized(ready, 80, 24), "↓↓⏎")
-	got = planScreen(m)
-	if !strings.HasSuffix(got, "\n\nRun 'jsm-ops-migrator --workspace\n/Users/operator/Documents/migrations/acme-production apply --version 2' after\nleaving the review."+keys) {
-		t.Errorf("a command longer than the line:\n%s", got)
-	}
-	fits(got)
-
-	// A terminal too short for the page keeps the notice and the keys: the
-	// page above them gives way.
-	m, _ = planning(t, planSized(ready, 80, 8), "↓↓⏎")
-	if got := planScreen(m); !strings.HasSuffix(got, "\n> → Apply: 8 calls\nRun 'jsm-ops-migrator --workspace\n/Users/operator/Documents/migrations/acme-production apply --version 2' after\nleaving the review."+keys) ||
-		len(strings.Split(got, "\n")) > 7 {
-		t.Errorf("80x8:\n%s", got)
 	}
 }
 

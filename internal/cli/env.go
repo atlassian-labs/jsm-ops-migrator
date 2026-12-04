@@ -79,8 +79,11 @@ type Env struct {
 	linesOnly  bool
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
-	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
+	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error)
 	setSummary func([]string)
+	setNext    func([]string)
+	// setReviewed tells the runner the command showed the review.
+	setReviewed func()
 
 	keyOnce      sync.Once
 	key          store.KeyProvider
@@ -163,17 +166,30 @@ func (e *Env) Choose(ctx context.Context, title, description string, options []t
 }
 
 // ReviewPlan shows a plan version in the terminal until the operator
-// leaves. Callers check Interactive first. What the command writes while
+// leaves, and returns what the operator asked for on the way out. Callers
+// check Interactive first. What the command writes while
 // the screen is up, as a save from it can, waits until it is gone: a line
 // written in the middle of a full screen would stay there.
-func (e *Env) ReviewPlan(ctx context.Context, r tui.PlanReview) error {
+func (e *Env) ReviewPlan(ctx context.Context, r tui.PlanReview) (tui.PlanOutcome, error) {
 	if !e.Interactive || e.reviewPlan == nil {
-		return errors.New("cannot review: not running in a terminal")
+		return tui.PlanOutcome{}, errors.New("cannot review: not running in a terminal")
 	}
 	if !e.linesOnly {
 		defer e.screen.Cover()()
 	}
+	if e.setReviewed != nil {
+		e.setReviewed()
+	}
 	return e.reviewPlan(ctx, e.Stdin, e.promptOut, e.Color, r)
+}
+
+// runNext has a command run once this one has ended, as if the operator
+// had typed it with the same global flags: what was asked for on the way
+// out of a screen. args are the command and its own flags.
+func (e *Env) runNext(args ...string) {
+	if e.setNext != nil {
+		e.setNext(args)
+	}
 }
 
 // Clients builds the API clients for the given credentials.
