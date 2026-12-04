@@ -79,7 +79,6 @@ type Env struct {
 	linesOnly  bool
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
-	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
 	setSummary func([]string)
 
@@ -163,21 +162,16 @@ func (e *Env) Choose(ctx context.Context, title, description string, options []t
 	return e.choose(ctx, e.Stdin, e.promptOut, e.Color, title, description, options, selected)
 }
 
-// Review opens user mappings in the terminal and returns the choices the
-// admin saved, or false when the admin left without saving. Callers check
-// Interactive first.
-func (e *Env) Review(ctx context.Context, r tui.Review) ([]tui.ReviewChoice, bool, error) {
-	if !e.Interactive || e.review == nil {
-		return nil, false, errors.New("cannot review: not running in a terminal")
-	}
-	return e.review(ctx, e.Stdin, e.promptOut, e.Color, r)
-}
-
 // ReviewPlan shows a plan version in the terminal until the operator
-// leaves. Callers check Interactive first.
+// leaves. Callers check Interactive first. What the command writes while
+// the screen is up, as a save from it can, waits until it is gone: a line
+// written in the middle of a full screen would stay there.
 func (e *Env) ReviewPlan(ctx context.Context, r tui.PlanReview) error {
 	if !e.Interactive || e.reviewPlan == nil {
 		return errors.New("cannot review: not running in a terminal")
+	}
+	if !e.linesOnly {
+		defer e.screen.Cover()()
 	}
 	return e.reviewPlan(ctx, e.Stdin, e.promptOut, e.Color, r)
 }

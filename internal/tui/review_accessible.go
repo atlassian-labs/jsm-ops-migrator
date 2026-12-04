@@ -17,7 +17,13 @@ import (
 // A canceled command leaves the review at the question it is on, as it
 // leaves the screen.
 func accessibleReview(ctx context.Context, in io.Reader, out io.Writer, color bool, r Review) ([]ReviewChoice, bool, error) {
-	ask := lineQuestions{in: answersOf(in), out: out}
+	return reviewByLine(ctx, lineQuestions{in: answersOf(in), out: out}, out, color, r)
+}
+
+// reviewByLine is accessibleReview with the questions of whoever asks: a
+// review that is one part of a longer exchange takes its answers from the
+// reader the questions before it had.
+func reviewByLine(ctx context.Context, ask lineQuestions, out io.Writer, color bool, r Review) ([]ReviewChoice, bool, error) {
 	say := func(lines ...string) error {
 		_, err := io.WriteString(out, strings.Join(lines, "\n")+"\n")
 		return err

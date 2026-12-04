@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -34,6 +35,47 @@ type Screen struct {
 	// off the screen until one does: drawn there, it would become part of
 	// that line.
 	held bool
+	// covered means a full screen is up over the terminal. What is written
+	// meanwhile is kept, with the stream it is for, until it is gone.
+	covered bool
+	kept    []keptWrite
+}
+
+// keptWrite is what was written to a stream while a full screen covered
+// the terminal.
+type keptWrite struct {
+	w io.Writer
+	p []byte
+}
+
+// Cover keeps back everything written through the screen while a full
+// screen is up over the terminal: a line written in the middle of it would
+// stay there. The function it returns writes what was kept, in the order
+// it came, and lets the screen write again. A nil Screen has nothing to
+// keep.
+func (s *Screen) Cover() (uncover func()) {
+	if s == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	// A live line that is up comes off first: ended under the cover, it
+	// could not be erased, and would stay in front of what is written next.
+	if s.live != "" && !s.held {
+		_, _ = io.WriteString(s.out, eraseLine)
+	}
+	s.covered = true
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.covered = false
+		for _, k := range s.kept {
+			_, _ = s.writeAbove(k.w, k.p)
+		}
+		s.kept = nil
+		// One that is still live, or came up meanwhile, is drawn again.
+		s.draw()
+	}
 }
 
 // eraseLine moves to the start of the cursor's line and clears it.
@@ -112,6 +154,10 @@ func (s *Screen) writeAbove(w io.Writer, p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	if s.covered {
+		s.kept = append(s.kept, keptWrite{w, slices.Clone(p)})
+		return len(p), nil
+	}
 	if s.live != "" && !s.held {
 		_, _ = io.WriteString(s.out, eraseLine)
 	}
@@ -123,7 +169,7 @@ func (s *Screen) writeAbove(w io.Writer, p []byte) (int, error) {
 
 // draw puts the live line back on the screen. The caller holds mu.
 func (s *Screen) draw() {
-	if s.live != "" && !s.held {
+	if s.live != "" && !s.held && !s.covered {
 		_, _ = io.WriteString(s.out, eraseLine+s.live)
 	}
 }
@@ -141,7 +187,7 @@ func (s *Screen) endLive(keep bool) {
 	if s.live == "" {
 		return
 	}
-	if !s.held {
+	if !s.held && !s.covered {
 		if keep {
 			_, _ = io.WriteString(s.out, "\n")
 		} else {

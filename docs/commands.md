@@ -15,7 +15,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 | [`plan`](#plan) | Preview changes and export review files. |
 | [`plan approve-mappings`](#plan-approve-mappings) | Record an admin's decisions for one plan version. |
 | [`plan review-mappings`](#plan-review-mappings) | Go through the user mappings in the terminal and record the decisions. |
-| [`review`](#review) | Read a plan in the terminal instead of opening its review files. |
+| [`review`](#review) | Read a plan in the terminal instead of opening its review files, and decide its user mappings there. |
 | [`apply`](#apply) | Confirm the plan and execute its approved actions. |
 | [`pause`](#pause) | Ask an active run to stop after its current call. |
 | [`resume`](#resume) | Continue an unfinished run and check pending outcomes. |
@@ -71,7 +71,7 @@ After applying the user mapping plan, run `plan --contacts` to review contact me
 | `diff.md` | Check what changed since the preceding version. |
 | `risk-queue.md` | Resolve blockers and plan again. Review warnings before accepting them. |
 | `mapping.csv` | Edit `review_decision` in place for every user. |
-| `acceptance-template.yaml` | Fill in one reason per warning. Keep the generated version, hash and warning IDs. This is the file `apply` reads by default. |
+| `acceptance-template.yaml` | Fill in one reason per warning, here or with `a` in `review`. Keep the generated version, hash and warning IDs. This is the file `apply` reads by default. |
 
 ## plan approve-mappings
 
@@ -91,7 +91,7 @@ In a terminal, go through the user mappings of the latest saved, unblocked plan 
 jsm-ops-migrator plan review-mappings
 ```
 
-The screen lists every PagerDuty user with the proposed action and a decision to change. For a login email that matched more than one directory record, it shows each record for you to choose from. Saving writes the same `mapping-approval.json` as `plan approve-mappings`, for the same active org admin, and changes only the workspace. The command needs a terminal: without one, use `plan approve-mappings`. [Review and approve user mappings](review-user-mappings.md) lists the keys.
+The command opens [`review`](#review) on the Users section. It lists every PagerDuty user with the proposed action and a decision to change. For a login email that matched more than one directory record, it shows each record for you to choose from. Saving writes the same `mapping-approval.json` as `plan approve-mappings`, for the same active org admin, and changes only the workspace. The command is for deciding, so it stops before the screen opens when nothing can be decided for the plan, or when your account cannot approve. It needs a terminal: without one, use `plan approve-mappings`. [Review and approve user mappings](review-user-mappings.md) lists the keys.
 
 ## review
 
@@ -101,33 +101,41 @@ In a terminal, read the latest plan on one screen instead of opening its review 
 jsm-ops-migrator review
 ```
 
-The screen has four sections. A number key opens one.
+The screen has up to five sections. A number key opens one.
 
 | Key | Section | What it shows |
 | --- | --- | --- |
 | `1` | Overview | When the plan was made and from which reads, what stands between it and `apply`, its counts by step and action, and what changed since the version before. |
 | `2` | Items | Every item in the order `apply` takes them. The details show what the item's call sends, what it waits for, what waits for it and the messages about it. |
-| `3` | Messages | Every blocker, warning, manual task and information message, the most urgent first, with what each asks of you. |
+| `3` | Messages | Every blocker, warning, manual task and information message, the most urgent first, with what each asks of you. Accept a warning here. |
 | `4` | Changes | Every item and message added, removed or changed since the version before, with how it changed. |
+| `5` | Users | The plan's user mappings, to decide and save. A plan without user mappings has no such section. [Review and approve user mappings](review-user-mappings.md) lists its keys. |
 
 The lists show a page at a time, with the details of the entry under the cursor below. A tall terminal gives the details more room, and `d` shows the entry in full on a screen of its own.
 
 | Key | What it does |
 | --- | --- |
 | `↑` `↓`, `n` `b` | Move by an entry or by a page. |
-| `enter` | On the Overview, open what clears the line. On a message, open its item. On a change, open the item or message as it is now. |
+| `enter` | On the Overview, open what clears the line. On an item, open the user it is decided with. On a message, open its item. On a change, open the item or message as it is now. |
 | `d` | Show the entry under the cursor in full, a line or a page at a time: everything the item sends, waits for and is waited for by. `esc` goes back to the list. |
+| `a` | On a warning, type why it is acceptable and press `enter`. The reason goes into the plan's `acceptance-template.yaml`, which `apply` reads, so `apply` does not ask for it again. Press `a` again to change it. |
 | `f` | Narrow the items to those that make a call, then to those new or changed. Narrow the messages to one class at a time. |
 | `/` | Search the item keys, actions and summaries. Search for nothing to show every item again. |
-| `q` | Leave. |
+| `q` | Leave. The screen asks first when a user decision is not saved. |
 
-Review changes nothing. It does not upgrade a workspace either: one that an earlier jsm-ops-migrator wrote last is refused until a command that writes, such as `plan`, has upgraded it.
+Anyone can read a plan. Saving the user mappings records them as `plan approve-mappings` does, for an active org admin, and changes only the workspace. The check of who approves runs when you save. If a save says that the decisions were recorded but that it did not finish, `apply` goes by them already, and the review shows them as saved: save again to write their receipt.
 
-The title names the site the plan was made for, by the cloudId the plan holds. The Overview counts the calls `apply` will make: a call for a user that the saved user mappings defer or skip is left out, and its item says so. A plan whose read this version's steps cannot use says that a new plan is needed, as `apply` would.
+A reason is cleaned before it is saved, so a credential pasted into it never reaches the file. A reason the file already holds is cleaned the same way before it is shown. The review reads the file again before it saves a reason, so one you typed into the file meanwhile stays. A file that `apply` would refuse whatever reasons you add, with a warning listed twice or an ID the plan does not raise, accepts no warning in the review either: each warning says what is wrong with the file, and a reason saved from the review writes the file anew.
+
+Decisions are taken only for the plan `apply` would run next: an earlier version, a contact preview and a plan with a blocker show their users and warnings and say why nothing can be decided. The user mappings of a plan made by an earlier version of the tool cannot be decided either: it is applied with the ones saved for it, or planned again.
+
+Opening the review changes nothing. It does not upgrade a workspace either: one that an earlier jsm-ops-migrator wrote last is refused until a command that writes, such as `plan`, has upgraded it.
+
+The title names the site the plan was made for, by the cloudId the plan holds. The Overview counts the calls `apply` will make: a call for a user that the saved user mappings defer or skip is left out, and its item says so. A decision you change on the screen counts once you save it. A plan whose read this version's steps cannot use says that a new plan is needed, as `apply` would.
 
 `review` opens the plan that was shown last. Use `--version N` to open another: an earlier one, for which nothing can be decided, or the migration plan that is still to apply after `plan --contacts`. `apply` by itself takes the plan shown last, so the review names the command with the version it shows, as in `apply --version 2`.
 
-The command needs a terminal. Without one, read the files under `artifacts/plans/v<N>/`.
+The command needs a terminal. Without one, read the files under `artifacts/plans/v<N>/` and use `plan approve-mappings`.
 
 ## apply
 
@@ -135,7 +143,7 @@ The command needs a terminal. Without one, read the files under `artifacts/plans
 jsm-ops-migrator apply
 ```
 
-Apply runs the latest plan once. It checks the plan file, mapping approval for any user rows, credentials and account binding. It reads `acceptance-template.yaml` from that plan's directory. In a terminal, the CLI asks for any reasons still blank in the default file, then asks you to confirm the site, version and account. A provisioning plan can send invitations and consume agent seats. [User actions and prerequisites](domains/users.md)
+Apply runs the latest plan once. It checks the plan file, mapping approval for any user rows, credentials and account binding. It reads `acceptance-template.yaml` from that plan's directory, which holds the reasons you gave in [`review`](#review) or typed into the file. In a terminal, the CLI asks for any reasons still blank in the default file, then asks you to confirm the site, version and account. A provisioning plan can send invitations and consume agent seats. [User actions and prerequisites](domains/users.md)
 
 For unattended runs, pass the version you reviewed, for example `--version 3`. The CLI reads that plan's generated acceptance file and stops if a newer plan exists. Alternatively, `--accept-file PATH` explicitly confirms the plan identified by that file's version and hash. Both forms require a reason for every warning. Even a warning-free plan needs explicit confirmation when input or output is redirected or `--non-interactive` is set.
 

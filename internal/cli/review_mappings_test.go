@@ -39,7 +39,8 @@ const (
 // mappingSetup is a workspace whose plan proposes user mappings: the users
 // step reads a fake PagerDuty account and a fake Atlassian directory with
 // the real clients, and the review screen is the real one, with the admin's
-// keys scripted.
+// keys scripted. plan review-mappings opens it on the users, so the keys of
+// a review that starts there are the users' keys.
 type mappingSetup struct {
 	*loginSetup
 	account *pdfake.Fake
@@ -101,17 +102,28 @@ func newMappingSetup(t *testing.T) *mappingSetup {
 		record("gone-1", "unsure@example.com", "inactive", "cloud-1"),
 	)
 	m.steps = []engine.Step{users.Step{PD: m.account.Client(), Admin: admin.New(m.site.Client()), OrgID: "org-1", CloudID: "cloud-1"}}
-	m.review = func(ctx context.Context, _ io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error) {
-		m.seen = append(m.seen, r.Users)
+	m.reviewPlan = func(ctx context.Context, _ io.Reader, out io.Writer, color bool, r tui.PlanReview) error {
+		var users []tui.ReviewUser
+		if r.Users != nil {
+			users = r.Users.Users
+		}
+		m.seen = append(m.seen, users)
 		if len(m.keys) == 0 {
-			return nil, false, errors.New("unexpected review: " + r.Title)
+			return errors.New("unexpected review: " + r.Title)
 		}
 		keys := m.keys[0]
 		m.keys = m.keys[1:]
+		// The screen stays up after a save, so the admin leaves it once
+		// the keys are through: a q typed during a save waits for its end.
+		// Where the terminal gets lines only, the questions end by
+		// themselves.
+		if !tui.LinesOnly() {
+			keys += "q"
+		}
 		// Keys that do not end the review would wait for more forever.
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		return tui.ReviewMappings(ctx, strings.NewReader(keys), out, color, r)
+		return tui.ReviewPlan(ctx, strings.NewReader(keys), out, color, r)
 	}
 	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
 	if r := m.run("login", "--site", "acme", "--org-id", "org-1"); r.code != ExitOK {
@@ -407,7 +419,8 @@ func TestTheMenuOffersTheReview(t *testing.T) {
 	m := newMappingSetup(t)
 	operator := &scriptedMenu{choices: []string{"review"}}
 	m.menu = operator.menu
-	m.terminal, m.keys = true, []string{"p" + keyEnter}
+	// From the menu the review opens on its front page: 5 is the users.
+	m.terminal, m.keys = true, []string{"5p" + keyEnter}
 	if r := m.run(); r.code != ExitOK || len(operator.shown) != 2 || len(m.keys) != 0 {
 		t.Fatalf("exit %d, menu shown %d times, %s", r.code, len(operator.shown), r.stderr)
 	}
@@ -426,6 +439,7 @@ func TestTheMenuOffersTheReview(t *testing.T) {
 
 // A save that fails is what the menu shows, not a result that was never
 // reached. The decisions were recorded before the receipt was written, so
+// the menu says that they are and that their receipt is still to write,
 // the review opens with them, and saving them again as they are writes the
 // receipt.
 func TestASaveThatFailsIsShownAndSavingAgainWritesTheReceipt(t *testing.T) {
@@ -440,12 +454,13 @@ func TestASaveThatFailsIsShownAndSavingAgainWritesTheReceipt(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
 	operator := &scriptedMenu{choices: []string{"review"}}
 	m.menu = operator.menu
-	m.terminal, m.keys = true, []string{"p" + keyEnter}
+	m.terminal, m.keys = true, []string{"5p" + keyEnter}
 	if r := m.run(); len(operator.shown) != 2 || len(m.keys) != 0 {
 		t.Fatalf("exit %d, menu shown %d times, %s", r.code, len(operator.shown), r.stderr)
 	}
 	after := strings.Join(operator.shown[1], "\n")
-	if !strings.Contains(after, "\n\nReview failed\n  Error: ") || !strings.Contains(after, "mapping-approval.json") || strings.Contains(after, "Recorded") {
+	if !strings.Contains(after, "\n\nReview failed\n  Error: Recorded 4 mapping decisions for plan v1, and apply goes by them, but the save did not finish") ||
+		!strings.Contains(after, "mapping-approval.json") || !strings.Contains(after, "\n  Save them again to write it\n") {
 		t.Errorf("the menu after a save that failed:\n%s", after)
 	}
 	if _, err := os.Stat(m.artifact("plans", "v1", "mapping-approval.json")); !errors.Is(err, os.ErrNotExist) {
@@ -557,8 +572,9 @@ func TestASCIMPlanLeavesACandidateWithoutAccessToTheIdentityProvider(t *testing.
 	}
 
 	// A decision is checked against the plan whatever screen it came from.
-	m.review = func(context.Context, io.Reader, io.Writer, bool, tui.Review) ([]tui.ReviewChoice, bool, error) {
-		return []tui.ReviewChoice{{Decision: tui.Accept, Account: "known-1"}, {Decision: tui.Defer}, {Decision: tui.Accept, Account: "amb1"}, {Decision: tui.Defer}}, true, nil
+	m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+		_, _ = r.SaveUsers(ctx, []tui.ReviewChoice{{Decision: tui.Accept, Account: "known-1"}, {Decision: tui.Defer}, {Decision: tui.Accept, Account: "amb1"}, {Decision: tui.Defer}})
+		return nil
 	}
 	m.terminal = true
 	r := m.run("plan", "review-mappings")
@@ -770,8 +786,8 @@ func TestReviewMappingsChecksTheApproverFirst(t *testing.T) {
 func TestReviewMappingsWithoutUserMappings(t *testing.T) {
 	s := newLoginSetup(t)
 	s.steps = []engine.Step{&teamStep{fail: map[string]error{}, found: map[string]engine.Lookup{}}}
-	s.review = func(context.Context, io.Reader, io.Writer, bool, tui.Review) ([]tui.ReviewChoice, bool, error) {
-		return nil, false, errors.New("unexpected review")
+	s.reviewPlan = func(context.Context, io.Reader, io.Writer, bool, tui.PlanReview) error {
+		return errors.New("unexpected review")
 	}
 	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
 	if r := s.run("login", "--site", "acme", "--org-id", "org-1"); r.code != ExitOK {

@@ -86,30 +86,11 @@ func visible(s string) bool {
 // accepted, once and with a reason, and nothing else: there is no wildcard,
 // so each warning is a decision someone made.
 func (a Acceptance) Accept(p Plan, hash string) ([]Accepted, error) {
-	var problems []string
-	if a.PlanVersion != p.Version {
-		problems = append(problems, fmt.Sprintf("it is for plan v%d, not v%d", a.PlanVersion, p.Version))
-	}
-	if a.PlanHash != hash {
-		problems = append(problems, "its plan_hash is not the hash of this plan's plan.json")
-	}
+	problems := a.otherPlan(p, hash)
+	kept, unknown, twice := a.sorted(p)
 	given := map[string]Accepted{}
-	var unknown, twice, noReason []string
-	warnings := map[string]bool{}
-	for _, m := range p.Messages {
-		if m.Class == messages.Warning {
-			warnings[m.ID()] = true
-		}
-	}
-	for _, w := range a.Warnings {
-		if !warnings[w.ID] {
-			unknown = append(unknown, w.ID)
-			continue
-		}
-		if _, dup := given[w.ID]; dup {
-			twice = append(twice, w.ID)
-			continue
-		}
+	var noReason []string
+	for _, w := range kept {
 		if !visible(w.Reason) {
 			noReason = append(noReason, w.ID)
 		}
@@ -127,18 +108,7 @@ func (a Acceptance) Accept(p Plan, hash string) ([]Accepted, error) {
 			missing = append(missing, m.ID())
 		}
 	}
-	for _, l := range []struct {
-		what string
-		ids  []string
-	}{
-		{"not accepted", missing},
-		{"not a warning of this plan", unknown},
-		{"accepted twice", twice},
-	} {
-		if len(l.ids) > 0 {
-			problems = append(problems, l.what+": "+listIDs(l.ids))
-		}
-	}
+	problems = wrong(problems, idList{"not accepted", missing}, idList{"not a warning of this plan", unknown}, idList{"accepted twice", twice})
 	if len(problems) > 0 {
 		if len(noReason) > 0 {
 			problems = append(problems, "accepted without a reason: "+listIDs(noReason))
@@ -149,6 +119,60 @@ func (a Acceptance) Accept(p Plan, hash string) ([]Accepted, error) {
 		return nil, fmt.Errorf("%w: %s", ErrMissingReasons, listIDs(noReason))
 	}
 	return out, nil
+}
+
+// otherPlan says what makes a a file for another plan than p, whose
+// plan.json has the given hash.
+func (a Acceptance) otherPlan(p Plan, hash string) []string {
+	var problems []string
+	if a.PlanVersion != p.Version {
+		problems = append(problems, fmt.Sprintf("it is for plan v%d, not v%d", a.PlanVersion, p.Version))
+	}
+	if a.PlanHash != hash {
+		problems = append(problems, "its plan_hash is not the hash of this plan's plan.json")
+	}
+	return problems
+}
+
+// sorted reads a's entries against the warnings p raises: kept are those
+// for one of them, the first for each in the file's order, unknown the IDs
+// of those for none of them, and twice the IDs given again.
+func (a Acceptance) sorted(p Plan) (kept []Accepted, unknown, twice []string) {
+	warnings := map[string]bool{}
+	for _, m := range p.Messages {
+		if m.Class == messages.Warning {
+			warnings[m.ID()] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, w := range a.Warnings {
+		switch {
+		case !warnings[w.ID]:
+			unknown = append(unknown, w.ID)
+		case seen[w.ID]:
+			twice = append(twice, w.ID)
+		default:
+			seen[w.ID] = true
+			kept = append(kept, w)
+		}
+	}
+	return kept, unknown, twice
+}
+
+// idList is a list of warning IDs with what is wrong with them.
+type idList struct {
+	what string
+	ids  []string
+}
+
+// wrong adds to problems what is wrong with each list that has an ID.
+func wrong(problems []string, lists ...idList) []string {
+	for _, l := range lists {
+		if len(l.ids) > 0 {
+			problems = append(problems, l.what+": "+listIDs(l.ids))
+		}
+	}
+	return problems
 }
 
 // listIDs names up to maxListed IDs, each quoted: an ID from the file can
@@ -170,7 +194,14 @@ func listIDs(ids []string) string {
 // AcceptanceTemplate is an acceptance file for p with every warning listed
 // and every reason empty, for the operator to fill in. Each warning's text is
 // a comment above it.
-func AcceptanceTemplate(p Plan, hash string) []byte {
+func AcceptanceTemplate(p Plan, hash string) []byte { return AcceptanceFile(p, hash, nil) }
+
+// AcceptanceFile is an acceptance file for p with every warning listed,
+// each with the reason reasons holds for its ID, and empty without one for
+// the operator to fill in. Each warning's text is a comment above it. A
+// reason is written as it is given: the caller cleans what a person typed
+// (messages.CleanWith), as apply does before it records one.
+func AcceptanceFile(p Plan, hash string, reasons map[string]string) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Acceptance file for plan v%d. Give a reason for every warning, then run:\n", p.Version)
 	fmt.Fprintf(&b, "#   jsm-ops-migrator apply --version %d\n", p.Version)
@@ -199,9 +230,32 @@ func AcceptanceTemplate(p Plan, hash string) []byte {
 	b.WriteString("warnings:\n")
 	for _, m := range warnings {
 		fmt.Fprintf(&b, "  # %s\n", messages.Clean(m.Text))
-		// A YAML double-quoted string takes Go's escapes, so any ID reads
-		// back as it was.
-		fmt.Fprintf(&b, "  - id: %s\n    reason: \"\"\n", strconv.Quote(m.ID()))
+		// A YAML double-quoted string takes Go's escapes, so any ID and any
+		// reason read back as they were.
+		fmt.Fprintf(&b, "  - id: %s\n    reason: %s\n", strconv.Quote(m.ID()), strconv.Quote(reasons[m.ID()]))
 	}
 	return []byte(b.String())
+}
+
+// Reasons are the reasons a holds for warnings of p, by their ID: those a
+// file for exactly this plan, whose plan.json has the given hash, gives a
+// warning p raises. They are what a review shows as accepted before apply
+// checks the file whole, so a file that apply refuses whatever reasons it
+// is completed with holds none: one for another plan, one with an entry for
+// what is no warning of p, and one with two entries for a warning. The
+// error says which, as Accept does. A warning the file leaves out or gives
+// no reason is one still to accept, and no error.
+func (a Acceptance) Reasons(p Plan, hash string) (map[string]string, error) {
+	kept, unknown, twice := a.sorted(p)
+	problems := wrong(a.otherPlan(p, hash), idList{"not a warning of this plan", unknown}, idList{"accepted twice", twice})
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrAcceptance, strings.Join(problems, "; "))
+	}
+	reasons := map[string]string{}
+	for _, w := range kept {
+		if visible(w.Reason) {
+			reasons[w.ID] = w.Reason
+		}
+	}
+	return reasons, nil
 }

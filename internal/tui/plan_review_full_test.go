@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // Apply by itself takes the plan shown last, which may be another than the
 // one on screen. The line of apply names the command with the version.
 func TestApplyIsNamedWithTheVersionOnScreen(t *testing.T) {
 	ready := elevenItems()
-	ready.Messages, ready.Mappings = nil, &Line{Text: "User mappings saved: 7 accept, 0 defer, 0 skip", Tone: Good}
+	ready.Messages = nil
+	for i := range ready.Users.Users {
+		ready.Users.Users[i].Saved = startChoice(ready.Users.Users[i])
+	}
 	ready.Apply = "jsm-ops-migrator apply --version 2"
 	if m, _ := planning(t, planSized(ready, 120, 40), "↓↓⏎"); m.notice != "Run 'jsm-ops-migrator apply --version 2' after leaving the review." {
 		t.Errorf("enter on apply: %q", m.notice)
@@ -27,7 +32,7 @@ func TestApplyIsNamedWithTheVersionOnScreen(t *testing.T) {
 	t.Setenv("ACCESSIBLE", "1")
 	said := func(r PlanReview) string {
 		var out bytes.Buffer
-		if err := ReviewPlan(context.Background(), strings.NewReader("4\n"), &out, false, r); err != nil {
+		if err := ReviewPlan(context.Background(), strings.NewReader(""), &out, false, r); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()
@@ -44,22 +49,29 @@ func TestApplyIsNamedWithTheVersionOnScreen(t *testing.T) {
 
 // The user mappings saved for a plan leave out the calls of the users they
 // defer or skip. Those calls are not counted as apply's, not shown as
-// items that make a call, and marked where the item is read.
+// items that make a call, and marked where the item is read. What counts
+// is what is saved: a decision made on the screen changes the count once
+// it is saved, and not before.
 func TestCallsLeftOutByTheUserMappingsAreNotApplys(t *testing.T) {
-	r := elevenItems()
-	r.Messages, r.Mappings = nil, &Line{Text: "User mappings saved: 2 accept, 5 defer, 0 skip", Tone: Good}
-	left := map[string]string{"users/access/P2": "defer", "users/P2": "defer", "users/access/P7": "skip", "users/P7": "skip"}
-	for i, it := range r.Items {
-		r.Items[i].LeftOut = left[it.Key]
+	var saves [][]ReviewChoice
+	r := savedHere(&saves, nil)
+	r.Messages = nil
+	for i, u := range r.Users.Users {
+		r.Users.Users[i].Saved = startChoice(u)
 	}
+	r.Users.Users[1].Saved, r.Users.Users[6].Saved = ReviewChoice{Decision: Defer}, ReviewChoice{Decision: Skip}
 	m := planSized(r, 120, 40)
 	if got := planScreen(m); !strings.Contains(got, "\n  → Apply: 4 calls, 4 left out by the user mappings\n") {
 		t.Errorf("the front page:\n%s", got)
 	}
 	items, _ := planning(t, m, "2↓↓")
 	if got := planScreen(items); !strings.Contains(got, "\n11 items in the order apply takes them • 4 make a call, 4 left out by the user mappings\n") ||
-		!strings.Contains(got, "\nusers/access/P2 • create • left out\n") {
+		!strings.Contains(got, "\nusers/access/P2 • create • left out\n") ||
+		!strings.Contains(got, "\nLeft out: the saved user mappings defer this user, so apply makes no call for this item.\n") {
 		t.Errorf("the items:\n%s", got)
+	}
+	if got := planScreen(planSizedAt(t, m, "2")); !strings.Contains(got, "\nRuns: this user is accepted in the saved user mappings.\n") {
+		t.Errorf("an item of an accepted user:\n%s", got)
 	}
 	calling, _ := planning(t, m, "2f")
 	var shown []string
@@ -70,9 +82,29 @@ func TestCallsLeftOutByTheUserMappingsAreNotApplys(t *testing.T) {
 		t.Errorf("the items that make a call: %q, want %q", shown, want)
 	}
 	// A skip that the plan itself proposed was never a call.
-	if r.Items[4].Action != "skip" || r.Items[4].runs() || calling.leftOut != 4 {
+	if r.Items[4].Action != "skip" || calling.runs(r.Items[4]) || calling.leftOut != 4 {
 		t.Errorf("the plan's own skip: %+v, %d left out", r.Items[4], calling.leftOut)
 	}
+
+	// The first user is deferred on the screen. Until that is saved, apply
+	// makes the calls it made, and the front page says a change waits.
+	changed, _ := planning(t, m, "5→")
+	if got := planScreen(planSizedAt(t, changed, "1")); !strings.Contains(got, "\n  - Apply: 4 calls, 4 left out by the user mappings, after the line above\n") {
+		t.Errorf("with a decision that is not saved:\n%s", got)
+	}
+	preview, _ := planning(t, changed, "p")
+	next, cmd := preview.Update(press(tea.KeyEnter, ""))
+	after := done(t, next, cmd)
+	if got := planScreen(planSizedAt(t, after, "1")); len(saves) != 1 || !strings.Contains(got, "\n  → Apply: 2 calls, 6 left out by the user mappings\n") {
+		t.Errorf("once it is saved (%d saves):\n%s", len(saves), got)
+	}
+}
+
+// planSizedAt is the review after keys, for a look at another section.
+func planSizedAt(t *testing.T, m planModel, keys string) planModel {
+	t.Helper()
+	next, _ := planning(t, m, keys)
+	return next
 }
 
 // longItem is a plan with an item whose details take many lines, and whose
@@ -177,9 +209,12 @@ func TestTheDetailsOfAnEntryAreAllReachable(t *testing.T) {
 // what the operator came to read. The notice takes the lines it needs, and
 // the command stays on one line while a line has room for it.
 func TestANoticeThatNamesACommandIsShownWhole(t *testing.T) {
-	const keys = "\n↑/↓ move • enter open • 1-4 section • q leave"
+	const keys = "\n↑/↓ move • enter open • 1-5 section • q leave"
 	ready := elevenItems()
-	ready.Messages, ready.Mappings = nil, &Line{Text: "User mappings saved: 7 accept, 0 defer, 0 skip", Tone: Good}
+	ready.Messages = nil
+	for i, u := range ready.Users.Users {
+		ready.Users.Users[i].Saved = startChoice(u)
+	}
 	ready.Since, ready.Changed, ready.Changes = 0, "", nil
 	fits := func(got string) {
 		t.Helper()
@@ -216,23 +251,40 @@ func TestANoticeThatNamesACommandIsShownWhole(t *testing.T) {
 	}
 }
 
-// The command that decides the user mappings refuses a plan nothing can be
-// decided for, or takes another one. Enter on their line names it where it
-// takes this plan, and says why nothing is decided where it does not.
-func TestTheUserMappingsLineNamesNoCommandThatRefusesThePlan(t *testing.T) {
-	if m, _ := planning(t, planSized(elevenItems(), 120, 40), "↓⏎"); m.notice != "The user mappings are decided with plan review-mappings." {
-		t.Errorf("a plan to decide for: %q", m.notice)
-	}
+// The user mappings of a plan that an earlier version made cannot be
+// decided, here or with a command. Without saved ones nothing can be
+// decided for the plan, and their line says so in place of a count of users
+// to review. With saved ones the plan is one to apply, and its users stay
+// as they were saved: a key that decides says why.
+func TestTheUserMappingsOfAnEarlierVersionsPlanAreNotDecided(t *testing.T) {
 	const why = "This plan was made by an earlier version of jsm-ops-migrator, and its user mappings cannot be reviewed: run plan again to make a new one."
+	const fixed = "The user mappings of this plan cannot be changed: an earlier version of jsm-ops-migrator made it. Plan again to decide them for a new one."
 	old := elevenItems()
-	old.Messages, old.ReadOnly = nil, why
+	old.Messages, old.ReadOnly, old.UsersReadOnly = nil, why, fixed
 	old.Since, old.Changed, old.Changes = 0, "", nil
-	old.Mappings = &Line{Text: "User mappings: cannot be reviewed in this plan, so plan again", Tone: Bad}
-	m, _ := planning(t, planSized(old, 80, 24), "↓⏎")
-	got := planScreen(m)
-	if m.notice != why || strings.Contains(got, "review-mappings") || strings.Contains(got, "Apply:") ||
-		!strings.Contains(got, "\nBefore apply\n  ✓ No blockers\n> ✗ User mappings: cannot be reviewed in this plan, so plan again\n\nWhat the plan holds\n") ||
-		!strings.HasSuffix(got, "\n\nThis plan was made by an earlier version of jsm-ops-migrator, and its user\nmappings cannot be reviewed: run plan again to make a new one.\n↑/↓ move • enter open • 1-4 section • q leave") {
-		t.Errorf("a plan whose user mappings cannot be reviewed: notice %q\n%s", m.notice, got)
+	m := planSized(old, 80, 24)
+	if got := planScreen(m); strings.Contains(got, "need review") || strings.Contains(got, "Apply:") ||
+		!strings.Contains(got, "\nBefore apply\n> ✓ No blockers\n  ✗ User mappings: cannot be reviewed in this plan, so plan again\n\nWhat the plan holds\n") {
+		t.Errorf("a plan whose user mappings cannot be reviewed:\n%s", got)
+	}
+	users, _ := planning(t, m, "↓⏎→")
+	if users.section != usersSection || users.users.changed() != 0 || users.users.notice != "Nothing can be decided for this plan: the Overview says why." {
+		t.Errorf("a decision for it: section %d, %d changes, notice %q", users.section, users.users.changed(), users.users.notice)
+	}
+
+	kept := elevenItems()
+	kept.Messages, kept.UsersReadOnly = nil, fixed
+	for i, u := range kept.Users.Users {
+		kept.Users.Users[i].Saved = startChoice(u)
+	}
+	m = planSized(kept, 80, 24)
+	if got := planScreen(m); !strings.Contains(got, "\n  ✓ User mappings saved: 4 accept, 3 defer, 0 skip\n  → Apply: 8 calls\n") {
+		t.Errorf("a plan with user mappings an earlier version saved:\n%s", got)
+	}
+	for _, key := range []string{"→", "p"} {
+		users, _ = planning(t, m, "↓⏎"+key)
+		if users.section != usersSection || users.users.changed() != 0 || users.users.notice != fixed {
+			t.Errorf("%s on a user of it: section %d, %d changes, notice %q", key, users.section, users.users.changed(), users.users.notice)
+		}
 	}
 }
