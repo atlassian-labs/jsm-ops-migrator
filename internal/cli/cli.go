@@ -101,6 +101,7 @@ type hooks struct {
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
 	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
+	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
 }
 
 // linesOnly is tui.LinesOnly as a command sees it, through the seam tests
@@ -109,7 +110,8 @@ type hooks struct {
 func (h hooks) linesOnly() bool { return h.accessible() || tui.DumbTerminal() }
 
 func defaultHooks() hooks {
-	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose, review: tui.ReviewMappings}
+	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose,
+		review: tui.ReviewMappings, reviewPlan: tui.ReviewPlan}
 }
 
 func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, opts Options, b bodies) int {
@@ -348,6 +350,7 @@ type runner struct {
 	global globalFlags
 	login  LoginFlags
 	plan   PlanFlags
+	review ReviewFlags
 	apply  ApplyFlags
 	pause  PauseFlags
 	resume ResumeFlags
@@ -376,6 +379,10 @@ var (
 // specReviewMappings holds the lock for as long as the admin reviews, so
 // the plan under review stays the latest one.
 var specReviewMappings = commandSpec{name: "review-mappings", lock: true}
+
+// specReview holds the lock too: what the screen says of the plan, that it
+// is the latest and what stands before apply, stays true while it is up.
+var specReview = commandSpec{name: "review", lock: true}
 
 // wrap prepares the workspace, logger, config and Env, then runs the body.
 func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) func(*cobra.Command, []string) error {
@@ -465,9 +472,11 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			newClients:       r.opts.NewClients,
 			newSteps:         r.opts.NewSteps,
 			newContactPlan:   r.opts.NewContactPlan,
+			readFormats:      []string{r.opts.StepFormats, r.opts.ContactStepFormats},
 			ask:              r.hooks.ask,
 			choose:           r.hooks.choose,
 			review:           r.hooks.review,
+			reviewPlan:       r.hooks.reviewPlan,
 			setSummary:       func(lines []string) { r.summary = lines },
 		}
 		return renderHere(body(cmd.Context(), env))

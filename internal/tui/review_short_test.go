@@ -40,9 +40,10 @@ func TestTheLeaveQuestionStaysOnAShortTerminal(t *testing.T) {
 			t.Errorf("80x%d, y: ended %v, saved %v", height, ended, left.saved)
 		}
 	}
-	// Keys that take two lines at this width stay whole too.
+	// A question and keys that take two lines each at this width stay whole
+	// too.
 	m, _ := reviewing(t, sized(sevenUsers(), 40, 10), "→q")
-	if got := reviewScreen(m); !strings.HasSuffix(got, "> operator@example.com     ‹ defer ›  *\n\nLeave without saving? 1 change is not …\ny leave without saving • n keep\nreviewing") {
+	if got := reviewScreen(m); !strings.HasSuffix(got, "> operator@example.com     ‹ defer ›  *\nLeave without saving? 1 change is not\nsaved.\ny leave without saving • n keep\nreviewing") {
 		t.Errorf("40x10:\n%s", got)
 	}
 	// A terminal with one line to draw on has the question, not its keys.

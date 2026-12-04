@@ -94,7 +94,7 @@ func TestHelpListsTheCommands(t *testing.T) {
 	}
 	slices.Sort(listed)
 	// cobra's template always lists its help command.
-	if want := []string{"apply", "docs", "help", "login", "pause", "plan", "resume"}; !slices.Equal(listed, want) {
+	if want := []string{"apply", "docs", "help", "login", "pause", "plan", "resume", "review"}; !slices.Equal(listed, want) {
 		t.Errorf("commands = %v, want %v", listed, want)
 	}
 	if len(entries(t, dir)) != 0 {

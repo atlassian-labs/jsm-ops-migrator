@@ -15,6 +15,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 | [`plan`](#plan) | Preview changes and export review files. |
 | [`plan approve-mappings`](#plan-approve-mappings) | Record an admin's decisions for one plan version. |
 | [`plan review-mappings`](#plan-review-mappings) | Go through the user mappings in the terminal and record the decisions. |
+| [`review`](#review) | Read a plan in the terminal instead of opening its review files. |
 | [`apply`](#apply) | Confirm the plan and execute its approved actions. |
 | [`pause`](#pause) | Ask an active run to stop after its current call. |
 | [`resume`](#resume) | Continue an unfinished run and check pending outcomes. |
@@ -91,6 +92,42 @@ jsm-ops-migrator plan review-mappings
 ```
 
 The screen lists every PagerDuty user with the proposed action and a decision to change. For a login email that matched more than one directory record, it shows each record for you to choose from. Saving writes the same `mapping-approval.json` as `plan approve-mappings`, for the same active org admin, and changes only the workspace. The command needs a terminal: without one, use `plan approve-mappings`. [Review and approve user mappings](review-user-mappings.md) lists the keys.
+
+## review
+
+In a terminal, read the latest plan on one screen instead of opening its review files.
+
+```sh
+jsm-ops-migrator review
+```
+
+The screen has four sections. A number key opens one.
+
+| Key | Section | What it shows |
+| --- | --- | --- |
+| `1` | Overview | When the plan was made and from which reads, what stands between it and `apply`, its counts by step and action, and what changed since the version before. |
+| `2` | Items | Every item in the order `apply` takes them. The details show what the item's call sends, what it waits for, what waits for it and the messages about it. |
+| `3` | Messages | Every blocker, warning, manual task and information message, the most urgent first, with what each asks of you. |
+| `4` | Changes | Every item and message added, removed or changed since the version before, with how it changed. |
+
+The lists show a page at a time, with the details of the entry under the cursor below. A tall terminal gives the details more room, and `d` shows the entry in full on a screen of its own.
+
+| Key | What it does |
+| --- | --- |
+| `↑` `↓`, `n` `b` | Move by an entry or by a page. |
+| `enter` | On the Overview, open what clears the line. On a message, open its item. On a change, open the item or message as it is now. |
+| `d` | Show the entry under the cursor in full, a line or a page at a time: everything the item sends, waits for and is waited for by. `esc` goes back to the list. |
+| `f` | Narrow the items to those that make a call, then to those new or changed. Narrow the messages to one class at a time. |
+| `/` | Search the item keys, actions and summaries. Search for nothing to show every item again. |
+| `q` | Leave. |
+
+Review changes nothing. It does not upgrade a workspace either: one that an earlier jsm-ops-migrator wrote last is refused until a command that writes, such as `plan`, has upgraded it.
+
+The title names the site the plan was made for, by the cloudId the plan holds. The Overview counts the calls `apply` will make: a call for a user that the saved user mappings defer or skip is left out, and its item says so. A plan whose read this version's steps cannot use says that a new plan is needed, as `apply` would.
+
+`review` opens the plan that was shown last. Use `--version N` to open another: an earlier one, for which nothing can be decided, or the migration plan that is still to apply after `plan --contacts`. `apply` by itself takes the plan shown last, so the review names the command with the version it shows, as in `apply --version 2`.
+
+The command needs a terminal. Without one, read the files under `artifacts/plans/v<N>/`.
 
 ## apply
 

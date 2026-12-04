@@ -79,6 +79,65 @@ func TestSharedOpenErrors(t *testing.T) {
 	}
 }
 
+// A command that only shows the workspace opens it as it is, under the
+// lock. A state.db that an earlier binary left stays at its schema, so that
+// binary can still open it afterwards.
+func TestAnUnchangedOpenAppliesNoMigration(t *testing.T) {
+	ctx := context.Background()
+	ws, err := OpenWorkspace(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := embedded(t)
+	if _, err := open(ctx, ws, staticProvider{}, OpenUnchanged, base); !errors.Is(err, ErrStateNotFound) {
+		t.Fatalf("without state.db: %v, want ErrStateNotFound", err)
+	}
+	st, err := open(ctx, ws, staticProvider{}, OpenCreate, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	st, err = open(ctx, ws, staticProvider{}, OpenUnchanged, base)
+	if err != nil {
+		t.Fatalf("at this binary's schema: %v", err)
+	}
+	other, err := OpenWorkspace(ws.Dir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open(ctx, other, staticProvider{}, OpenExisting, base); !errors.Is(err, ErrWorkspaceLocked) {
+		t.Errorf("a second command meanwhile: %v, want ErrWorkspaceLocked", err)
+	}
+	_ = st.Close()
+
+	later := fstest.MapFS{}
+	entries, _ := fs.ReadDir(base, ".")
+	for _, e := range entries {
+		data, _ := fs.ReadFile(base, e.Name())
+		later[e.Name()] = &fstest.MapFile{Data: data}
+	}
+	later[fmt.Sprintf("%04d_later.sql", len(entries)+1)] = &fstest.MapFile{Data: []byte("-- Owner: a later task.\nCREATE TABLE later(a TEXT);")}
+	if _, err := open(ctx, ws, staticProvider{}, OpenUnchanged, later); !errors.Is(err, ErrSchemaOlder) {
+		t.Fatalf("a binary later than state.db: %v, want ErrSchemaOlder", err)
+	}
+	// The binary that made it opens it as before: nothing was applied.
+	st, err = open(ctx, ws, staticProvider{}, OpenShared, base)
+	if err != nil {
+		t.Fatalf("the earlier binary afterwards: %v", err)
+	}
+	_ = st.Close()
+	// A binary earlier than state.db is refused as everywhere else.
+	st, err = open(ctx, ws, staticProvider{}, OpenExisting, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	if _, err := open(ctx, ws, staticProvider{}, OpenUnchanged, base); !errors.Is(err, ErrSchemaTooNew) {
+		t.Errorf("a binary earlier than state.db: %v, want ErrSchemaTooNew", err)
+	}
+}
+
 func TestSchemaTooNewAndFailingMigration(t *testing.T) {
 	ctx := context.Background()
 	ws, err := OpenWorkspace(t.TempDir(), true)

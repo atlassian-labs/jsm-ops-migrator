@@ -3,8 +3,10 @@ package review
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 )
@@ -35,6 +37,80 @@ type Change struct {
 	Before, After Item
 	// Fields names the item fields that differ between versions.
 	Fields []string
+}
+
+// fieldWords name the fields of an item as a sentence about a change has
+// them.
+var fieldWords = map[string]string{
+	"summary":    "its summary",
+	"depends_on": "what it waits for",
+	"pagerduty":  "its PagerDuty object",
+	"jsm":        "its JSM object",
+	"payload":    "what it sends",
+}
+
+// Differences says how the item differs from what it was, a line for each
+// thing that changed: the action and what is proposed for its user with
+// both values, and everything else by name. The lines are plain text, fit
+// for a terminal: diff.md says the same in Markdown.
+func (c Change) Differences() []string {
+	var lines, rest []string
+	for _, f := range c.Fields {
+		switch f {
+		case "action":
+			lines = append(lines, fmt.Sprintf("Action: %s, now %s", messages.OneLine(string(c.Before.Action)), messages.OneLine(string(c.After.Action))))
+		case "user_mapping":
+			lines = append(lines, mappingDifferences(c.Before.UserMapping, c.After.UserMapping)...)
+		default:
+			word, ok := fieldWords[f]
+			if !ok {
+				word = f
+			}
+			rest = append(rest, word)
+		}
+	}
+	if len(rest) > 0 {
+		lines = append(lines, "Also changed: "+strings.Join(rest, ", "))
+	}
+	return lines
+}
+
+// mappingField is one thing a proposal for a user says, before and after.
+type mappingField struct{ name, old, new string }
+
+// changedMappingFields are the things two proposals for a user say
+// differently, in the order the review files list them.
+func changedMappingFields(before, after *UserMapping) []mappingField {
+	var out []mappingField
+	for _, f := range []mappingField{
+		{"login email", before.Email, after.Email},
+		{"PagerDuty role", before.Role, after.Role},
+		{"decision", before.Decision, after.Decision},
+		{"account ID", before.AccountID, after.AccountID},
+		{"site access", before.SiteAccess, after.SiteAccess},
+	} {
+		if f.old != f.new {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func mappingDifferences(before, after *UserMapping) []string {
+	switch {
+	case before == nil:
+		return []string{"A proposal for its user was added"}
+	case after == nil:
+		return []string{"The proposal for its user was removed"}
+	}
+	var lines []string
+	for _, f := range changedMappingFields(before, after) {
+		lines = append(lines, fmt.Sprintf("%s: %q, now %q", capitalize(f.name), messages.OneLine(f.old), messages.OneLine(f.new)))
+	}
+	if !slices.Equal(before.Candidates, after.Candidates) {
+		lines = append(lines, fmt.Sprintf("Candidates: %d, now %d", len(before.Candidates), len(after.Candidates)))
+	}
+	return lines
 }
 
 // MessageChange is a message both versions raise, with another class or text.

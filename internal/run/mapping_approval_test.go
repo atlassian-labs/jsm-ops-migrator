@@ -95,6 +95,14 @@ func TestAPlanToMakeAgainIsRefusedBeforeItsReview(t *testing.T) {
 			if !plan().UnusableRead(run.ReadFormats(newer)) {
 				t.Error("the status takes the plan for one these steps can run")
 			}
+			// The review of the whole plan has no step to ask: it goes by
+			// the formats, as the status does, and says what apply says.
+			if err := e.CheckReadFormats(ctx, v, run.ReadFormats(newer), ""); !refused(err) {
+				t.Errorf("the check by formats of a plan in the older format: %v", err)
+			}
+			if err := e.CheckReadFormats(ctx, v); err != nil {
+				t.Errorf("the check by formats, with none to go by: %v", err)
+			}
 
 			// The steps that made the read can run the plan, so its users
 			// are what is left to review.
@@ -106,6 +114,9 @@ func TestAPlanToMakeAgainIsRefusedBeforeItsReview(t *testing.T) {
 				if !plan().UnusableRead(run.ReadFormats(older)) {
 					t.Error("the status takes a read that recorded no steps for these steps' own")
 				}
+				if err := same.CheckReadFormats(ctx, v, run.ReadFormats(older)); !refused(err) {
+					t.Errorf("the check by formats of a read that recorded no steps: %v", err)
+				}
 				return
 			}
 			if err := same.CheckPlanRead(ctx, v); err != nil {
@@ -116,6 +127,10 @@ func TestAPlanToMakeAgainIsRefusedBeforeItsReview(t *testing.T) {
 			}
 			if plan().UnusableRead(run.ReadFormats(older)) {
 				t.Error("the status takes the steps' own plan for one to make again")
+			}
+			// One of several formats is enough, as for the status.
+			if err := same.CheckReadFormats(ctx, v, run.ReadFormats(newer), run.ReadFormats(older)); err != nil {
+				t.Errorf("the check by formats of the steps' own plan: %v", err)
 			}
 		})
 	}
@@ -137,6 +152,9 @@ func TestAPlanWithoutCallsNeedsNoNewRead(t *testing.T) {
 	s, err := run.ReadStatus(ctx, w.ws)
 	if err != nil || s.Plan == nil || s.Plan.UnusableRead(run.ReadFormats(e.Steps)) {
 		t.Errorf("status %+v, %v", s.Plan, err)
+	}
+	if err := e.CheckReadFormats(ctx, v, run.ReadFormats(e.Steps)); err != nil {
+		t.Errorf("the check by formats: %v", err)
 	}
 }
 
