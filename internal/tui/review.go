@@ -198,6 +198,13 @@ type reviewModel struct {
 	// width: the list keeps its place while the cursor moves.
 	emailWidth, actionWidth, detail int
 	done, saved                     bool
+	// outer names the keys of the screen the review is a part of, which
+	// its own keys go between. It is empty for a review on its own.
+	outer string
+	// locked says why no decision can be changed or saved: the review then
+	// only shows what is proposed and what was decided. It is empty for a
+	// review that decides.
+	locked string
 }
 
 func newReviewModel(theme Theme, r Review) reviewModel {
@@ -311,6 +318,10 @@ func (m reviewModel) listKey(key string) reviewModel {
 		m.paged = at
 		return m
 	}
+	if m.locked != "" && slices.Contains([]string{"left", "h", "right", "l", "p"}, key) {
+		m.notice = m.locked
+		return m
+	}
 	switch key {
 	case "f", "tab":
 		m = m.filter(m.nextFilter())
@@ -342,6 +353,9 @@ func (m reviewModel) listKey(key string) reviewModel {
 			// width, and whole without the details above it, which a short
 			// terminal gives up first.
 			m.notice = "This plan did not keep this email's accounts: run plan again to choose one."
+		case key == "enter" && m.locked != "":
+			// The keys the notice below names change nothing there.
+			m.notice = "This email matched one account at most: there are no candidates to open."
 		case key == "enter":
 			m.notice = "This email matched one account at most: ← and → change the decision."
 		}
@@ -437,6 +451,8 @@ func (m reviewModel) candidateKey(key string) reviewModel {
 		m.mode = listMode
 	case "enter":
 		switch {
+		case m.locked != "":
+			m.notice = m.locked
 		case m.option == last:
 			m = m.decide(i, ReviewChoice{Decision: Defer})
 			m.mode = listMode
@@ -476,6 +492,32 @@ func (m reviewModel) leaveKey(key string) reviewModel {
 	case "n", "esc":
 		m.mode = listMode
 	}
+	return m
+}
+
+// about is what the screen on show is about, after the title: the user
+// whose candidates are chosen from, or the preview. The list is about
+// nothing more than the title says.
+func (m reviewModel) about() string {
+	switch m.mode {
+	case candidatesMode:
+		if i, ok := m.current(); ok {
+			return m.review.Users[i].Email
+		}
+	case previewMode:
+		return "preview"
+	}
+	return ""
+}
+
+// kept is the review once its decisions are saved: they are what it opened
+// with, and what every user has saved, so nothing is left to lose.
+func (m reviewModel) kept() reviewModel {
+	m.review.Users = slices.Clone(m.review.Users)
+	for i := range m.review.Users {
+		m.review.Users[i].Saved = m.choices[i]
+	}
+	m.opened = slices.Clone(m.choices)
 	return m
 }
 

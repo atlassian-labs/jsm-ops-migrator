@@ -91,9 +91,18 @@ func (m reviewModel) footed(top []string, pin int, notice, keys string) frame {
 	return footed(m.theme, width, top, pin, notice, keys)
 }
 
-// listKeys are the keys of the list, as its last line names them.
+// listKeys are the keys of the list, as its last line names them. A locked
+// review names none that changes or saves a decision: there, such a key
+// only says why it does not.
 func (m reviewModel) listKeys() string {
-	return "↑/↓ user • ←/→ decision • enter candidates • f filter • p save • q leave"
+	keys := "↑/↓ user • ←/→ decision • enter candidates • f filter • p save"
+	if m.locked != "" {
+		keys = "↑/↓ user • enter candidates • f filter"
+	}
+	if m.outer != "" {
+		keys += " • " + m.outer
+	}
+	return keys + " • q leave"
 }
 
 func (m reviewModel) renderList() frame {
@@ -226,16 +235,33 @@ func (m reviewModel) detailLines(u ReviewUser, c ReviewChoice, width int) []stri
 		}
 		lines = append(lines, t.Paint(Note, clip(fmt.Sprintf("%s, %d can be chosen: press enter to choose", plural(n, "candidate"), can), width)))
 	}
-	decision := "Decision: " + u.words(c)
+	return append(lines, clip("Decision: "+u.decided(c), width))
+}
+
+// longestDecided is decided for the choices that read the longest: an
+// accept of the account with the longest name, not saved, in place of a
+// saved one of the same.
+func (u ReviewUser) longestDecided() string {
+	name := u.Account
+	for _, k := range u.Candidates {
+		if lipgloss.Width(k.Account) > lipgloss.Width(name) {
+			name = k.Account
+		}
+	}
+	accept := strings.TrimSpace(Accept + " " + name)
+	return accept + ", not saved yet; saved: " + accept
+}
+
+// decided is a choice for u with where it stands: saved, or not yet, and
+// then what is saved in its place.
+func (u ReviewUser) decided(c ReviewChoice) string {
 	switch {
 	case c == u.Saved:
-		decision += ", saved"
+		return u.words(c) + ", saved"
 	case u.Saved.Decision == "":
-		decision += ", not saved yet"
-	default:
-		decision += ", not saved yet; saved: " + u.words(u.Saved)
+		return u.words(c) + ", not saved yet"
 	}
-	return append(lines, clip(decision, width))
+	return u.words(c) + ", not saved yet; saved: " + u.words(u.Saved)
 }
 
 // proposal is what is proposed for u, in one line.
@@ -301,7 +327,11 @@ func (m reviewModel) renderCandidates() frame {
 			to = len(lines)
 		}
 	}
-	const keys = "↑/↓ move • enter choose • esc back"
+	keys := "↑/↓ move • enter choose • esc back"
+	if m.locked != "" {
+		// The candidates are only read there.
+		keys = "↑/↓ move • esc back"
+	}
 	// Under the title and its rule, and above a free line, the notice and
 	// the keys.
 	room := max(height-2-2-strings.Count(wrap(keys, width), "\n")-1, 1)
@@ -311,7 +341,7 @@ func (m reviewModel) renderCandidates() frame {
 		start := min(max(to-room, 0), from)
 		lines, from = lines[start:min(start+room, len(lines))], from-start
 	}
-	head := strings.Split(strings.TrimSuffix(m.head(u.Email, width), "\n"), "\n")
+	head := strings.Split(strings.TrimSuffix(m.head(m.about(), width), "\n"), "\n")
 	return m.footed(append(head, lines...), len(head)+from, m.notice, keys)
 }
 
@@ -354,7 +384,7 @@ func (m reviewModel) renderPreview() frame {
 	}
 	lines = append(lines, "", t.Strong(clip(heading, width)))
 	lines = append(lines, cut(changes, room-len(who))...)
-	head := strings.Split(strings.TrimSuffix(m.head("preview", width), "\n"), "\n")
+	head := strings.Split(strings.TrimSuffix(m.head(m.about(), width), "\n"), "\n")
 	return frame{top: append(append(head, lines...), ""), foot: foot, pin: -1, head: titleHead}
 }
 

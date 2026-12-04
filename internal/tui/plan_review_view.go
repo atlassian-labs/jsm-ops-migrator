@@ -26,7 +26,40 @@ func (m planModel) render() string {
 }
 
 // frame is the section on screen, as laid out for the terminal's size.
+// While a save is under way its foot says so, and after it what the save
+// came to, above the keys.
 func (m planModel) frame() frame {
+	t := m.theme
+	width, _ := m.size()
+	f := m.sectionFrame()
+	var said []string
+	switch {
+	case m.saving != "":
+		// No key but this one is taken until the save is done.
+		f.foot = wrappedLines(t, Muted, "ctrl+c stop waiting", width)
+		said = wrappedLines(t, Note, m.saving+"…", width)
+	case m.said.Text != "":
+		// A few lines at most, however long an error is: the keys and the
+		// line under the cursor stay on the screen with it.
+		lines := strings.Split(wrap(m.said.Text, max(width-2, 1)), "\n")
+		if len(lines) > maxSaidLines {
+			lines = lines[:maxSaidLines]
+			lines[maxSaidLines-1] = clip(lines[maxSaidLines-1]+" …", max(width-2, 1))
+		}
+		said = strings.Split(checkMark(t, m.said.Tone)+" "+paintLines(t, m.said.Tone, strings.Join(lines, "\n  ")), "\n")
+	default:
+		return f
+	}
+	// It takes the place of the line a notice would have, where that is
+	// free.
+	if n := len(f.top); n > 0 && f.top[n-1] == "" && len(f.foot) > 0 {
+		f.top = f.top[:n-1]
+	}
+	f.foot = append(said, f.foot...)
+	return f
+}
+
+func (m planModel) sectionFrame() frame {
 	switch {
 	case m.full:
 		return m.renderFull()
@@ -36,8 +69,25 @@ func (m planModel) frame() frame {
 		return m.renderMessages()
 	case m.section == changesSection:
 		return m.renderChanges()
+	case m.section == usersSection:
+		return m.renderUsers()
 	}
 	return m.renderOverview()
+}
+
+// renderUsers is the users' review under this screen's head: its own title
+// gives way to the plan's and the line of sections.
+func (m planModel) renderUsers() frame {
+	width, _ := m.size()
+	f := m.users.frame()
+	head := strings.Split(strings.TrimSuffix(titled(m.theme, m.plan.Title, m.users.about(), width), "\n"), "\n")
+	head = append(head, m.tabs(width), "")
+	f.top = append(head, f.top[min(titleHead, len(f.top)):]...)
+	if f.pin >= 0 {
+		f.pin += planHead - titleHead
+	}
+	f.head = planHead
+	return f
 }
 
 // sectionName is a section as the line of sections names it, with how many
@@ -53,6 +103,8 @@ func (m planModel) sectionName(s planSection) string {
 			return "Changes"
 		}
 		return fmt.Sprintf("Changes %d", len(m.plan.Changes))
+	case usersSection:
+		return fmt.Sprintf("Users %d", len(m.users.review.Users))
 	}
 	return "Overview"
 }
@@ -235,6 +287,11 @@ const (
 	// kindWidth is the room of what happened to an entry since the version
 	// before: "removed" and "changed" are the longest.
 	kindWidth = 7
+	// acceptedWidth is the room of whether a warning is accepted, under the
+	// name of its column.
+	acceptedWidth = 8
+	// maxSaidLines is how many lines what a save came to takes at most.
+	maxSaidLines = 3
 	// maxKeyWidth is the widest the column of the item keys gets: a longer
 	// key is cut in the list and whole in the details.
 	maxKeyWidth = 40
@@ -274,12 +331,18 @@ func (m planModel) listOf(s planSection) (list planList, total int) {
 func (m planModel) listKeys(s planSection) string {
 	end := " • " + m.sectionKeys() + " • q leave"
 	switch {
+	case s == messagesSection && m.typing == typingReason:
+		return "enter accept • esc back"
+	case s == messagesSection && m.count(WarningMessage) > 0 && !m.plan.Preview:
+		return "↑/↓ message • a accept • enter its item • d in full • f filter" + end
 	case s == messagesSection:
 		return "↑/↓ message • enter its item • d in full • f filter" + end
 	case s == changesSection:
 		return "↑/↓ change • enter open it • d in full" + end
-	case m.searching:
+	case m.typing == typingSearch:
 		return "enter search • esc back"
+	case m.hasUsers:
+		return "↑/↓ item • enter its user • d in full • f filter • / search" + end
 	}
 	return "↑/↓ item • d in full • f filter • / search" + end
 }
@@ -316,7 +379,7 @@ func (m planModel) rows(s planSection) int {
 // the screen's width.
 func (m planModel) measured() planModel {
 	width, _ := m.size()
-	m.items.detail = tallest(len(m.plan.Items), func(i int) int { return len(m.itemDetail(m.plan.Items[i], width, false)) })
+	m.items.detail = tallest(len(m.plan.Items), func(i int) int { return len(m.itemLines(m.plan.Items[i], width, true, false)) })
 	m.messages.detail = tallest(len(m.plan.Messages), func(i int) int { return len(m.messageDetail(m.plan.Messages[i], width)) })
 	m.changes.detail = tallest(len(m.plan.Changes), func(i int) int { return len(m.changeDetail(m.plan.Changes[i], width)) })
 	return m
@@ -446,7 +509,7 @@ func (m planModel) renderItems() frame {
 		}
 		n := strconv.Itoa(i + 1)
 		tone := actionTones[it.Action]
-		if it.LeftOut != "" {
+		if m.left(it) != "" {
 			// What apply does not do draws the eye as little as a skip.
 			tone = Muted
 		}
@@ -461,14 +524,25 @@ func (m planModel) renderItems() frame {
 	}
 	v.detail = func(i int) []string { return m.itemDetail(p.Items[i], width, false) }
 	lines, pin := m.listLines(v)
-	if !m.searching {
+	if m.typing != typingSearch {
 		return m.framed(lines, pin, m.notice, m.listKeys(itemsSection))
 	}
-	// The search is typed where a notice would be, above the keys that end
-	// it, so both stay on a terminal too short for the list.
-	f := m.framed(lines, pin, "", m.listKeys(itemsSection))
+	return m.typedInto(lines, pin, "Search the items: ", m.listKeys(itemsSection))
+}
+
+// typedInto is a section while something is typed in it: what is typed
+// stands where a notice would, above the keys that end it, so both stay on
+// a terminal too short for the list. A notice about what was typed comes
+// above them.
+func (m planModel) typedInto(lines []string, pin int, label, keys string) frame {
+	width, _ := m.size()
+	f := m.framed(lines, pin, "", keys)
 	f.top = f.top[:len(f.top)-1]
-	f.foot = append([]string{typedLine(t, "Search the items: ", m.typed, width)}, f.foot...)
+	foot := []string{typedLine(m.theme, label, m.typed, width)}
+	if m.notice != "" {
+		foot = append([]string{m.theme.Paint(Caution, clip(m.notice, width))}, foot...)
+	}
+	f.foot = append(foot, f.foot...)
 	return f
 }
 
@@ -477,8 +551,16 @@ func (m planModel) renderItems() frame {
 // full, it names everything where its details name the first of a long
 // list.
 func (m planModel) itemDetail(it PlanItem, width int, full bool) []string {
+	return m.itemLines(it, width, false, full)
+}
+
+// itemLines is itemDetail, or with longest the same with the decision of
+// the item's user as long as it can read. The room of the details is
+// measured for that once, so it does not change with every decision.
+func (m planModel) itemLines(it PlanItem, width int, longest, full bool) []string {
 	head := it.Key + " • " + it.Action
-	if it.LeftOut != "" {
+	left := m.left(it)
+	if left != "" {
 		head += " • left out"
 	}
 	if it.Since != "" {
@@ -492,6 +574,38 @@ func (m planModel) itemDetail(it PlanItem, width int, full bool) []string {
 	}
 	for _, d := range details {
 		lines = append(lines, strings.Split(wrap(d, width), "\n")...)
+	}
+	for _, l := range m.userLines(it, longest) {
+		lines = append(lines, strings.Split(wrap(l, width), "\n")...)
+	}
+	return lines
+}
+
+// userLines say what is decided for the user an item is decided with, and
+// what apply does with a call that waits for that user. With longest, the
+// decision is as long as it can read. An item no user decides has none.
+func (m planModel) userLines(it PlanItem, longest bool) []string {
+	if it.User < 1 || it.User > len(m.users.review.Users) {
+		return nil
+	}
+	// As it stands now, saved or not: the decision is made in this review,
+	// and apply goes by the one that is saved.
+	u, c := m.users.review.Users[it.User-1], m.users.choices[it.User-1]
+	decided := u.decided(c)
+	if longest {
+		decided = u.longestDecided()
+	}
+	lines := []string{"User mapping of " + u.Email + ": " + decided}
+	if it.Waits {
+		// What apply does with the call, which is by what is saved.
+		runs := "Runs only once this user is accepted and the user mappings are saved."
+		switch left, saved := m.left(it), u.Saved.Decision; {
+		case left != "":
+			runs = "Left out: the saved user mappings " + left + " this user, so apply makes no call for this item."
+		case saved == Accept:
+			runs = "Runs: this user is accepted in the saved user mappings."
+		}
+		lines = append(lines, runs)
 	}
 	return lines
 }
@@ -557,19 +671,23 @@ func (m planModel) renderMessages() frame {
 	class := widest(len(p.Messages), func(i int) string { return messageClasses[p.Messages[i].Class].one }, lipgloss.Width("Class"), width)
 	code := widest(len(p.Messages), func(i int) string { return p.Messages[i].Code }, lipgloss.Width("Message"), maxKeyWidth)
 	aboutWidth := widest(len(p.Messages), func(i int) string { return about(p.Messages[i]) }, lipgloss.Width("About"), maxKeyWidth)
-	// A terminal with no room for every column gives up what the message
-	// says first, which the details have whole, then how it differs from
-	// the version before, then what it is about.
+	// The columns take their room in the order a narrow terminal keeps
+	// them: whether a warning is accepted, in a plan that has any to
+	// accept, then what the message is about, then how it differs from the
+	// version before, and last what it says, which the details have whole.
 	room := width - 2 - class - 2 - code
-	if room < 2+aboutWidth {
+	take := func(column int) bool {
+		if room < 2+column {
+			return false
+		}
+		room -= 2 + column
+		return true
+	}
+	accepted := m.count(WarningMessage) > 0 && !p.Preview && take(acceptedWidth)
+	if !take(aboutWidth) {
 		aboutWidth = 0
-	} else {
-		room -= 2 + aboutWidth
 	}
-	since := p.Since > 0 && room >= 2+sinceWidth
-	if since {
-		room -= 2 + sinceWidth
-	}
+	since := p.Since > 0 && take(sinceWidth)
 	text := room - 2
 	if text < minSummaryWidth {
 		text = 0
@@ -577,6 +695,9 @@ func (m planModel) renderMessages() frame {
 	code = max(min(code, width-2-class-2), 1)
 
 	v.names = "  " + pad("Class", class) + "  " + pad("Message", code)
+	if accepted {
+		v.names += "  " + pad("Accepted", acceptedWidth)
+	}
 	if aboutWidth > 0 {
 		v.names += "  " + pad("About", aboutWidth)
 	}
@@ -593,6 +714,17 @@ func (m planModel) renderMessages() frame {
 			cursor, name = t.Paint(Note, ">")+" ", t.Strong(name)
 		}
 		line := cursor + t.Paint(messageClasses[msg.Class].tone, pad(messageClasses[msg.Class].one, class)) + "  " + name
+		if accepted {
+			state, tone := "", Plain
+			switch {
+			case msg.Class != WarningMessage:
+			case msg.Reason != "":
+				state, tone = "yes", Good
+			default:
+				state, tone = "not yet", Caution
+			}
+			line += "  " + t.Paint(tone, pad(state, acceptedWidth))
+		}
 		if aboutWidth > 0 {
 			line += "  " + pad(clip(about(msg), aboutWidth), aboutWidth)
 		}
@@ -606,7 +738,10 @@ func (m planModel) renderMessages() frame {
 	}
 	v.detail = func(i int) []string { return m.messageDetail(p.Messages[i], width) }
 	lines, pin := m.listLines(v)
-	return m.framed(lines, pin, m.notice, m.listKeys(messagesSection))
+	if m.typing != typingReason {
+		return m.framed(lines, pin, m.notice, m.listKeys(messagesSection))
+	}
+	return m.typedInto(lines, pin, "Why is this acceptable? ", m.listKeys(messagesSection))
 }
 
 // messageDetail is the message under the cursor in full: its ID, what it
@@ -619,12 +754,26 @@ func (m planModel) messageDetail(msg PlanMessage, width int) []string {
 	}
 	lines := strings.Split(m.theme.Strong(wrap(head, width)), "\n")
 	lines = append(lines, strings.Split(wrap(msg.Text, width), "\n")...)
-	for _, l := range append([]string{msg.Todo}, msg.Was...) {
+	for _, l := range append([]string{m.plan.todo(msg)}, msg.Was...) {
 		if l != "" {
 			lines = append(lines, strings.Split(wrap(l, width), "\n")...)
 		}
 	}
 	return lines
+}
+
+// todo is what a message asks of the operator, as its details say it. An
+// accepted warning says its reason instead: what was asked is done, and
+// the reason is what apply records. One still to accept says why apply
+// would refuse the acceptance file as it is, where it would.
+func (r PlanReview) todo(msg PlanMessage) string {
+	switch {
+	case msg.Reason != "":
+		return "Accepted, because: " + msg.Reason
+	case msg.Class == WarningMessage && msg.Todo != "" && r.Refused != "":
+		return msg.Todo + " " + r.Refused
+	}
+	return msg.Todo
 }
 
 // kindTones are the tones of what happened to an entry since the version

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -169,8 +170,9 @@ func TestReviewSaysWhenThisBuildCannotRunThePlan(t *testing.T) {
 }
 
 // The user mappings saved for a plan decide which of its calls apply
-// makes: none for a user they defer or skip. The review counts and marks
-// the items as apply will take them, not as the plan proposed them.
+// makes: none for a user they defer or skip. The review marks the calls
+// that wait for a user and gives the screen what is saved for each, so it
+// counts the items as apply will take them, also after a save made there.
 func TestReviewLeavesOutTheCallsOfUsersThatWereNotAccepted(t *testing.T) {
 	m := newMappingSetup(t)
 	// The admin invites: the plan proposes calls that wait for a decision.
@@ -185,69 +187,55 @@ func TestReviewLeavesOutTheCallsOfUsersThatWereNotAccepted(t *testing.T) {
 		t.Fatalf("plan: exit %d, %s\n%s", r.code, r.stderr, r.stdout)
 	}
 	// What waits for a user's decision, before any is saved.
+	first := reviewOf(t, m.loginSetup)
 	var waiting []string
-	for _, it := range reviewOf(t, m.loginSetup).Items {
-		if it.LeftOut != "" {
-			t.Errorf("%s is left out before anything is saved: %+v", it.Key, it)
-		}
-		if it.Calls && slices.ContainsFunc(it.Details, func(d string) bool { return strings.HasPrefix(d, "Runs only once PagerDuty user ") }) {
-			waiting = append(waiting, it.Key)
-		}
-	}
-	if len(waiting) == 0 {
-		t.Fatal("the plan has no call that waits for a user's decision")
-	}
-
-	// Every user is deferred, and then every one that can be is accepted.
-	decide := func(decision func(tui.ReviewUser) tui.ReviewChoice) {
-		t.Helper()
-		m.review = func(_ context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.Review) ([]tui.ReviewChoice, bool, error) {
-			choices := make([]tui.ReviewChoice, len(r.Users))
-			for i, u := range r.Users {
-				choices[i] = decision(u)
-			}
-			return choices, true, nil
-		}
-		m.terminal = true
-		if r := m.run("plan", "review-mappings"); r.code != ExitOK {
-			t.Fatalf("saving the decisions: exit %d, %s\n%s", r.code, r.stderr, r.stdout)
-		}
-	}
-	decide(func(tui.ReviewUser) tui.ReviewChoice { return tui.ReviewChoice{Decision: tui.Defer} })
-	var left []string
-	for _, it := range reviewOf(t, m.loginSetup).Items {
-		if it.LeftOut == "" {
+	for _, it := range first.Items {
+		if !it.Waits {
 			continue
 		}
-		left = append(left, it.Key)
-		if it.LeftOut != review.DecisionDefer || !it.Calls || !slices.ContainsFunc(it.Details, func(d string) bool {
-			return strings.HasPrefix(d, "Left out: the user mappings defer PagerDuty user ") && strings.HasSuffix(d, ", so apply makes no call for this item.")
-		}) {
-			t.Errorf("%s: %+v", it.Key, it)
+		waiting = append(waiting, it.Key)
+		if !it.Calls || it.User < 1 || it.User > len(first.Users.Users) || first.Users.Users[it.User-1].Saved.Decision != "" {
+			t.Errorf("%s before anything is saved: %+v", it.Key, it)
 		}
 	}
-	if !slices.Equal(left, waiting) {
-		t.Errorf("left out %q, want every call that waited for a decision: %q", left, waiting)
+	if !slices.Equal(waiting, []string{"users/P1", "users/access/P2", "users/P2"}) {
+		t.Fatalf("the calls that wait for a user's decision: %q", waiting)
 	}
 
-	decide(func(u tui.ReviewUser) tui.ReviewChoice {
+	// The decisions are saved from the screen, and the review opened again
+	// has them as what is saved for each user.
+	decide := func(decision func(tui.ReviewUser) tui.ReviewChoice) tui.PlanReview {
+		t.Helper()
+		var failed error
+		m.terminal = true
+		m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+			choices := make([]tui.ReviewChoice, len(r.Users.Users))
+			for i, u := range r.Users.Users {
+				choices[i] = decision(u)
+			}
+			_, failed = r.SaveUsers(ctx, choices)
+			return nil
+		}
+		if r := m.run("review"); r.code != ExitOK || failed != nil {
+			t.Fatalf("saving the decisions: exit %d, %v, %s\n%s", r.code, failed, r.stderr, r.stdout)
+		}
+		return reviewOf(t, m.loginSetup)
+	}
+	deferred := decide(func(tui.ReviewUser) tui.ReviewChoice { return tui.ReviewChoice{Decision: tui.Defer} })
+	for _, it := range deferred.Items {
+		if it.Waits && deferred.Users.Users[it.User-1].Saved.Decision != tui.Defer {
+			t.Errorf("%s after every user was deferred: its user is saved as %+v", it.Key, deferred.Users.Users[it.User-1].Saved)
+		}
+	}
+	accepted := decide(func(u tui.ReviewUser) tui.ReviewChoice {
 		if u.Acceptable {
 			return tui.ReviewChoice{Decision: tui.Accept, Account: u.AccountID}
 		}
 		return tui.ReviewChoice{Decision: tui.Defer}
 	})
 	running := 0
-	for _, it := range reviewOf(t, m.loginSetup).Items {
-		if !slices.Contains(waiting, it.Key) {
-			continue
-		}
-		accepted := slices.ContainsFunc(it.Details, func(d string) bool {
-			return strings.HasPrefix(d, "Runs: PagerDuty user ") && strings.HasSuffix(d, " is accepted in the user mappings.")
-		})
-		if accepted == (it.LeftOut != "") {
-			t.Errorf("%s is neither run nor left out, or both: %+v", it.Key, it)
-		}
-		if accepted {
+	for _, it := range accepted.Items {
+		if it.Waits && accepted.Users.Users[it.User-1].Saved.Decision == tui.Accept {
 			running++
 		}
 	}
@@ -257,23 +245,32 @@ func TestReviewLeavesOutTheCallsOfUsersThatWereNotAccepted(t *testing.T) {
 }
 
 // Nothing reviews the user mappings of a plan made before mapping.csv had
-// a place for the decisions: plan review-mappings refuses it, and apply
-// waits for the review. The review says that a new plan is needed, as the
-// menu does, and counts no users to review. Mappings that were saved for
-// such a plan are the ones apply runs it with: it stays a plan to apply.
+// a place for the decisions: neither the review nor plan review-mappings
+// saves them, and apply waits for them. The review says that a new plan is
+// needed, as the menu does. Mappings that were saved for such a plan are
+// the ones apply runs it with: it stays a plan to apply, and its user
+// mappings stay as they are.
 func TestReviewSendsAPlanWithAnOlderMappingExportToPlan(t *testing.T) {
+	const fixed = "The user mappings of this plan cannot be changed: an earlier version of jsm-ops-migrator made it. Plan again to decide them for a new one."
+	saved := func(r tui.PlanReview) string {
+		of := map[string]int{}
+		for _, u := range r.Users.Users {
+			of[u.Saved.Decision]++
+		}
+		return fmt.Sprintf("%d accept, %d defer, %d skip, %d undecided", of[tui.Accept], of[tui.Defer], of[tui.Skip], of[""])
+	}
 	m := newMappingSetup(t)
-	if got := reviewOf(t, m.loginSetup); got.ReadOnly != "" || got.Mappings == nil || got.Mappings.Text != "User mappings: not saved yet, 3 need review" {
-		t.Fatalf("a plan of this version: read-only %q, mappings %+v", got.ReadOnly, got.Mappings)
+	if got := reviewOf(t, m.loginSetup); got.ReadOnly != "" || got.UsersReadOnly != "" || got.SaveUsers == nil || saved(got) != "0 accept, 0 defer, 0 skip, 4 undecided" {
+		t.Fatalf("a plan of this version: read-only %q, users %q, saved %s", got.ReadOnly, got.UsersReadOnly, saved(got))
 	}
 	// As an earlier version left the plan.
 	inState(t, m.loginSetup, `UPDATE plan_versions SET requires_mapping_review = NULL`)
 	got := reviewOf(t, m.loginSetup)
 	if got.ReadOnly != "This plan was made by an earlier version of jsm-ops-migrator, and its user mappings cannot be reviewed: run plan again to make a new one." ||
-		got.Mappings == nil || *got.Mappings != (tui.Line{Text: "User mappings: cannot be reviewed in this plan, so plan again", Tone: tui.Bad}) {
-		t.Errorf("an older export: read-only %q, mappings %+v", got.ReadOnly, got.Mappings)
+		got.UsersReadOnly != fixed || got.SaveUsers != nil || got.Accept != nil {
+		t.Errorf("an older export: read-only %q, users %q, saves %v", got.ReadOnly, got.UsersReadOnly, got.SaveUsers != nil)
 	}
-	// The command a count of users to review would send the operator to.
+	// The command that decides them refuses the plan as well.
 	m.terminal = true
 	if r := m.run("plan", "review-mappings"); r.code != messages.ExitValidationFailed || !strings.Contains(tui.Unstyled(r.stderr), "Run plan again") {
 		t.Errorf("plan review-mappings: exit %d, %s", r.code, r.stderr)
@@ -284,9 +281,9 @@ func TestReviewSendsAPlanWithAnOlderMappingExportToPlan(t *testing.T) {
 		t.Fatalf("saving the mappings: exit %d, %s", r.code, r.stderr)
 	}
 	inState(t, m.loginSetup, `UPDATE plan_versions SET requires_mapping_review = NULL`)
-	if got := reviewOf(t, m.loginSetup); got.ReadOnly != "" || got.Mappings == nil ||
-		*got.Mappings != (tui.Line{Text: "User mappings saved: 1 accept, 3 defer, 0 skip", Tone: tui.Good}) {
-		t.Errorf("an older export with saved mappings: read-only %q, mappings %+v", got.ReadOnly, got.Mappings)
+	if got := reviewOf(t, m.loginSetup); got.ReadOnly != "" || got.UsersReadOnly != fixed || got.SaveUsers != nil ||
+		saved(got) != "1 accept, 3 defer, 0 skip, 0 undecided" {
+		t.Errorf("an older export with saved mappings: read-only %q, users %q, saves %v, saved %s", got.ReadOnly, got.UsersReadOnly, got.SaveUsers != nil, saved(got))
 	}
 }
 

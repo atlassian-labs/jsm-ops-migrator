@@ -211,6 +211,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 		Use:   "review-mappings",
 		Short: "Review the latest plan's user mappings in the terminal and approve them",
 		Long: "Review the latest plan's user mappings in the terminal and approve them.\n\n" +
+			"The command opens review on the plan's users, the last section of that screen.\n" +
 			"The review lists every PagerDuty user with the proposed action and its reason. For a\n" +
 			"login email that matched more than one directory record, it shows each record for you\n" +
 			"to choose from. Saving records your decisions for this plan version in the workspace,\n" +
@@ -231,11 +232,16 @@ func (r *runner) newRootCommand() *cobra.Command {
 			"opens what clears it. Three lists follow: every item in the order apply takes\n" +
 			"them, with what it does, what it sends and what it waits for; every message, the\n" +
 			"most urgent first; and what changed since the version before. Press d to read\n" +
-			"the entry under the cursor in full.\n\n" +
-			"Review changes nothing, and does not upgrade a workspace that an earlier\n" +
-			"jsm-ops-migrator wrote last. Use --version to open another plan version than\n" +
-			"the one shown last. The command needs a terminal: without one, read the review\n" +
-			"files under artifacts/plans/v<N>/.",
+			"the entry under the cursor in full. A plan with user mappings has them as its\n" +
+			"last section: decide them there and save, as an active organization admin.\n" +
+			"Accept a warning among the messages with a and a reason: apply reads it from\n" +
+			"the plan's acceptance file and does not ask again. Saving changes only the\n" +
+			"workspace.\n\n" +
+			"Review does not upgrade a workspace that an earlier jsm-ops-migrator wrote\n" +
+			"last. Use --version to open another plan version than the one shown last: an\n" +
+			"earlier one takes no decisions. The command needs a terminal: without one, read\n" +
+			"the review files under artifacts/plans/v<N>/ and record the user mappings with\n" +
+			"plan approve-mappings.",
 		Example: "  jsm-ops-migrator review\n  jsm-ops-migrator review --version 2",
 		Args:    cobra.NoArgs,
 		PreRunE: func(cmd *cobra.Command, _ []string) error {

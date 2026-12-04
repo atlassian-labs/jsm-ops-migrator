@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"charm.land/bubbles/v2/spinner"
 )
 
 // lockedBuffer is a terminal a test can read while a spinner still draws on
@@ -159,4 +161,56 @@ func TestActivitySaysWhatItIsDoing(t *testing.T) {
 	// Where there is no terminal there is no activity to tell.
 	var none *Activity
 	none.Say("Reading JSM")
+}
+
+// While a full screen covers the terminal, nothing written through the
+// screen reaches it, a spinner included: a line in the middle of a full
+// screen would stay there. What was written comes once the cover is off,
+// in its order and to its stream.
+func TestACoveredScreenKeepsWhatIsWrittenUntilItIsUncovered(t *testing.T) {
+	var out, errOut lockedBuffer
+	s := NewScreen(&out, NewTheme(true, false))
+	stderr := s.Above(&errOut)
+	uncover := s.Cover()
+
+	a := s.Activity("Running the pre-flight checks")
+	if _, err := s.Write([]byte("Read 100 users\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stderr.Write([]byte("level=WARN msg=slow\n")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * spinner.MiniDot.FPS)
+	a.Done()
+	if out.String() != "" || errOut.String() != "" {
+		t.Fatalf("a covered screen wrote %q and %q", out.String(), errOut.String())
+	}
+	uncover()
+	if out.String() != "Read 100 users\n" || errOut.String() != "level=WARN msg=slow\n" {
+		t.Errorf("after the cover: %q and %q", out.String(), errOut.String())
+	}
+	// It writes as before from then on, and a screen that is not there has
+	// nothing to cover.
+	if _, err := s.Write([]byte("Done\n")); err != nil || !strings.HasSuffix(out.String(), "Done\n") {
+		t.Errorf("after the cover: %v, %q", err, out.String())
+	}
+	var none *Screen
+	none.Cover()()
+}
+
+// A spinner that is up when a full screen covers the terminal, and done
+// under it, leaves nothing behind for what is written next.
+func TestALiveLineEndedUnderACoverLeavesNothing(t *testing.T) {
+	var out lockedBuffer
+	s := NewScreen(&out, NewTheme(true, false))
+	a := s.Activity("Reading PagerDuty")
+	uncover := s.Cover()
+	a.Done()
+	uncover()
+	if _, err := s.Write([]byte("Done\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastLines(out.String(), 5); len(got) != 1 || got[0] != "Done" {
+		t.Errorf("the screen: %q", got)
+	}
 }

@@ -100,7 +100,6 @@ type hooks struct {
 	accessible func() bool
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
-	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) error
 }
 
@@ -110,8 +109,7 @@ type hooks struct {
 func (h hooks) linesOnly() bool { return h.accessible() || tui.DumbTerminal() }
 
 func defaultHooks() hooks {
-	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose,
-		review: tui.ReviewMappings, reviewPlan: tui.ReviewPlan}
+	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose, reviewPlan: tui.ReviewPlan}
 }
 
 func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, opts Options, b bodies) int {
@@ -475,7 +473,6 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			readFormats:      []string{r.opts.StepFormats, r.opts.ContactStepFormats},
 			ask:              r.hooks.ask,
 			choose:           r.hooks.choose,
-			review:           r.hooks.review,
 			reviewPlan:       r.hooks.reviewPlan,
 			setSummary:       func(lines []string) { r.summary = lines },
 		}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -17,12 +18,8 @@ import (
 // for a terminal already: one line each, without control characters.
 type PlanItem struct {
 	Key, Action, Summary string
-	// Calls says the item's action makes a call. LeftOut says why apply
-	// makes none for it all the same: the decision saved for its user in
-	// the user mappings, "defer" or "skip". It is empty for an item apply
-	// takes as planned.
-	Calls   bool
-	LeftOut string
+	// Calls says the item's action makes a call.
+	Calls bool
 	// Since says how the item differs from the version before: "new",
 	// "changed", or nothing for one that is as it was.
 	Since string
@@ -31,10 +28,15 @@ type PlanItem struct {
 	// Full are the same with nothing left out, where Details name only the
 	// first of a long list. It is nil where Details are everything.
 	Details, Full []string
+	// User is which of the review's users the item is decided with,
+	// counting from 1: the user it proposes a mapping for, or the one whose
+	// accept its call waits for. It is 0 for an item no user decides.
+	User int
+	// Waits says the item's call is made only for a user who is accepted in
+	// the user mappings that are saved: apply makes none for a user they
+	// defer or skip.
+	Waits bool
 }
-
-// runs reports whether apply makes a call for the item.
-func (it PlanItem) runs() bool { return it.Calls && it.LeftOut == "" }
 
 // MessageClass is what a message asks of the operator.
 type MessageClass int
@@ -86,6 +88,9 @@ type PlanMessage struct {
 	// each.
 	Since string
 	Was   []string
+	// Reason is why a warning is accepted, as it is saved for apply. It is
+	// empty for a warning nobody accepted yet, and for every other class.
+	Reason string
 }
 
 // PlanChange is one difference between the plan and the version before:
@@ -118,10 +123,6 @@ type PlanReview struct {
 	ReadOnly string
 	// Preview says the plan is a preview, which apply never runs.
 	Preview bool
-	// Mappings says where the review of the plan's user mappings stands,
-	// with the tone of something done or something to do. It is nil for a
-	// plan without any.
-	Mappings *Line
 	// Apply is the command that applies this plan, as the operator types
 	// it. It names the version: apply by itself takes the plan shown last,
 	// which may be another.
@@ -140,13 +141,55 @@ type PlanReview struct {
 	Items     []PlanItem
 	Messages  []PlanMessage
 	Changes   []PlanChange
+	// Users are the plan's user mappings, to decide as ReviewMappings has
+	// them decided. It is nil for a plan without any. OpenUsers opens the
+	// review on them.
+	Users     *Review
+	OpenUsers bool
+	// UsersReadOnly says why the user mappings cannot be decided for a plan
+	// that an earlier version of the tool made, whatever else can be: no
+	// command decides them either. Such a plan without saved ones is a
+	// plan nothing can review them for, and its line says so.
+	UsersReadOnly string
+	// SaveUsers records the decisions for every user, in the users' order,
+	// and returns what it recorded in a sentence. The review keeps the
+	// decisions on screen when it fails, and says why. An error that is a
+	// Recorded says they were recorded all the same: the review then has
+	// them as saved. It runs while the screen is up, so it writes nothing
+	// to the terminal.
+	SaveUsers func(ctx context.Context, choices []ReviewChoice) (string, error)
+	// Accept saves the reason a warning is accepted with, where apply reads
+	// it, and returns the reasons the plan's warnings are accepted with
+	// from then on, by the ID of their message: the one it saved, as it was
+	// saved, and those of the other warnings as they are where apply reads
+	// them, which someone may have changed since the review opened. The
+	// review keeps what was typed out of the plan when it fails, and says
+	// why. Like SaveUsers, it writes nothing to the terminal.
+	Accept func(ctx context.Context, id, reason string) (map[string]string, error)
+	// Refused says why apply would refuse the plan's acceptance file as it
+	// is, whatever reasons it is completed with, in a sentence. Such a file
+	// accepts no warning, and each warning says so until Accept has saved
+	// a reason, which writes the file anew.
+	Refused string
 }
+
+// Recorded is the error of a SaveUsers that recorded the decisions and
+// failed after that, as on a receipt that could not be written. Apply goes
+// by them from then on, so the review has them as saved, and says the
+// error for what is still to do.
+type Recorded struct{ Err error }
+
+func (e Recorded) Error() string { return e.Err.Error() }
+func (e Recorded) Unwrap() error { return e.Err }
 
 // ReviewPlan shows a plan version on a screen of its own: a front page
 // that says what stands between the plan and apply, and the plan's items,
 // its messages and what changed since the version before, each a page at
-// a time with the entry under the cursor in full. It returns once the
-// operator leaves.
+// a time with the entry under the cursor in full. The plan's user mappings
+// are decided in a section of their own, and its warnings accepted among
+// its messages, each with a reason typed there. Both are saved from the
+// screen, as often as the operator likes. It returns once the operator
+// leaves.
 //
 // It takes the whole screen while it is up: the alternate one, unless the
 // menu already holds it. Where the terminal gets lines only, in accessible
@@ -164,12 +207,67 @@ func ReviewPlan(ctx context.Context, in io.Reader, out io.Writer, color bool, r 
 	} else {
 		defer FullScreen(out)()
 	}
-	_, err := tea.NewProgram(newPlanModel(NewTheme(true, color), r),
-		tea.WithInput(in), tea.WithOutput(filtered(out)), tea.WithContext(ctx)).Run()
+	// A save runs beside the screen, with a context of its own: Ctrl+C is a
+	// key here, and the one way to call a save off that does not come back.
+	saving, stop := context.WithCancel(ctx)
+	defer stop()
+	saves := &saveGate{}
+	m := newPlanModel(NewTheme(true, color), r)
+	m.stop = stop
+	m.start = func(save func(context.Context) tea.Msg) tea.Cmd {
+		return func() tea.Msg {
+			// Counted here, where the save starts: the program drops a
+			// command it never gets to run, and a count made when the key
+			// was pressed would then be waited on for good.
+			if !saves.enter() {
+				return nil
+			}
+			defer saves.leave()
+			return save(saving)
+		}
+	}
+	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(filtered(out)), tea.WithContext(ctx)).Run()
+	// The screen is gone, however it went. A save still under way is called
+	// off, and the review returns only once it is back, so nothing is still
+	// writing when the command closes what it wrote to. One that has not
+	// started by now never does.
+	stop()
+	saves.close()
 	if errors.Is(err, tea.ErrInterrupted) || (err != nil && ctx.Err() != nil) {
 		return nil
 	}
 	return err
+}
+
+// saveGate counts the saves under way beside a screen, and lets none start
+// once the screen is gone.
+type saveGate struct {
+	mu     sync.Mutex
+	closed bool
+	saves  sync.WaitGroup
+}
+
+// enter counts a save that is starting. It reports false once the gate is
+// closed: the save must not start.
+func (g *saveGate) enter() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.saves.Add(1)
+	return true
+}
+
+func (g *saveGate) leave() { g.saves.Done() }
+
+// close lets no further save start, and returns once those under way are
+// back.
+func (g *saveGate) close() {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+	g.saves.Wait()
 }
 
 // planSection is one part of the plan review.
@@ -185,6 +283,8 @@ const (
 	messagesSection
 	// changesSection is what differs from the version before.
 	changesSection
+	// usersSection is the plan's user mappings, to decide and save.
+	usersSection
 )
 
 // The filters of the list of items. The list of messages has one for each
@@ -252,11 +352,11 @@ type planModel struct {
 	items, messages, changes planList
 	// query narrows the list of items to those that hold it.
 	query string
-	// searching says the keys are typed into a search, and typed is what
-	// they have typed so far.
-	searching bool
-	typed     string
-	notice    string // what the last key could not do
+	// typing says what the keys are typed into, and typed is what they have
+	// typed so far.
+	typing int
+	typed  string
+	notice string // what the last key could not do
 	// width and height are 0 until the terminal reports them.
 	width, height int
 	// keyWidth is the widest item key. calls is how many calls apply makes
@@ -268,24 +368,116 @@ type planModel struct {
 	full   bool
 	scroll int
 	done   bool
+
+	// users is the review of the plan's user mappings, a screen of its own
+	// inside this one, and hasUsers says the plan has any.
+	users    reviewModel
+	hasUsers bool
+	// saving says what a save under way is recording. The keys pressed and
+	// the texts pasted meanwhile wait in pending, and are taken once it is
+	// done.
+	saving  string
+	pending []tea.Msg
+	// leaving says Ctrl+C was pressed during a save: the review leaves as
+	// soon as the save has come back.
+	leaving bool
+	// said is what the last save came to: what it recorded, or why it
+	// could not.
+	said Line
+	// start runs a save beside the screen, and stop calls one off. Both
+	// are set by ReviewPlan; a model without them runs a save as it is.
+	start func(save func(context.Context) tea.Msg) tea.Cmd
+	stop  func()
+}
+
+// What the keys are typed into.
+const (
+	notTyping = iota
+	// typingSearch is a search of the items.
+	typingSearch
+	// typingReason is the reason the warning under the cursor is accepted
+	// with.
+	typingReason
+)
+
+// saveDone is what a save came to: what it recorded, in a sentence, or why
+// it could not. keep makes the screen show what was recorded.
+type saveDone struct {
+	note string
+	err  error
+	keep func(planModel) planModel
 }
 
 func newPlanModel(theme Theme, r PlanReview) planModel {
 	m := planModel{theme: theme, plan: r}
 	for _, it := range r.Items {
 		m.keyWidth = max(m.keyWidth, lipgloss.Width(it.Key))
-		switch {
-		case it.runs():
-			m.calls++
-		case it.Calls:
-			m.leftOut++
-		}
 	}
 	every := func(int) bool { return true }
 	m.items = m.items.narrowed(len(r.Items), every)
 	m.messages = m.messages.narrowed(len(r.Messages), every)
 	m.changes = m.changes.narrowed(len(r.Changes), every)
-	return m.measured()
+	if r.Users != nil {
+		m.hasUsers, m.users = true, newReviewModel(theme, *r.Users)
+		m.users.outer, m.users.locked = m.sectionKeys(), m.usersLocked()
+		if r.OpenUsers {
+			m.section = usersSection
+		}
+	}
+	return m.counted().measured()
+}
+
+// left is why apply makes no call for an item whose action calls, or
+// nothing for one it runs: the decision saved for the user the call waits
+// for, "defer" or "skip". It goes by what is saved, as apply does, and not
+// by what the screen shows of a decision still to save.
+func (m planModel) left(it PlanItem) string {
+	if !it.Calls || !it.Waits || it.User < 1 || it.User > len(m.users.review.Users) {
+		return ""
+	}
+	if saved := m.users.review.Users[it.User-1].Saved.Decision; saved == Defer || saved == Skip {
+		return saved
+	}
+	return ""
+}
+
+// runs reports whether apply makes a call for the item.
+func (m planModel) runs(it PlanItem) bool { return it.Calls && m.left(it) == "" }
+
+// counted is the model with apply's calls counted as what is saved for the
+// users leaves them: once when the review opens, and after every save.
+func (m planModel) counted() planModel {
+	m.calls, m.leftOut = 0, 0
+	for _, it := range m.plan.Items {
+		switch {
+		case m.runs(it):
+			m.calls++
+		case it.Calls:
+			m.leftOut++
+		}
+	}
+	return m
+}
+
+// locked says why no decision can be saved for the plan, in a line short
+// enough for a notice. It is empty for the plan apply would run next.
+func (m planModel) locked() string {
+	switch {
+	case m.plan.ReadOnly != "":
+		return "Nothing can be decided for this plan: the Overview says why."
+	case m.count(BlockerMessage) > 0:
+		return "This plan has a blocker: decisions are for the plan that follows its fix."
+	}
+	return ""
+}
+
+// usersLocked says why no user mapping can be decided: what locked says,
+// or what holds for the user mappings alone.
+func (m planModel) usersLocked() string {
+	if why := m.locked(); why != "" {
+		return why
+	}
+	return m.plan.UsersReadOnly
 }
 
 func (m planModel) Init() tea.Cmd { return nil }
@@ -295,26 +487,40 @@ func (m planModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m = m.measured()
-	case tea.PasteMsg:
-		if m.searching {
-			m.typed += oneLine(msg.Content)
+		// The users' review lays itself out under its own title alone: the
+		// line of sections and the free line under it are this screen's.
+		if m.hasUsers {
+			next, _ := m.users.Update(tea.WindowSizeMsg{Width: msg.Width, Height: msg.Height - (planHead - titleHead)})
+			m.users = next.(reviewModel)
 		}
+	case tea.PasteMsg:
+		if m.saving != "" {
+			// It waits with the keys around it, for the place they put it.
+			m.pending = append(slices.Clone(m.pending), msg)
+			return m, nil
+		}
+		m = m.pasted(msg.Content)
+	case saveDone:
+		return m.saved(msg)
 	case tea.KeyPressMsg:
-		m.notice = ""
-		key := msg.String()
-		switch {
-		case key == "ctrl+c":
-			m.done = true
-		case m.searching:
-			m = m.searchKey(key, msg.Text)
-		case m.full:
-			m = m.fullKey(key)
-		case key == "q" || key == "esc":
-			m.done = true
-		case m.sectionOf(key) >= 0:
-			m.section = planSection(m.sectionOf(key))
-		default:
-			m = m.sectionKey(key)
+		if m.saving != "" {
+			// A save is under way: Ctrl+C calls it off, and every other key
+			// waits for its end, as it would at a prompt that is busy. The
+			// keys are copied first: a model Update returned earlier keeps
+			// its own.
+			if msg.String() == "ctrl+c" {
+				m.leaving = true
+				if m.stop != nil {
+					m.stop()
+				}
+			} else {
+				m.pending = append(slices.Clone(m.pending), msg)
+			}
+			return m, nil
+		}
+		var cmd tea.Cmd
+		if m, cmd = m.key(msg); cmd != nil {
+			return m, cmd
 		}
 		if m.done {
 			return m, tea.Quit
@@ -323,12 +529,147 @@ func (m planModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m.inView(), nil
 }
 
+// key takes one key press. It returns a command when the key started a
+// save.
+func (m planModel) key(msg tea.KeyPressMsg) (planModel, tea.Cmd) {
+	// What the last key could not do is said until the next one, in
+	// whatever section that one is pressed.
+	m.notice, m.said, m.users.notice = "", Line{}, ""
+	key := msg.String()
+	switch {
+	case key == "ctrl+c":
+		m.done = true
+	case m.typing != notTyping:
+		return m.typeKey(key, msg.Text)
+	case m.full:
+		m = m.fullKey(key)
+	case m.section == usersSection && (m.users.mode != listMode || m.sectionOf(key) < 0):
+		// Every key but those that open a section is the users' review's,
+		// and while it asks or chooses, those are too.
+		return m.usersKey(msg)
+	case key == "q" || key == "esc":
+		if m.hasUsers && m.users.changed() > 0 {
+			// The question is asked where the decisions it is about are.
+			m.section, m.users.mode = usersSection, leaveMode
+		} else {
+			m.done = true
+		}
+	case m.sectionOf(key) >= 0:
+		m.section = planSection(m.sectionOf(key))
+	default:
+		m = m.sectionKey(key)
+	}
+	return m, nil
+}
+
+// usersKey gives a key to the users' review. When it ends there with a
+// save, the decisions are saved and the review goes on; when it ends
+// without one, the operator left.
+func (m planModel) usersKey(msg tea.KeyPressMsg) (planModel, tea.Cmd) {
+	next, _ := m.users.Update(msg)
+	m.users = next.(reviewModel)
+	if !m.users.done {
+		return m, nil
+	}
+	if !m.users.saved {
+		m.done = true
+		return m, nil
+	}
+	m.users.done, m.users.saved, m.users.mode = false, false, listMode
+	if m.plan.SaveUsers == nil {
+		m.said = Line{Tone: Bad, Text: "The decisions cannot be saved from here."}
+		return m, nil
+	}
+	save, choices := m.plan.SaveUsers, m.users.final()
+	return m.save("Saving the decisions for "+plural(len(choices), "user"), func(ctx context.Context) saveDone {
+		note, err := save(ctx, choices)
+		// Saved for the decisions the save was started with: a key cannot
+		// have changed them since, as every key waited.
+		return saveDone{note, err, func(m planModel) planModel {
+			m.users = m.users.kept()
+			// The calls are apply's by what is saved, which just changed,
+			// and with them which items the list of those that call shows.
+			return m.counted().narrowItems()
+		}}
+	})
+}
+
+// save starts a save beside the screen, which says what is being saved
+// until it is back.
+func (m planModel) save(what string, run func(context.Context) saveDone) (planModel, tea.Cmd) {
+	m.saving = what
+	if m.start == nil {
+		return m, func() tea.Msg { return run(context.Background()) }
+	}
+	return m, m.start(func(ctx context.Context) tea.Msg { return run(ctx) })
+}
+
+// saved takes what a save came to, and then the keys that were pressed
+// while it ran, in their order.
+func (m planModel) saved(res saveDone) (tea.Model, tea.Cmd) {
+	m.saving = ""
+	switch {
+	case errors.As(res.err, new(Recorded)):
+		// Recorded, with something left to do: the screen goes by what is
+		// saved, as apply does, and says what is left.
+		m.said = Line{Tone: Bad, Text: capitalized(oneLine(res.err.Error()))}
+		m = res.keep(m)
+	case res.err != nil:
+		m.said = Line{Tone: Bad, Text: "Not saved: " + oneLine(res.err.Error())}
+	default:
+		m.said = Line{Tone: Good, Text: oneLine(res.note)}
+		m = res.keep(m)
+	}
+	if m.leaving {
+		m.done = true
+		return m, tea.Quit
+	}
+	pending := m.pending
+	m.pending = nil
+	for i, msg := range pending {
+		said := m.said
+		var cmd tea.Cmd
+		switch msg := msg.(type) {
+		case tea.PasteMsg:
+			m = m.pasted(msg.Content)
+		case tea.KeyPressMsg:
+			m, cmd = m.key(msg)
+		}
+		if cmd != nil {
+			// Another save: the keys after it wait for that one.
+			m.pending = pending[i+1:]
+			return m.inView(), cmd
+		}
+		if m.done {
+			return m, tea.Quit
+		}
+		if m.said == (Line{}) && m.notice == "" {
+			// What the save came to stays until a key says something else.
+			m.said = said
+		}
+	}
+	return m.inView(), nil
+}
+
+// pasted takes a text pasted in one piece: into what is being typed, and
+// nowhere else, where its letters would be keys.
+func (m planModel) pasted(text string) planModel {
+	if m.typing != notTyping {
+		m.typed += oneLine(text)
+	}
+	return m
+}
+
 func (m planModel) View() tea.View { return tea.NewView(m.render()) }
 
 // sections are the parts of the review, in the order of their keys: the
 // first is 1.
 func (m planModel) sections() []planSection {
-	return []planSection{overviewSection, itemsSection, messagesSection, changesSection}
+	all := []planSection{overviewSection, itemsSection, messagesSection, changesSection}
+	if m.hasUsers {
+		all = append(all, usersSection)
+	}
+	return all
 }
 
 // sectionOf is the section a key opens, or -1 for a key that opens none.
@@ -343,7 +684,7 @@ func (m planModel) sectionOf(key string) int {
 // sectionKey takes a key of the section on screen: one that moves the
 // cursor of its list, or one of its own.
 func (m planModel) sectionKey(key string) planModel {
-	if key == "d" && m.section != overviewSection {
+	if key == "d" && (m.section == itemsSection || m.section == messagesSection || m.section == changesSection) {
 		if list, _ := m.listOf(m.section); len(list.shown) == 0 {
 			m.notice = "The list shows no entry."
 			return m
@@ -382,6 +723,17 @@ type planCheck struct {
 	open func(planModel) planModel
 }
 
+// unaccepted is how many of the plan's warnings have no reason saved.
+func (m planModel) unaccepted() int {
+	n := 0
+	for _, msg := range m.plan.Messages {
+		if msg.Class == WarningMessage && msg.Reason == "" {
+			n++
+		}
+	}
+	return n
+}
+
 // count is how many messages of a class the plan has.
 func (m planModel) count(class MessageClass) int {
 	n := 0
@@ -415,23 +767,54 @@ func (m planModel) checks() []planCheck {
 		return checks
 	}
 	waiting := 0
-	if l := m.plan.Mappings; l != nil {
-		if l.Tone != Good {
+	if m.hasUsers {
+		check := planCheck{Good, "", func(m planModel) planModel {
+			m.section = usersSection
+			return m
+		}}
+		needs, of := 0, map[string]int{}
+		for i, u := range m.users.review.Users {
+			if u.NeedsReview {
+				needs++
+			}
+			of[m.users.choices[i].Decision]++
+		}
+		switch changed := m.users.changed(); {
+		case !m.users.reviewed() && m.plan.UsersReadOnly != "":
+			// A count of the users to review would say that they can be.
+			check.tone, check.text = Bad, "User mappings: cannot be reviewed in this plan, so plan again"
+		case !m.users.reviewed():
+			check.tone, check.text = Note, fmt.Sprintf("User mappings: not saved yet, %d need review", needs)
+		case changed > 0:
+			check.tone, check.text = Note, "User mappings: "+pluralAre(changed, "change")+" not saved"
+		default:
+			check.text = fmt.Sprintf("User mappings saved: %d accept, %d defer, %d skip", of[Accept], of[Defer], of[Skip])
+		}
+		if check.tone != Good {
 			waiting++
 		}
-		// The command refuses a plan nothing can be decided for, or takes
-		// another one: the line says why instead.
-		how := "The user mappings are decided with plan review-mappings."
-		if m.plan.ReadOnly != "" {
-			how = m.plan.ReadOnly
-		}
-		checks = append(checks, planCheck{l.Tone, l.Text, said(how)})
+		checks = append(checks, check)
 	}
 	if warnings > 0 {
-		waiting++
-		checks = append(checks, planCheck{Caution, WarningMessage.quantity(warnings) + " to accept", func(m planModel) planModel {
-			return m.showClass(WarningMessage)
-		}})
+		check := planCheck{Good, WarningMessage.quantity(warnings) + " accepted", func(m planModel) planModel {
+			m = m.showClass(WarningMessage)
+			// On the first one still to accept, where there is one.
+			for pos, i := range m.messages.shown {
+				if m.plan.Messages[i].Reason == "" {
+					m.messages.cursor = pos
+					break
+				}
+			}
+			return m
+		}}
+		if left := m.unaccepted(); left > 0 {
+			waiting++
+			check.tone, check.text = Caution, WarningMessage.quantity(left)+" to accept"
+			if left < warnings {
+				check.text += fmt.Sprintf(", %d accepted", warnings-left)
+			}
+		}
+		checks = append(checks, check)
 	}
 	if m.plan.ReadOnly != "" {
 		return checks
@@ -529,7 +912,19 @@ func (m planModel) itemsKey(key string) planModel {
 		}
 		m = m.narrowItems()
 	case "/":
-		m.searching, m.typed = true, m.query
+		m.typing, m.typed = typingSearch, m.query
+	case "enter":
+		i, ok := m.items.current()
+		switch {
+		case !ok || !m.hasUsers:
+		case m.plan.Items[i].User < 1 || m.plan.Items[i].User > len(m.users.review.Users):
+			m.notice = "No user mapping decides this item."
+		default:
+			m.section = usersSection
+			m.users = m.users.filter(everyUser)
+			m.users.cursor = m.plan.Items[i].User - 1
+			m.users = m.users.inView()
+		}
 	}
 	return m
 }
@@ -540,7 +935,7 @@ func (m planModel) narrowItems() planModel {
 	m.items = m.items.narrowed(len(m.plan.Items), func(i int) bool {
 		it := m.plan.Items[i]
 		switch {
-		case m.items.only == callingItems && !it.runs(), m.items.only == differingItems && it.Since == "":
+		case m.items.only == callingItems && !m.runs(it), m.items.only == differingItems && it.Since == "":
 			return false
 		}
 		return query == "" || strings.Contains(strings.ToLower(it.Key+" "+it.Action+" "+it.Summary), query)
@@ -584,8 +979,59 @@ func (m planModel) messagesKey(key string) planModel {
 		default:
 			m = m.showItem(m.plan.Messages[i].About)
 		}
+	case "a":
+		i, ok := m.messages.current()
+		switch {
+		case !ok:
+		case m.plan.Messages[i].Class != WarningMessage:
+			m.notice = "Only a warning is accepted with a reason."
+		case m.locked() != "":
+			m.notice = m.locked()
+		case m.plan.Accept == nil:
+			m.notice = "A warning cannot be accepted from here."
+		default:
+			// A warning accepted before opens with its reason, to change.
+			m.typing, m.typed = typingReason, m.plan.Messages[i].Reason
+		}
 	}
 	return m
+}
+
+// accept saves what was typed as the reason the warning under the cursor
+// is accepted with. Nothing typed is no reason: the question stays.
+func (m planModel) accept() (planModel, tea.Cmd) {
+	i, ok := m.messages.current()
+	reason := strings.TrimSpace(m.typed)
+	if !ok || reason == "" {
+		m.notice = "Type why this is acceptable, or press esc."
+		return m, nil
+	}
+	m.typing = notTyping
+	accept, id := m.plan.Accept, m.plan.Messages[i].ID
+	return m.save("Saving the reason for "+id, func(ctx context.Context) saveDone {
+		reasons, err := accept(ctx, id, reason)
+		return saveDone{"Accepted " + id + ".", err, func(m planModel) planModel {
+			// The messages are copied first: a model Update returned
+			// earlier keeps its own.
+			m.plan.Messages = accepted(m.plan.Messages, reasons)
+			// The save wrote the file anew, so apply takes it now.
+			m.plan.Refused = ""
+			return m.measured()
+		}}
+	})
+}
+
+// accepted are the messages with each warning's reason as reasons has it,
+// by the ID of the message: every warning's, since a save reads again what
+// the others are accepted with.
+func accepted(msgs []PlanMessage, reasons map[string]string) []PlanMessage {
+	msgs = slices.Clone(msgs)
+	for n, msg := range msgs {
+		if msg.Class == WarningMessage {
+			msgs[n].Reason = reasons[msg.ID]
+		}
+	}
+	return msgs
 }
 
 // narrowMessages narrows the list of messages to the class of its filter.
@@ -634,19 +1080,23 @@ func (m planModel) changesKey(key string) planModel {
 	return m
 }
 
-// searchKey takes a key typed into the search. Enter narrows the list to
-// the items that hold what was typed, in their key or in what they do, and
-// Enter on nothing shows every item again. Esc leaves the list as it was.
-func (m planModel) searchKey(key, text string) planModel {
+// typeKey takes a key typed into a search or a reason. Enter on a search
+// narrows the list to the items that hold what was typed, in their key or
+// in what they do, and Enter on nothing shows every item again. Enter on a
+// reason saves it. Esc leaves everything as it was.
+func (m planModel) typeKey(key, text string) (planModel, tea.Cmd) {
 	switch key {
 	case "enter":
-		m.searching, m.query = false, strings.TrimSpace(m.typed)
+		if m.typing == typingReason {
+			return m.accept()
+		}
+		m.typing, m.query = notTyping, strings.TrimSpace(m.typed)
 		m = m.narrowItems()
 		if len(m.items.shown) == 0 {
 			m.notice = "No item matches: / and enter alone show every item again."
 		}
 	case "esc":
-		m.searching = false
+		m.typing = notTyping
 	case "backspace":
 		if r := []rune(m.typed); len(r) > 0 {
 			m.typed = string(r[:len(r)-1])
@@ -656,15 +1106,15 @@ func (m planModel) searchKey(key, text string) planModel {
 	default:
 		m.typed += oneLine(text)
 	}
-	return m
+	return m, nil
 }
 
-// oneLine is text that was typed or pasted as a line of the screen takes
-// it. Its line breaks and every other control character, the eight-bit
-// ones among them, become spaces: any of them could move the cursor or
-// start an escape sequence. The invisible format characters, such as the
-// ones that reverse the direction of the text after them, are removed, so
-// the line reads as it is. The spaces stay as they were typed.
+// oneLine is text that was typed, pasted or said by a save as a line of
+// the screen takes it. Its line breaks and every other control character,
+// the eight-bit ones among them, become spaces: any of them could move the
+// cursor or start an escape sequence. The invisible format characters,
+// such as the ones that reverse the direction of the text after them, are
+// removed, so the line reads as it is. The spaces stay as they were typed.
 func oneLine(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {

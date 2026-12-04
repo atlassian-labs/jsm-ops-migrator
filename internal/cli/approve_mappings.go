@@ -119,25 +119,30 @@ func recordMappings(ctx context.Context, env *Env, e *engine.Engine, v *engine.P
 	if err != nil {
 		return err
 	}
+	return writeReceipt(env, v, receipt)
+}
+
+// writeReceipt says what an approval recorded and where its receipt is.
+func writeReceipt(env *Env, v *engine.PlanVersion, receipt *engine.MappingApproval) error {
 	if env.Output == OutputJSON {
 		return writeJSON(env.Stdout, receipt)
 	}
 	path := displayPath(filepath.Join(env.Workspace.ArtifactsDir(), receipt.Artifact))
-	lines := []string{fmt.Sprintf("Recorded %d mapping decisions for plan v%d, approved by %s. See %s.", len(decisions), v.Version, review.Quote(id), path)}
+	lines := []string{fmt.Sprintf("Recorded %d mapping decisions for plan v%d, approved by %s. See %s.", len(receipt.Decisions), v.Version, review.Quote(receipt.ApprovedBy), path)}
 	if len(receipt.History) > 0 {
 		lines = append(lines, fmt.Sprintf("This receipt retains %d previous approval(s) for this version.", len(receipt.History)))
 	}
-	_, err = fmt.Fprintln(env.Stdout, env.wrapped(strings.Join(lines, "\n")))
+	_, err := fmt.Fprintln(env.Stdout, env.wrapped(strings.Join(lines, "\n")))
 	return err
 }
 
-// runReviewMappings opens the latest plan's user mappings in the terminal:
-// every user with the proposal and its reason, and for an ambiguous email
-// the directory records to choose from. Saving records the decisions as
-// plan approve-mappings records a reviewed CSV's, which stays the way to
-// review without a terminal. Who approves is checked before the review
-// opens, so saving changes only this workspace and cannot fail on a
-// credential after the work is done.
+// runReviewMappings opens the review of the latest plan on its user
+// mappings: every user with the proposal and its reason, and for an
+// ambiguous email the directory records to choose from. Saving records the
+// decisions as plan approve-mappings records a reviewed CSV's, which stays
+// the way to review without a terminal. A plan nothing can be decided for
+// is refused before the screen opens, and so is an account that cannot
+// approve: this command is for deciding, and review shows any plan.
 func runReviewMappings(ctx context.Context, env *Env) error {
 	if !env.Interactive || env.Output == OutputJSON {
 		return fmt.Errorf("the review needs a terminal and text output; "+
@@ -164,45 +169,10 @@ func runReviewMappings(ctx context.Context, env *Env) error {
 		_, err := fmt.Fprintf(env.Stdout, "Plan v%d has no user mappings to review.\n", v.Version)
 		return err
 	}
-	saved, err := e.MappingApproval(ctx, v)
-	if err != nil {
+	if _, err := mappingApprover(ctx, env, creds, e, v, "review-mappings"); err != nil {
 		return err
 	}
-	id, err := mappingApprover(ctx, env, creds, e, v, "review-mappings")
-	if err != nil {
-		return err
-	}
-	users, ids := reviewUsers(v.Plan, saved, env.command("plan"))
-	choices, save, err := env.Review(ctx, tui.Review{
-		Title: fmt.Sprintf("Review user mappings: plan v%d", v.Version),
-		Users: users,
-		Saving: fmt.Sprintf("Saving records these decisions for plan v%d in this workspace only. It invites nobody and grants no access. "+
-			"Where the plan has calls for a user you accepted, apply makes them after its own confirmation.", v.Version),
-	})
-	if err != nil {
-		return err
-	}
-	if !save {
-		env.summarize([]string{"Left the review without saving"})
-		_, err := fmt.Fprintln(env.Stdout, "Left the review without saving: the decisions are as they were.")
-		return err
-	}
-	if len(choices) != len(users) {
-		return fmt.Errorf("the review returned %d decisions for %d users", len(choices), len(users))
-	}
-	decisions := make([]review.MappingDecision, len(choices))
-	for i, c := range choices {
-		decisions[i] = review.MappingDecision{PagerDutyID: ids[i], Decision: c.Decision, AccountID: c.Account}
-	}
-	if decisions, err = review.CheckMappingDecisions(v.Plan, decisions); err != nil {
-		return messages.ValidationFailed(err)
-	}
-	if err := recordMappings(ctx, env, e, v, id, decisions); err != nil {
-		return err
-	}
-	// Only now: a summary is what the menu shows in place of an error.
-	env.summarize([]string{fmt.Sprintf("Recorded %d mapping decisions for plan v%d", len(decisions), v.Version)})
-	return nil
+	return (&reviewSession{env: env, st: st, e: e, v: v, onUsers: true}).open(ctx)
 }
 
 // reviewUsers are the plan's users as the review shows them, in the plan's
