@@ -62,7 +62,10 @@ A site under `.jira-dev.com` is an Atlassian staging site, so its JSM
 Operations and Admin calls go to `api.stg.atlassian.com`.
 The contacts preview reads contacts and notification rules on behalf of each
 mapped user and reports any access failures. General preflight still reports
-the availability placeholders for services, user notifications and global escalations.
+the availability placeholders for services and user notifications. Its global
+escalations check lists the site's global escalations and reports the API as
+missing when the site answers 404, or 402 because its plan does not include
+them.
 
 ## Rules
 

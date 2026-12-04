@@ -6,6 +6,8 @@ jsm-ops-migrator is a command-line tool that moves a PagerDuty on-call setup to 
 
 Users are the first supported migration domain. The CLI matches PagerDuty users to Atlassian accounts and shows an org admin which logins already have access to the destination site. The admin can review mappings only, leave provisioning to an identity provider, or approve emailed invitations for JSM access.
 
+Escalation policies follow the users. Once a provisioning policy is chosen, the plan proposes one JSM escalation for each PagerDuty escalation policy whose rules notify only users the same run verifies, and `apply` creates them. A policy with a part JSM cannot hold, such as a schedule target, is reported with the reason and left for manual setup.
+
 > **Status:** early development. Build the CLI from source to try it before the first packaged release. The project follows [semantic versioning](https://semver.org/) and stays below 1.0 while it is in Labs.
 
 ## Start a migration
@@ -19,7 +21,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 ./jsm-ops-migrator plan
 ```
 
-With the default settings, this produces a review-only user plan. Open `plan.md` in the directory printed by `plan`. To provision users, choose a provisioning policy, generate the plan with that policy, and review its `mapping.csv` before applying. Use a separate workspace for each source account and destination.
+With the default settings, this produces a review-only plan of users and escalation policies. Open `plan.md` in the directory printed by `plan`. To provision users, choose a provisioning policy, generate the plan with that policy, and review its `mapping.csv` before applying. Use a separate workspace for each source account and destination.
 
 Read the guides offline with `jsm-ops-migrator docs`. For example, `jsm-ops-migrator docs users` explains user mapping and provisioning. These commands work before login.
 
@@ -28,6 +30,7 @@ Read the guides offline with `jsm-ops-migrator docs`. For example, `jsm-ops-migr
 | Sign in, build a plan, approve mappings, apply changes, pause or resume | [Command reference](docs/commands.md) |
 | Check coverage for users, teams, schedules, escalation policies, services, and user notifications (contact methods and rules) | [Migration domains](docs/domains/README.md) |
 | Understand how a user's login, role, target access and seat requirement affect the plan | [How users migrate](docs/domains/users.md) |
+| Create JSM escalations from PagerDuty escalation policies, and see why a policy is left for manual setup | [How escalation policies migrate](docs/domains/escalation-policies.md) |
 | Create mapped users’ contact methods and preview notification rules | [User notifications](docs/domains/user-notifications.md) |
 | Review user mappings in the terminal or in the review CSV, and verify the approval receipt | [Review and approve user mappings](docs/review-user-mappings.md) |
 

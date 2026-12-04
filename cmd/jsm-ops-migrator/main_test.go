@@ -88,6 +88,7 @@ func healthyAPIs() httpx.Config {
 		Email: "operator@example.com", Token: "atl-canary-0123456789", OrgKey: "org-canary-0123456789",
 	})
 	site.Answer(http.MethodGet, site.OpsPath("/v1/teams"), http.StatusOK, []any{})
+	configureEscalationsFake(account, site)
 	roles := []string{"atlassian/org-admin"}
 	if os.Getenv("JSM_OPS_MIGRATOR_TEST_NON_ADMIN") == "1" {
 		roles = nil

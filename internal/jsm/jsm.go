@@ -9,7 +9,9 @@ package jsm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
@@ -75,13 +77,25 @@ func (c *Client) CurrentAccountID(ctx context.Context, cloudID, site string) (st
 	return jira.CurrentAccountID(ctx, c.h, cloudID, site)
 }
 
-// HasAPI reports whether the site has one of the public APIs that are still
-// being built. None of them is public yet, so HasAPI makes no call and reports
-// each as missing; when one ships, its check goes here.
-func (c *Client) HasAPI(_ context.Context, _ string, api preflight.API) (bool, error) {
+// HasAPI reports whether the site has one of the public APIs that not every
+// site has. Global escalations are checked by listing one (GET
+// /v1/escalations): a site without the API answers 404, and one whose plan
+// does not include global escalations answers 402. The services and user
+// notifications APIs are not public yet, so HasAPI makes no call for them and
+// reports each as missing; when one ships, its check goes here.
+func (c *Client) HasAPI(ctx context.Context, cloudID string, api preflight.API) (bool, error) {
 	switch api {
-	case preflight.ServicesAPI, preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI:
+	case preflight.ServicesAPI, preflight.UserNotificationsAPI:
 		return false, nil
+	case preflight.GlobalEscalationsAPI:
+		// Only the status matters, so the smallest page is asked for and
+		// its shape is not read.
+		var page json.RawMessage
+		err := ops.New(c.h, cloudID).Get(ctx, "/v1/escalations", url.Values{"offset": {"0"}, "size": {"1"}}, &page)
+		if errors.Is(err, httperr.ErrNotFound) || errors.Is(err, httperr.ErrNotInPlan) {
+			return false, nil
+		}
+		return err == nil, err
 	}
 	return false, fmt.Errorf("jsm: %w: unknown API %q", httperr.ErrRefused, api)
 }
