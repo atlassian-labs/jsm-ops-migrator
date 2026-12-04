@@ -16,6 +16,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/cli"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/contacts"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/escalations"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/admin"
@@ -114,7 +115,8 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 }
 
 // steps are the migration's steps, which make their calls through h. Their
-// names and the formats they read in need no client.
+// names and the formats they read in need no client. Users come first: an
+// escalation takes each target's account from the result of its users item.
 func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
 	stakeholders := map[string]bool{}
 	for _, id := range strings.Split(cfg.IncludeStakeholders, ",") {
@@ -122,9 +124,22 @@ func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
 			stakeholders[id] = true
 		}
 	}
-	return []engine.Step{users.Step{
-		PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: ops.New(h, cfg.CloudID),
-		OrgID: cfg.OrgID, CloudID: cfg.CloudID,
-		Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
-	}}
+	operations := ops.New(h, cfg.CloudID)
+	return []engine.Step{
+		users.Step{
+			PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: operations,
+			OrgID: cfg.OrgID, CloudID: cfg.CloudID,
+			Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
+		},
+		escalations.Step{
+			PD: pd.New(h), Ops: operations,
+			// A plan that reads PagerDuty alone runs no JSM plan check, so
+			// the setting can arrive as the operator typed it.
+			JSMPlan:   strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
+			OwnerTeam: cfg.EscalationOwnerTeam,
+			// Without a provisioning policy the users step verifies no
+			// account, so an escalation has none to notify.
+			UsersVerified: cfg.UserProvisioning != "",
+		},
+	}
 }
