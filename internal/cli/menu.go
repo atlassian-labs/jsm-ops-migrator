@@ -411,6 +411,12 @@ func (r *runner) hintNext(ctx context.Context) {
 	if hint == "" || command == r.ran {
 		return
 	}
+	// The hint is about the plan that was shown last. A review of another
+	// version said what to run for the one it showed, and a hint about the
+	// other plan under it would read as if it were about that one.
+	if r.ran == specReview.name && r.review.Version != 0 && s.Plan != nil && s.Plan.Version != r.review.Version {
+		return
+	}
 	// pause names the command that goes on with a run it found, so a hint to
 	// run that command would say it a second time. Where it found no such
 	// run its lines name no command, and the hint is all that says what is

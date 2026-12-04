@@ -67,13 +67,14 @@ type ResumeFlags struct{ SkipCreates, SkipVerifies []string }
 type bodies struct {
 	login  func(ctx context.Context, env *Env, f LoginFlags) error
 	plan   func(ctx context.Context, env *Env, f PlanFlags) error
+	review func(ctx context.Context, env *Env, f ReviewFlags) error
 	apply  func(ctx context.Context, env *Env, f ApplyFlags) error
 	pause  func(ctx context.Context, env *Env, f PauseFlags) error
 	resume func(ctx context.Context, env *Env, f ResumeFlags) error
 }
 
 func defaultBodies() bodies {
-	return bodies{login: runLogin, plan: runPlan, apply: runApply, pause: runPause, resume: runResume}
+	return bodies{login: runLogin, plan: runPlan, review: runReview, apply: runApply, pause: runPause, resume: runResume}
 }
 
 var (
@@ -222,6 +223,33 @@ func (r *runner) newRootCommand() *cobra.Command {
 	}
 	plan.AddCommand(approve, reviewMappings)
 
+	review := &cobra.Command{
+		Use:   "review",
+		Short: "Review a plan in the terminal",
+		Long: "Review the latest plan in the terminal, without opening its review files.\n\n" +
+			"The front page says what stands between the plan and apply, and Enter on a line\n" +
+			"opens what clears it. Three lists follow: every item in the order apply takes\n" +
+			"them, with what it does, what it sends and what it waits for; every message, the\n" +
+			"most urgent first; and what changed since the version before. Press d to read\n" +
+			"the entry under the cursor in full.\n\n" +
+			"Review changes nothing, and does not upgrade a workspace that an earlier\n" +
+			"jsm-ops-migrator wrote last. Use --version to open another plan version than\n" +
+			"the one shown last. The command needs a terminal: without one, read the review\n" +
+			"files under artifacts/plans/v<N>/.",
+		Example: "  jsm-ops-migrator review\n  jsm-ops-migrator review --version 2",
+		Args:    cobra.NoArgs,
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("version") && r.review.Version < 1 {
+				return errors.New("--version must be a positive plan version")
+			}
+			return nil
+		},
+		RunE: r.wrap(specReview, func(ctx context.Context, env *Env) error {
+			return r.bodies.review(ctx, env, r.review)
+		}),
+	}
+	review.Flags().IntVar(&r.review.Version, "version", 0, "show this plan version (default: the latest)")
+
 	apply := &cobra.Command{
 		Use:   "apply",
 		Short: "Confirm the latest plan and run its approved actions",
@@ -281,7 +309,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 		"skip an eligible unsent create, or an attempted create verified absent in JSM (item key, repeatable)")
 	resume.Flags().StringArrayVar(&r.resume.SkipVerifies, "skip-verify", nil,
 		"decline a pending readiness check (item key, repeatable)")
-	root.AddCommand(login, plan, apply, pause, resume, r.newDocsCommand())
+	root.AddCommand(login, plan, review, apply, pause, resume, r.newDocsCommand())
 
 	return root
 }

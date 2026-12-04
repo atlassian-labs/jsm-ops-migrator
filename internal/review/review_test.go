@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -392,6 +393,34 @@ func TestCompareUserMapping(t *testing.T) {
 	}
 	if out := string(review.RenderDiff(diff)); !strings.Contains(out, `account ID ("account-a", now "account-b")`) {
 		t.Fatal(out)
+	}
+}
+
+// A change says how the item differs in plain lines, for a terminal: the
+// action and the proposal for its user with both values, each on one line
+// whatever they hold, and the rest by name.
+func TestAChangeSaysHowTheItemDiffers(t *testing.T) {
+	before := review.Item{Key: "users/PU1", Action: review.Skip, Summary: "Left out.",
+		UserMapping: &review.UserMapping{Email: "a@example.com", Role: "user", Decision: "exclude_stakeholder"}}
+	after := review.Item{Key: "users/PU1", Action: review.Verify, Summary: "Invite.", DependsOn: []string{"users/access/PU1"},
+		UserMapping: &review.UserMapping{Email: "a@example.com\x1b[2J", Role: "user", Decision: "propose_invite",
+			Candidates: []review.MappingCandidate{{AccountID: "one"}}}}
+	c := review.Change{Before: before, After: after, Fields: []string{"action", "summary", "depends_on", "user_mapping", "payload", "later_field"}}
+	want := []string{
+		"Action: skip, now verify",
+		`Login email: "a@example.com", now "a@example.com [2J"`,
+		`Decision: "exclude_stakeholder", now "propose_invite"`,
+		"Candidates: 0, now 1",
+		"Also changed: its summary, what it waits for, what it sends, later_field",
+	}
+	if got := c.Differences(); !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	// A proposal that came or went has no values to compare.
+	gone := review.Change{Before: before, After: review.Item{Key: "users/PU1"}, Fields: []string{"user_mapping"}}
+	came := review.Change{Before: review.Item{Key: "users/PU1"}, After: after, Fields: []string{"user_mapping"}}
+	if got := append(gone.Differences(), came.Differences()...); !slices.Equal(got, []string{"The proposal for its user was removed", "A proposal for its user was added"}) {
+		t.Errorf("added and removed: %q", got)
 	}
 }
 

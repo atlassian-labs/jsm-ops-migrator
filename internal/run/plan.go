@@ -304,6 +304,15 @@ func (e *Engine) LatestOfKind(ctx context.Context, contacts bool) (*PlanVersion,
 	return e.findVersion(ctx, `SELECT version FROM plan_versions WHERE contact_plan = ? ORDER BY version DESC LIMIT 1`, contacts)
 }
 
+// Before returns the version v's diff compares it with: the latest one
+// made before it in its own history, the identity's or the contacts'. It
+// is nil for the first. Both histories share one count of versions, so it
+// is not always the version one lower.
+func (e *Engine) Before(ctx context.Context, v *PlanVersion) (*PlanVersion, error) {
+	return e.findVersion(ctx, `SELECT version FROM plan_versions WHERE contact_plan = ? AND version < ?
+		ORDER BY version DESC LIMIT 1`, v.ContactPlan, v.Version)
+}
+
 func (e *Engine) findVersion(ctx context.Context, query string, args ...any) (*PlanVersion, error) {
 	var version int
 	err := e.Store.DB().QueryRowContext(ctx, query, args...).Scan(&version)
@@ -322,6 +331,9 @@ func (e *Engine) selectVersion(ctx context.Context, version int) error {
 	return err
 }
 
+// ErrNoVersion means the workspace has no plan version of that number.
+var ErrNoVersion = errors.New("the workspace has no such plan version")
+
 // Version returns a plan version, with its plan read from state.db's sealed
 // copy.
 func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error) {
@@ -332,6 +344,9 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	err := e.Store.DB().QueryRowContext(ctx, `SELECT hash, content_hash, created_at, pagerduty_read, jsm_read,
 		calls, blockers, warnings, dir, plan, requires_mapping_review IS NULL, contact_preview, contact_plan FROM plan_versions WHERE version = ?`, version).
 		Scan(&v.Hash, &v.ContentHash, &created, &pd, &jsm, &v.Calls, &v.Blockers, &v.Warnings, &dir, &sealed, &v.LegacyMappingExport, &v.ContactPreview, &v.ContactPlan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("plan v%d: %w", version, ErrNoVersion)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("plan v%d: %w", version, err)
 	}

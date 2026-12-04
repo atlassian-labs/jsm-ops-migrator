@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 )
@@ -73,6 +74,28 @@ func (p PlanSummary) UnusableRead(formats ...string) bool {
 	return p.Calls != 0 && !slices.ContainsFunc(formats, func(f string) bool {
 		return f != "" && discover.MadeBy(p.jsmReaders, f)
 	})
+}
+
+// CheckReadFormats reports why no step that reads in one of the given
+// formats can run v, as apply reports it once it has built its steps: v
+// has calls, and other steps or read formats made the JSM read it was
+// built from. Only a new plan gets past that. It needs neither a step nor
+// a credential, as PlanSummary.UnusableRead needs none, and says nothing
+// where no format is given.
+func (e *Engine) CheckReadFormats(ctx context.Context, v *PlanVersion, formats ...string) error {
+	formats = slices.DeleteFunc(slices.Clone(formats), func(f string) bool { return f == "" })
+	if v.Calls == 0 || len(formats) == 0 {
+		return nil
+	}
+	var made sql.NullString
+	err := e.Store.DB().QueryRowContext(ctx, `SELECT readers FROM snapshot_reads WHERE id = ?`, v.JSMRead).Scan(&made)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if slices.ContainsFunc(formats, func(f string) bool { return discover.MadeBy(made, f) }) {
+		return nil
+	}
+	return messages.ValidationFailed(fmt.Errorf("plan v%d uses a JSM snapshot from different steps or read formats; run plan again", v.Version))
 }
 
 // ReadStatus reads the latest plan version and run without the data key or

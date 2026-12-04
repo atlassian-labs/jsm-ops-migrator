@@ -59,6 +59,10 @@ stderr 'plan review-mappings'' in a terminal'
 stderr '^Error: The review needs a terminal and text output$'
 stderr 'jsm-ops-migrator plan approve-mappings'
 ! exists $W/plans/v1/mapping-approval.json
+# So does the review of the whole plan. Without a terminal, its files are.
+! exec jsm-ops-migrator review
+stderr '^Error: The review needs a terminal and text output$'
+stderr 'read the review files under .*plans$'
 cp $W/plans/v1/mapping.csv reviewed.csv
 ! exec jsm-ops-migrator plan approve-mappings
 stderr '^Error: Record 3: set review_decision to one of accept / defer / skip$'

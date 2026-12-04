@@ -8,35 +8,13 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// fallbackHeight is the height assumed for a terminal that does not tell
-// its own, as fallbackWidth is its width.
-const fallbackHeight = 24
-
-// size is the room the screen is laid out for. The last column and the last
-// line stay free: some terminals move on as soon as they are written in.
-func (m reviewModel) size() (width, height int) {
-	width, height = m.width, m.height
-	if width <= 0 {
-		width = fallbackWidth
-	}
-	if height <= 0 {
-		height = fallbackHeight
-	}
-	return width - 1, height - 1
-}
+// size is the room the screen is laid out for.
+func (m reviewModel) size() (width, height int) { return screenSize(m.width, m.height) }
 
 // The lines of the list screen that are neither users nor details: the
 // title with its rule, the counts, what is shown, the columns' names, and a
 // free line above and under the details and above the columns' names.
 const listChrome = 8
-
-// minListRows is how many users the list shows at least. A terminal too low
-// for them and the details shows less of the details.
-const minListRows = 3
-
-// maxPageRows is how many users a page of the list holds at most: a page
-// is read as a whole, and a longer one is not.
-const maxPageRows = 20
 
 // layout is how many users a page of the list holds and how many lines the
 // details under it get. A page is as long as the terminal has room for, up
@@ -44,11 +22,10 @@ const maxPageRows = 20
 // same when the filter narrows the list, so the details keep their place.
 func (m reviewModel) layout() (rows, detail int) {
 	width, height := m.size()
-	// The last two are the notice and the keys, which can take a second
+	// Beside them are the notice and the keys, which can take a second
 	// line.
-	free := height - listChrome - 1 - strings.Count(wrap(m.listKeys(), width), "\n") - 1
-	detail = max(min(m.detail, free-minListRows), 0)
-	return max(min(free-detail, maxPageRows, len(m.review.Users)), 1), detail
+	keys := strings.Count(wrap(m.listKeys(), width), "\n") + 1
+	return listRoom(height, listChrome+1, keys, m.detail, len(m.review.Users))
 }
 
 const (
@@ -73,58 +50,9 @@ func (m reviewModel) columns(width int) (email, action int) {
 	return min(email, room-action-2), action
 }
 
-// reviewFrame is a screen of the review in two parts. The foot is what the
-// keys of the moment answer to: a notice or a question, and the keys
-// themselves. A terminal with fewer lines than the screen keeps it, and the
-// top gives way: a question whose keys still work must not be the part that
-// is cut.
-type reviewFrame struct {
-	top, foot []string
-	// pin is the line of top that the cursor is on, which stays too, or -1.
-	pin int
-}
-
-// lines are the frame's lines for a terminal with room for height of them.
-// The end of the top goes first, down to the line under the cursor, and
-// then its start. A terminal without room for the foot gets the start of
-// it, which is the question.
-func (f reviewFrame) lines(height int) []string {
-	foot := f.foot[:min(len(f.foot), max(height, 0))]
-	top, room := f.top, max(height-len(foot), 0)
-	if len(top) > room {
-		start := max(f.pin+1-room, 0)
-		if start == 1 {
-			// The rule goes with its title.
-			start = 2
-		}
-		top = top[start:min(start+room, len(top))]
-	}
-	return append(slices.Clone(top), foot...)
-}
-
-// footed ends a frame with a free line, the notice and the keys. An empty
-// notice keeps its line while there is room, so the keys stay in place when
-// one comes: it is a line of the top then.
-func (m reviewModel) footed(top []string, pin int, notice, keys string) reviewFrame {
-	width, _ := m.size()
-	f := reviewFrame{top: append(top, ""), pin: pin}
-	if notice == "" {
-		f.top = append(f.top, "")
-	} else {
-		f.foot = append(f.foot, m.theme.Paint(Caution, clip(notice, width)))
-	}
-	f.foot = append(f.foot, m.wrapped(Muted, keys, width)...)
-	return f
-}
-
-// wrapped is s as lines of width columns at most, each painted by tone.
-func (m reviewModel) wrapped(tone Tone, s string, width int) []string {
-	return strings.Split(m.paintLines(tone, wrap(s, width)), "\n")
-}
-
 // frame is the review as laid out for the terminal's size: the list, the
 // candidates of one user, or the preview.
-func (m reviewModel) frame() reviewFrame {
+func (m reviewModel) frame() frame {
 	switch m.mode {
 	case candidatesMode:
 		return m.renderCandidates()
@@ -140,50 +68,27 @@ func (m reviewModel) screen() string {
 	if m.done {
 		return ""
 	}
-	f := m.frame()
-	return strings.Join(f.lines(len(f.top)+len(f.foot)), "\n")
+	return m.frame().whole()
 }
 
-// render is the screen as drawn. A terminal with fewer lines than the
-// screen gets what fits of it, the foot first, and one too narrow for a
-// word gets its lines cut: a line past the terminal's end would scroll the
-// screen away under the cursor.
+// render is the screen as drawn, cut to what the terminal has room for.
 func (m reviewModel) render() string {
 	if m.done {
 		return ""
 	}
 	width, height := m.size()
-	lines := m.frame().lines(height)
-	view := strings.Join(lines, "\n")
-	for _, l := range lines {
-		if lipgloss.Width(l) > width {
-			return lipgloss.NewStyle().MaxWidth(width).Render(view)
-		}
-	}
-	return view
-}
-
-// paintLines colors each line of s by tone. Painted as one block, the
-// shorter lines would be filled out with spaces.
-func (m reviewModel) paintLines(tone Tone, s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = m.theme.Paint(tone, l)
-	}
-	return strings.Join(lines, "\n")
+	return m.frame().drawn(width, height)
 }
 
 // head is the title, with what the screen is about after it, and a rule.
 func (m reviewModel) head(about string, width int) string {
-	title := clip(m.review.Title, width)
-	plain := title
-	title = m.theme.Strong(title)
-	if about != "" {
-		about = clip(about, max(width-lipgloss.Width(plain)-3, 1))
-		title += m.theme.Paint(Muted, " › ") + about
-		plain += " › " + about
-	}
-	return title + "\n" + m.theme.Paint(Muted, strings.Repeat("─", min(lipgloss.Width(plain), width))) + "\n"
+	return titled(m.theme, m.review.Title, about, width)
+}
+
+// footed ends a frame with the notice and the keys.
+func (m reviewModel) footed(top []string, pin int, notice, keys string) frame {
+	width, _ := m.size()
+	return footed(m.theme, width, top, pin, notice, keys)
 }
 
 // listKeys are the keys of the list, as its last line names them.
@@ -191,7 +96,7 @@ func (m reviewModel) listKeys() string {
 	return "↑/↓ user • ←/→ decision • enter candidates • f filter • p save • q leave"
 }
 
-func (m reviewModel) renderList() reviewFrame {
+func (m reviewModel) renderList() frame {
 	t := m.theme
 	width, _ := m.size()
 	rows, detail := m.layout()
@@ -227,9 +132,7 @@ func (m reviewModel) renderList() reviewFrame {
 	case authorizing:
 		showing = "Showing only " + listed(authorizedBy(users, nil).plurals())
 	}
-	if pages := (len(m.shown) + rows - 1) / rows; pages > 1 {
-		showing += fmt.Sprintf(" • page %d of %d (n next, b back)", m.top/rows+1, pages)
-	}
+	showing += m.pageNote(rows, len(m.shown))
 	b.WriteString(t.Paint(Muted, clip(showing, width)) + "\n\n")
 
 	emailWidth, actionWidth := m.columns(width)
@@ -357,7 +260,7 @@ func (m reviewModel) tallestDetail() int {
 
 // renderCandidates is the accounts an ambiguous email matched, with what
 // tells them apart, and the choice to leave the user unresolved.
-func (m reviewModel) renderCandidates() reviewFrame {
+func (m reviewModel) renderCandidates() frame {
 	t := m.theme
 	width, height := m.size()
 	i, _ := m.current()
@@ -380,7 +283,7 @@ func (m reviewModel) renderCandidates() reviewFrame {
 			name = clip(c.Account, width-2)
 			under = strings.Split(wrap(c.Facts, width-4), "\n")
 			if c.Problem != "" {
-				under = append(under, strings.Split(m.paintLines(Caution, wrap("Cannot be chosen: "+c.Problem, width-4)), "\n")...)
+				under = append(under, wrappedLines(t, Caution, "Cannot be chosen: "+c.Problem, width-4)...)
 			}
 			if m.choices[i].Decision == Accept && c.Problem == "" && m.choices[i].Account == c.ID && lipgloss.Width(name)+10 <= width-2 {
 				name += t.Paint(Good, "  (chosen)")
@@ -416,7 +319,7 @@ func (m reviewModel) renderCandidates() reviewFrame {
 // accepts authorize something for, and the users whose decision is not the
 // saved one. What the accepts authorize is counted in the foot, so it is on
 // the screen whenever the key that saves is.
-func (m reviewModel) renderPreview() reviewFrame {
+func (m reviewModel) renderPreview() frame {
 	t := m.theme
 	width, height := m.size()
 	lines := strings.Split(wrap(m.review.Saving, width), "\n")
@@ -430,11 +333,11 @@ func (m reviewModel) renderPreview() reviewFrame {
 	if len(accepts.kinds) > 0 {
 		keys = "enter save • i show them in the list • esc back to the list"
 		// Wrapped, not cut as a notice is: every count has to be read.
-		foot = append(foot, m.wrapped(Caution, accepts.sentence()+".", width)...)
+		foot = append(foot, wrappedLines(t, Caution, accepts.sentence()+".", width)...)
 		lines = append(lines, "", t.Strong(clip("Accepted "+listed(accepts.plurals())+":", width)))
 		who = accepts.lines(width)
 	}
-	foot = append(foot, m.wrapped(Muted, keys, width)...)
+	foot = append(foot, wrappedLines(t, Muted, keys, width)...)
 	heading := "Changed since the last save:"
 	if !m.reviewed() {
 		heading = "To save:"
@@ -452,7 +355,7 @@ func (m reviewModel) renderPreview() reviewFrame {
 	lines = append(lines, "", t.Strong(clip(heading, width)))
 	lines = append(lines, cut(changes, room-len(who))...)
 	head := strings.Split(strings.TrimSuffix(m.head("preview", width), "\n"), "\n")
-	return reviewFrame{top: append(append(head, lines...), ""), foot: foot, pin: -1}
+	return frame{top: append(append(head, lines...), ""), foot: foot, pin: -1, head: titleHead}
 }
 
 // cut is the first lines of a list that has room lines, and one at least:
