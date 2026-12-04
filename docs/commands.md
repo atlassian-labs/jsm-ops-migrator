@@ -65,17 +65,25 @@ Use `plan --only pagerduty` or `plan --only jsm` to refresh one side and reuse t
 
 In a terminal, `plan` ends in the [review](#review) of the plan it made: read the plan there, decide its user mappings and accept its warnings. `plan` exits as it would without the screen, so a plan with a blocker still ends with exit code 3 once you have read why, and a save that failed in the review is reported without changing how `plan` ends. An unchanged plan can reuse the same version. Each new version needs its own review.
 
-After applying the user mapping plan, run `plan --contacts` to review contact methods and notification-rule proposals for verified users. Contact plans have their own diff history. Apply a reviewed version to create or map contacts. A preview containing only manual and skipped items is read-only. Run `plan --notification-rules` to review disabled rule creation on paid tiers or preview Free-tier handoff changes. Run `plan --activate-notification-rules` when their owners are ready for delivery. [User notifications](domains/user-notifications.md)
-
 Without a terminal, with `--non-interactive` or with `--output json`, `plan` opens no screen. The plan's files in the printed `artifacts/plans/v<N>/` directory hold the same.
 
 | File | What to do with it |
 | --- | --- |
 | `plan.md`, `plan.json` | Read the proposed actions and dependencies. Keep the generated JSON intact so the CLI can verify its hash. |
-| `diff.md` | Check what changed since the preceding version. |
+| `diff.md` | Check what changed since the preceding version in the same history. |
 | `risk-queue.md` | Resolve blockers and plan again. Review warnings before accepting them. |
-| `mapping.csv` | Edit `review_decision` in place for every user. |
+| `mapping.csv` | For a user mapping plan, edit `review_decision` for each user. In an executable notification plan, this file contains only plan metadata and column headers. |
 | `acceptance-template.yaml` | Fill in one reason per warning, here or with `a` in `review`. Keep the generated version, hash and warning IDs. This is the file `apply` reads by default. |
+
+A read-only notification preview writes only `plan.md`, `plan.json`, `diff.md` and `risk-queue.md`.
+
+For verified user mappings, choose one notification flag per plan. The three flags share a version history separate from the user mapping plan. Apply each executable version before generating the next notification plan, which supersedes it. [User notifications walkthrough](domains/user-notifications.md)
+
+| Plan flag | What applying that version does |
+| --- | --- |
+| `--contacts` | Records matching contacts and creates supported missing ones. Check the New Alert warning. A preview containing only manual and skipped items has nothing to apply. |
+| `--notification-rules` | On paid tiers, creates disabled rules or updates delivery steps on previously staged rules. On Free, this is a preview only. |
+| `--activate-notification-rules` | Enables reviewed paid-tier rules with their current JSM edits, or updates Free handoff defaults. Review the proposed changes to delivery and fallback rules first. |
 
 ## plan approve-mappings
 
@@ -196,7 +204,7 @@ Use item keys from `run.md`. Both skip flags are repeatable.
 | `--skip-create ITEM_KEY` | Leave an eligible unsent create for a future plan. For an attempted create with an unknown outcome, verify in JSM that it is absent and wait at least ten minutes from the recorded attempt. The CLI also requires a fresh lookup to find no match. An acknowledged create must be reconciled to its object. |
 | `--skip-verify ITEM_KEY` | Decline a pending readiness check in this run. Any change already made in the destination stays in effect. |
 
-The domain guide identifies which items support these flags and what skipping means for dependent work. [User recovery examples](domains/users.md#resume-user-access)
+The domain guides list eligible item keys and explain what happens to dependent work. [User recovery examples](domains/users.md#resume-user-access) · [Contact and rule recovery examples](domains/user-notifications.md#verify-delivery-settings-and-recover)
 
 Finish any unfinished write run created by a build that predates snapshot coverage with its original build before upgrading that workspace.
 
