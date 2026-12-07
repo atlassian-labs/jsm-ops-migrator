@@ -35,6 +35,8 @@ Both policies use the same Atlassian endpoints to match a login and verify an ap
 | `non-scim` | Find the target JSM workspace in the organization before inviting | `POST /admin/v2/orgs/{orgId}/workspaces` |
 | `non-scim` | Send an approved invitation if the login still needs access | `POST /admin/v2/orgs/{orgId}/users/invite` |
 
+The `/admin` calls use the organization API key. For a key created with scopes, Atlassian documents `read:workspaces:admin` for the workspace search and `read:orgs:admin` for the organization that `login` reads by its ID. It documents no scope for the directory user search or the invitation, and states that a call without a documented scope needs an API key without scopes. [Admin API scopes](https://developer.atlassian.com/cloud/admin/scopes/)
+
 ## What the CLI fills in
 
 The plan exports one row per PagerDuty user, including exclusions. It reads the **user ID, login email, role and pending invitation state**. A pending PagerDuty invitation produces `exclude_pending`. The stakeholder roles `read_only_user` and `read_only_limited_user` produce `exclude_stakeholder` by default. To include specific stakeholders, supply their PagerDuty IDs, for example `plan --include-stakeholders P1,P2`. This makes them candidates for **standard JSM access**, which can consume an agent seat. An unmatched stakeholder ID is a plan warning.

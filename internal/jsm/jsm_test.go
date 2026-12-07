@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,198 @@ func TestOrgsReadsEveryPage(t *testing.T) {
 	}
 	if len(got) != 2 || got[1] != (preflight.Org{ID: "org-2", Name: "Acme Labs"}) {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// A key created with scopes: the Admin API answers its list of organizations
+// with none, and reads the key's own organization by ID.
+func scopedKey(t *testing.T) (*jsmfake.Fake, *jsm.Client) {
+	t.Helper()
+	f, c := fake(t)
+	f.List(http.MethodGet, f.AdminPath("/v1/orgs"), "data", []any{})
+	f.Answer(http.MethodGet, f.AdminPath("/v1/orgs/org-1"), http.StatusOK, map[string]any{
+		"data": map[string]any{"id": "org-1", "type": "orgs", "attributes": map[string]any{"name": "Acme"}},
+	})
+	return f, c
+}
+
+// orgKeyCheck runs the org API key check alone, with c making its calls.
+func orgKeyCheck(t *testing.T, c *jsm.Client, orgID string) (preflight.Check, preflight.Report) {
+	t.Helper()
+	clients := preflight.Placeholders()
+	clients.Admin = c
+	r, err := preflight.Run(context.Background(), clients, preflight.Input{
+		Credentials: credentials.Set{}.With(credentials.OrgAPIKey, "org-key-value-1234"),
+		OrgID:       orgID,
+		Checks:      []preflight.ID{preflight.OrgKey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, ok := r.Find(preflight.OrgKey)
+	if !ok {
+		t.Fatalf("no org key check in %+v", r.Checks)
+	}
+	return check, r
+}
+
+func TestOrgReadsOneOrganizationByID(t *testing.T) {
+	f, c := scopedKey(t)
+	got, err := c.Org(context.Background(), "org-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (preflight.Org{ID: "org-1", Name: "Acme"}) {
+		t.Fatalf("got %+v", got)
+	}
+	if r := f.Requests()[0]; r.Method != http.MethodGet || r.Host != jsmfake.APIHost || r.Path != "/admin/v1/orgs/org-1" {
+		t.Fatalf("request %+v", r)
+	}
+}
+
+func TestOrgErrors(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		status int
+		want   error
+	}{
+		"rejected":  {http.StatusUnauthorized, httperr.ErrUnauthorized},
+		"forbidden": {http.StatusForbidden, httperr.ErrForbidden},
+		"not found": {http.StatusNotFound, httperr.ErrNotFound},
+	} {
+		f, c := scopedKey(t)
+		f.Fail(http.MethodGet, f.AdminPath("/v1/orgs/org-1"), jsmfake.Fault{Status: tc.status})
+		if _, err := c.Org(ctx, "org-1"); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+
+	// An answer for another organization proves nothing about the one set.
+	f, c := scopedKey(t)
+	f.Answer(http.MethodGet, f.AdminPath("/v1/orgs/org-1"), http.StatusOK, map[string]any{"data": map[string]any{"id": "org-2"}})
+	if _, err := c.Org(ctx, "org-1"); !errors.Is(err, httperr.ErrBadResponse) {
+		t.Errorf("another organization's answer: %v", err)
+	}
+
+	// An ID that is not one path segment would read some other path.
+	f, c = scopedKey(t)
+	for _, id := range []string{"", "..", "org-1/users"} {
+		if _, err := c.Org(ctx, id); !errors.Is(err, httperr.ErrRefused) {
+			t.Errorf("ID %q: %v", id, err)
+		}
+	}
+	if n := len(f.Requests()); n != 0 {
+		t.Errorf("%d requests sent for IDs that are not one path segment", n)
+	}
+}
+
+// The org API key check, with the real client: the list a key with scopes
+// gets is empty, and the organization that was set is read by its ID.
+func TestTheOrgKeyCheckAcceptsAKeyWithScopes(t *testing.T) {
+	f, c := scopedKey(t)
+	check, report := orgKeyCheck(t, c, "org-1")
+	if check.Status != preflight.OK || !strings.Contains(check.Detail, "works for organization org-1") {
+		t.Errorf("check %s %q", check.Status, check.Detail)
+	}
+	if len(report.Orgs) != 1 || report.Orgs[0] != (preflight.Org{ID: "org-1", Name: "Acme"}) {
+		t.Errorf("orgs %+v", report.Orgs)
+	}
+	var paths []string
+	for _, r := range f.Requests() {
+		paths = append(paths, r.Method+" "+r.Path)
+	}
+	if want := []string{"GET /admin/v1/orgs", "GET /admin/v1/orgs/org-1"}; !slices.Equal(paths, want) {
+		t.Errorf("requests %v, want %v", paths, want)
+	}
+}
+
+func TestTheOrgKeyCheckFailsForAnOrganizationAKeyWithScopesCannotRead(t *testing.T) {
+	for name, status := range map[string]int{"forbidden": http.StatusForbidden, "not found": http.StatusNotFound} {
+		f, c := scopedKey(t)
+		f.Fail(http.MethodGet, f.AdminPath("/v1/orgs/org-1"), jsmfake.Fault{Status: status})
+		check, report := orgKeyCheck(t, c, "org-1")
+		if check.Status != preflight.Failed || check.Detail != "the key cannot manage organization org-1" {
+			t.Errorf("%s: check %s %q", name, check.Status, check.Detail)
+		}
+		if len(report.Orgs) != 0 {
+			t.Errorf("%s: orgs %+v", name, report.Orgs)
+		}
+	}
+
+	// The fake has no organization org-2, so its path answers 404.
+	_, c := scopedKey(t)
+	if check, _ := orgKeyCheck(t, c, "org-2"); check.Status != preflight.Failed || check.Detail != "the key cannot manage organization org-2" {
+		t.Errorf("another organization: check %s %q", check.Status, check.Detail)
+	}
+}
+
+// A key the Admin API refuses the list may still read the organization that
+// was set, so a refused list does not end the check.
+func TestTheOrgKeyCheckReadsTheOrganizationWhenTheListIsForbidden(t *testing.T) {
+	f, c := scopedKey(t)
+	f.Answer(http.MethodGet, f.AdminPath("/v1/orgs"), http.StatusForbidden, map[string]any{"code": 403, "message": "Forbidden"})
+	check, report := orgKeyCheck(t, c, "org-1")
+	if check.Status != preflight.OK || !strings.Contains(check.Detail, "works for organization org-1") {
+		t.Errorf("check %s %q", check.Status, check.Detail)
+	}
+	if len(report.Orgs) != 1 || report.Orgs[0] != (preflight.Org{ID: "org-1", Name: "Acme"}) {
+		t.Errorf("orgs %+v", report.Orgs)
+	}
+
+	// Refused both, the key fails for that organization.
+	f.Answer(http.MethodGet, f.AdminPath("/v1/orgs/org-1"), http.StatusForbidden, map[string]any{"code": 403, "message": "Forbidden"})
+	if check, _ := orgKeyCheck(t, c, "org-1"); check.Status != preflight.Failed || check.Detail != "the key cannot manage organization org-1" {
+		t.Errorf("list and organization forbidden: check %s %q", check.Status, check.Detail)
+	}
+
+	// With no organization set there is nothing to read.
+	before := len(f.Requests())
+	check, _ = orgKeyCheck(t, c, "")
+	if check.Status != preflight.Failed || !strings.Contains(check.Detail, "pass --org-id") {
+		t.Errorf("no organization: check %s %q", check.Status, check.Detail)
+	}
+	if n := len(f.Requests()) - before; n != 1 {
+		t.Errorf("no organization: %d requests, want only the list", n)
+	}
+}
+
+// An ID that is not one path segment is never sent, and the check says the
+// ID is wrong instead of that it could not run.
+func TestTheOrgKeyCheckFailsForAnIDThatCannotBeOne(t *testing.T) {
+	f, c := scopedKey(t)
+	check, _ := orgKeyCheck(t, c, "org-1/users")
+	if check.Status != preflight.Failed || !strings.Contains(check.Detail, "org-1/users cannot be an organization ID") {
+		t.Errorf("check %s %q", check.Status, check.Detail)
+	}
+	if n := len(f.Requests()); n != 1 {
+		t.Errorf("%d requests, want only the list", n)
+	}
+}
+
+// Nothing names the organization of a key with scopes but the operator.
+func TestTheOrgKeyCheckAsksForTheOrganizationOfAKeyWithScopes(t *testing.T) {
+	f, c := scopedKey(t)
+	check, _ := orgKeyCheck(t, c, "")
+	if check.Status != preflight.Missing || !strings.Contains(check.Detail, "pass --org-id") || !strings.Contains(check.Detail, "key with scopes") {
+		t.Errorf("check %s %q", check.Status, check.Detail)
+	}
+	if n := len(f.Requests()); n != 1 {
+		t.Errorf("%d requests, want only the list", n)
+	}
+}
+
+// A key without scopes lists its organization, and the check asks no more.
+func TestTheOrgKeyCheckDoesNotReadAListedOrganizationAgain(t *testing.T) {
+	f, c := fake(t)
+	f.List(http.MethodGet, f.AdminPath("/v1/orgs"), "data", []any{
+		map[string]any{"id": "org-1", "type": "orgs", "attributes": map[string]any{"name": "Acme"}},
+	})
+	check, _ := orgKeyCheck(t, c, "org-1")
+	if check.Status != preflight.OK {
+		t.Errorf("check %s %q", check.Status, check.Detail)
+	}
+	if n := len(f.Requests()); n != 1 {
+		t.Errorf("%d requests, want only the list", n)
 	}
 }
 

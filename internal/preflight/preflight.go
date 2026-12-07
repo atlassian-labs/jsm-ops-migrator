@@ -136,6 +136,11 @@ type Report struct {
 	// Orgs are the organizations the org API key can manage, when it was
 	// checked.
 	Orgs []Org `json:"orgs,omitempty"`
+	// OrgKeyDenied means the Admin API took the org API key for its
+	// organization and then refused it the directory search. The key's own
+	// check passed, but no step that looks users up can run with it, so
+	// login does not store it. A key created with scopes can be like this.
+	OrgKeyDenied bool `json:"-"`
 	// Operator is the operator's account, when the org admin check found it.
 	// The confirmation before apply records it.
 	Operator *Account `json:"operator,omitempty"`
@@ -333,21 +338,47 @@ func (r *run) orgKey() (Status, string) {
 		return Missing, missing(credentials.OrgAPIKey)
 	}
 	orgs, err := r.c.Admin.Orgs(r.ctx)
+	// A key that may not list organizations may still read the one that was
+	// set, so a refused list fails the key only when there is none to read.
+	listDenied := errors.Is(err, httperr.ErrForbidden)
 	switch {
 	case errors.Is(err, httperr.ErrUnauthorized):
 		return Failed, "the Admin API rejected the key"
-	case errors.Is(err, httperr.ErrForbidden):
-		return Failed, "the Admin API does not allow this key to list its organizations"
+	case listDenied && r.in.OrgID == "":
+		return Failed, "the Admin API does not allow this key to list its organizations: pass --org-id to check the key against one"
+	case listDenied:
+		orgs = nil
 	case err != nil:
 		return notChecked(err)
 	}
 	r.report.Orgs = orgs
-	if r.in.OrgID == "" {
+	switch {
+	case r.in.OrgID == "" && len(orgs) == 0:
+		// There is nothing to choose from, so login cannot find the
+		// organization either: only the operator can name it.
+		return Missing, "the Admin API accepted the key, but listed no organization for it, as it does for a key with scopes: pass --org-id"
+	case r.in.OrgID == "":
 		return Missing, "the key works, but no organization is set: run 'jsm-ops-migrator login', or pass --org-id"
+	case slices.ContainsFunc(orgs, func(o Org) bool { return o.ID == r.in.OrgID }):
+		return OK, "works for organization " + r.in.OrgID + r.source(credentials.OrgAPIKey)
 	}
-	if !slices.ContainsFunc(orgs, func(o Org) bool { return o.ID == r.in.OrgID }) {
+	// The list is not the last word: the Admin API lists nothing for a key
+	// created with scopes, but lets it read its own organization by ID.
+	org, err := r.c.Admin.Org(r.ctx, r.in.OrgID)
+	switch {
+	case errors.Is(err, httperr.ErrUnauthorized):
+		return Failed, "the Admin API rejected the key"
+	case errors.Is(err, httperr.ErrForbidden), errors.Is(err, httperr.ErrNotFound):
 		return Failed, "the key cannot manage organization " + r.in.OrgID
+	case errors.Is(err, httperr.ErrRefused):
+		// The ID was never sent, so this says nothing about the key. It is
+		// the operator's input that is wrong, and running again cannot
+		// change that, so it is a failure and not a check that could not run.
+		return Failed, r.in.OrgID + " cannot be an organization ID: give the ID after /o/ in the organization's address in https://admin.atlassian.com"
+	case err != nil:
+		return notChecked(err)
 	}
+	r.report.Orgs = append(r.report.Orgs, org)
 	return OK, "works for organization " + r.in.OrgID + r.source(credentials.OrgAPIKey)
 }
 
@@ -366,6 +397,7 @@ func (r *run) orgAdmin() (Status, string) {
 	case errors.Is(err, httperr.ErrNotFound):
 		return Failed, "the Atlassian account is not in organization " + r.in.OrgID
 	case errors.Is(err, httperr.ErrUnauthorized), errors.Is(err, httperr.ErrForbidden):
+		r.report.OrgKeyDenied = true
 		return Failed, "the org API key may not search the organization's users"
 	case err != nil:
 		return notChecked(err)
