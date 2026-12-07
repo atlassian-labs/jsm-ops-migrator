@@ -857,6 +857,9 @@ func reviewItems(p review.Plan, d review.Diff, users []string) []tui.PlanItem {
 			all = append(all, what+" "+strings.Join(names, ", "))
 			capped = capped || len(names) > maxNamed
 		}
+		for _, line := range it.Details {
+			item.SummaryDetails = append(item.SummaryDetails, messages.Clean(line))
+		}
 		switch {
 		case it.JSM == nil:
 		case it.Action == review.Map:
@@ -865,9 +868,16 @@ func reviewItems(p review.Plan, d review.Diff, users []string) []tui.PlanItem {
 			say("Changes JSM %s", messages.OneLine(it.JSM.String()))
 		}
 		if len(it.Payload) > 0 {
-			// As plan.json holds it: apply sends what it says, so it is
-			// shown as it is, on one line.
-			say("Sends: %s", messages.OneLine(string(it.Payload)))
+			switch {
+			case it.Action == review.Update && it.JSM != nil && it.JSM.Type == "notification_rule":
+				// Even older plans store the proposal name. Apply reads the current
+				// JSM name after checking the reviewed rule's fingerprint.
+				say("Sends: the current JSM rule name with the reviewed update.")
+			case it.PagerDuty != nil && it.PagerDuty.Type == "notification_rule":
+				say("Stored rule plan: %s", messages.OneLine(string(it.Payload)))
+			default:
+				say("Sends: %s", messages.OneLine(string(it.Payload)))
+			}
 		}
 		switch {
 		case it.ApprovalFor != "":
@@ -974,6 +984,9 @@ func reviewMessages(p review.Plan, d review.Diff, reasons map[string]string) []t
 func reviewChanges(d review.Diff) []tui.PlanChange {
 	var out []tui.PlanChange
 	item := func(kind string, it review.Item, details []string) {
+		for _, line := range it.Details {
+			details = append(details, messages.Clean(line))
+		}
 		out = append(out, tui.PlanChange{Kind: kind, What: messages.OneLine(it.Key), Is: messages.OneLine(string(it.Action)),
 			Text: messages.Clean(it.Summary), Details: details})
 	}

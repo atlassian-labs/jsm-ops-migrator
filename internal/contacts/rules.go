@@ -219,19 +219,20 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 		if err != nil {
 			return nil, err
 		}
-		details := make([]string, 0, len(op.Steps))
-		for _, step := range op.Steps {
-			details = append(details, fmt.Sprintf("%s %s after %d min", step.Method, step.Contact, step.Minutes))
-		}
-		summary := fmt.Sprintf("Create disabled rule %s (%s). Steps: %s.", op.Name, op.Event, strings.Join(details, ", "))
-		if action == review.Update {
-			summary = fmt.Sprintf("Replace the steps in %s with %s at activation, keeping handoff delivery enabled.", op.Name, strings.Join(details, ", "))
-		}
-		if op.Order != nil {
-			summary += fmt.Sprintf(" Order %d.", *op.Order)
-		}
-		if len(op.Times) > 0 {
-			summary += " Reminder times: " + strings.Join(op.Times, ", ") + "."
+		var summary string
+		var details []string
+		if op.Change == "free-handoff" {
+			summary = "At activation, replace delivery on " + op.Name + " and enable the rule. Every listed contact receives each reminder."
+			details = op.handoffReminders()
+		} else {
+			var steps []string
+			for _, step := range op.Steps {
+				steps = append(steps, fmt.Sprintf("%s after %d min", step.label(), step.Minutes))
+			}
+			summary = strings.Join(steps, ", ") + "."
+			if len(op.Times) > 0 {
+				summary += " Reminder times: " + strings.Join(op.Times, ", ") + "."
+			}
 		}
 		if len(notes[slug]) > 0 {
 			summary += " " + strings.Join(notes[slug], " ")
@@ -239,7 +240,7 @@ func planRuleGroups(u identity, src sourceInventory, dst targetInventory, tier s
 		if slug == "low" {
 			summary += " Review the priority condition on High urgency before cutover."
 		}
-		items = append(items, review.Item{Key: key, Action: action, JSM: target, Summary: summary, Payload: raw,
+		items = append(items, review.Item{Key: key, Action: action, JSM: target, Summary: summary, Details: details, Payload: raw,
 			PagerDuty: &review.Ref{Type: notificationRuleType, ID: u.source + "/" + slug}, DependsOn: slices.Clone(prior)})
 		prior = append(prior, key)
 	}

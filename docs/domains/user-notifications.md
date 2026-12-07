@@ -58,7 +58,7 @@ Open **Items** in the staging review, or read the same proposals in `plan.md`.
 
 **Paid tiers.** Review the contact and delay of each High urgency and Low urgency step. For handoffs, the planner rounds the PagerDuty advance to the nearest supported time before the shift starts or ends (just before, 15 minutes, one hour or one day). The plan shows the original time when it rounds. Reminders for the same event, contact and rounded time share a rule. Apply this staging version, then check in JSM that the new rules are disabled.
 
-**Free.** Read the proposed contacts and times for each existing Schedule Start or Schedule End default. Every contact listed for an event receives **every** selected reminder for that event. For example, suppose PagerDuty sends an email one hour before shift start and an SMS 20 minutes before. JSM would send both email and SMS at one hour and again at 15 minutes. If that delivery pattern is acceptable, continue to the activation plan. The preview leaves current handoff delivery in place.
+**Free.** Select the Schedule Start or Schedule End item in `review`, or open `plan.md`. Both the preview and the activation plan list each reminder with all the contacts that receive it. For example, suppose PagerDuty sends an email one hour before shift start and an SMS 20 minutes before. JSM would send both email and SMS at one hour and again at 15 minutes. If that delivery pattern is acceptable, continue to the activation plan. The preview leaves current handoff delivery in place.
 
 ### Keep JSM edits or restage from PagerDuty
 
@@ -67,7 +67,7 @@ On paid tiers, you can edit a staged rule in JSM while it is disabled. Choose th
 | What you want | Next plan |
 | --- | --- |
 | Keep the JSM delivery steps, such as a push step the responder added after setting up the mobile app | Generate the activation plan. It uses the staged rule’s current JSM steps, name and conditions. |
-| Use the steps or reminders from PagerDuty | Generate a fresh staging plan. Review the current and proposed delivery side by side. Applying it replaces delivery on the disabled rule and keeps its current JSM name and conditions. |
+| Use the steps or reminders from PagerDuty | Generate a fresh staging plan. Select the rule in `review` to see which steps are added, removed or retimed and the proposed delivery order. Applying it replaces delivery on the disabled rule and preserves its current JSM name, conditions and rule order. |
 | Recover a deleted staged rule | Generate a fresh staging plan and review the proposed disabled replacement. |
 
 Restaging skips a rule whose delivery already matches. If an active rule has different delivery settings, the plan asks you to review it in JSM.
