@@ -55,7 +55,8 @@ type Admin interface {
 	// Org reads one organization by its ID (GET /admin/v1/orgs/<orgId>),
 	// which a key with scopes can do where it cannot list. It returns an
 	// error wrapping httperr.ErrForbidden or httperr.ErrNotFound when the
-	// key may not read the organization.
+	// key may not read the organization, and httperr.ErrRefused, without
+	// sending anything, when orgID cannot be an ID.
 	Org(ctx context.Context, orgID string) (Org, error)
 	// FindUser looks the operator's account up in the organization by its
 	// email, with the Admin API user search. It returns an error wrapping
