@@ -219,10 +219,11 @@ func (s *Step) planRules(u identity, src sourceInventory, dst targetInventory, m
 			rows[i].Details = v.stepChanges(op.Steps, dst)
 			rows[i].Details = append(rows[i].Details, v.deliverySummary(dst), "Proposed steps: "+row.Summary)
 		} else {
-			rows[i].Summary = fmt.Sprintf("Create disabled rule %s (%s). Steps: %s", op.Name, op.Event, row.Summary)
+			summary := fmt.Sprintf("Create disabled rule %s (%s).", op.Name, op.Event)
 			if op.Order != nil {
-				rows[i].Summary += fmt.Sprintf(" Order %d.", *op.Order)
+				summary += fmt.Sprintf(" Order %d.", *op.Order)
 			}
+			rows[i].Summary = summary + " Steps: " + row.Summary
 			rows[i].DependsOn = slices.Clone(prior)
 			if recorded {
 				rows[i].Summary = "Re-create the missing staged rule. " + rows[i].Summary

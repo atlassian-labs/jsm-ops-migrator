@@ -132,7 +132,7 @@ The lists show a page at a time, with the details of the entry under the cursor 
 | `d` | Show the entry under the cursor in full, a line or a page at a time: everything the item sends, waits for and is waited for by. `esc` goes back to the list. |
 | `a` | On a warning, type why it is acceptable and press `enter`. The reason goes into the plan's `acceptance-template.yaml`, which `apply` reads, so `apply` does not ask for it again. Press `a` again to change it. |
 | `f` | Narrow the items to those that make a call, then to those new or changed. Narrow the messages to one class at a time. |
-| `/` | Search the item keys, actions and summaries. Search for nothing to show every item again. |
+| `/` | Search item keys, actions, summaries and delivery details, including contact IDs and reminder times. Clear the search to show every item again. |
 | `r` | On the Overview, plan again. A form asks with which settings first, and the new plan ends in its own review. |
 | `q` | Leave. The screen asks first when a user decision is not saved. |
 

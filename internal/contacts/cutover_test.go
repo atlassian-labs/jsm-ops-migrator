@@ -365,7 +365,7 @@ func TestRestageAndActivateEditedRule(t *testing.T) {
 	rules = append(rules, old)
 	restage := itemFor(t, plan(rules), "notification-rule/high", review.Update)
 	details := strings.Join(restage.Details, " ")
-	for _, detail := range []string{"Retimed email C1 from 0 min to 5 min.", "Removed JSM push contact after 0 min.", "Proposed steps: email C1 after 5 min."} {
+	for _, detail := range []string{"Current steps: email primary after 0 min", "Retimed email primary from 0 min to 5 min.", "Removed JSM push contact after 0 min.", "Proposed steps: email primary after 5 min."} {
 		if !strings.Contains(details, detail) {
 			t.Fatalf("restaging preview omits %q: %s", detail, details)
 		}
@@ -425,9 +425,28 @@ func TestRestageDiffMatchesRepeatedContactsAndProtectsLegacyDeviceIDs(t *testing
 		{Target: "primary", Contact: "CE", Method: "email", Minutes: 9},
 		{Target: "mobile", Contact: "CS", Method: "sms", Minutes: 10},
 	}
-	want := []string{"Retimed email CE from 2 min to 9 min.", "Added SMS CS after 10 min.", "Removed JSM contact after 3 min."}
+	want := []string{"Retimed email primary from 2 min to 9 min.", "Added SMS mobile after 10 min.", "Removed JSM contact after 3 min."}
 	if got := old.stepChanges(proposed, targetInventory{}); !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestRestageReportsOrderOnlyChange(t *testing.T) {
+	old := ruleView{Event: "create-alert", AllStepsEnabled: true, Steps: []deliveryStep{
+		{Target: "mobile", Minutes: 5}, {Target: "primary", Minutes: 5}, {Target: "primary", Minutes: 5},
+	}}
+	op := ruleWrite{Event: old.Event, Steps: []ruleStep{
+		{Target: "primary", Minutes: 5}, {Target: "primary", Minutes: 5}, {Target: "mobile", Minutes: 5},
+	}}
+	if op.matchesDelivery(old) {
+		t.Fatal("restaging skipped a change in delivery order")
+	}
+	if got := old.stepChanges(op.Steps, targetInventory{}); !slices.Equal(got, []string{"Reorder the existing delivery steps to match the proposed sequence."}) {
+		t.Fatalf("order-only changes: %v", got)
+	}
+	old.Steps[0], old.Steps[2] = old.Steps[2], old.Steps[0]
+	if got := old.stepChanges(op.Steps, targetInventory{}); !op.matchesDelivery(old) || len(got) != 0 {
+		t.Fatalf("identical sequence with repeated steps: %v", got)
 	}
 }
 
@@ -463,8 +482,8 @@ func TestFreeHandoffRecipientsInPreviewAndActivation(t *testing.T) {
 		plan := run.Planned{Items: rows}
 		start := itemFor(t, plan, "notification-rule/schedule-start", action)
 		end := itemFor(t, plan, "notification-rule/schedule-end", action)
-		if !slices.Equal(start.Details, []string{"1 hour before shift start — email C1, SMS CS", "15 minutes before shift start — email C1, SMS CS"}) ||
-			!slices.Equal(end.Details, []string{"1 hour before shift end — email C1", "Just before shift end — email C1"}) ||
+		if !slices.Equal(start.Details, []string{"1 hour before shift start — email primary, SMS mobile", "15 minutes before shift start — email primary, SMS mobile"}) ||
+			!slices.Equal(end.Details, []string{"1 hour before shift end — email primary", "Just before shift end — email primary"}) ||
 			!strings.Contains(start.Summary, "rounded from 20 minutes to 15") {
 			t.Fatalf("activate %t: start %+v, end %+v", activate, start, end)
 		}
