@@ -40,7 +40,8 @@ const (
 
 // scopedOrgKeyEnv, set to "1", makes the fake organization answer the org API
 // key as one created with scopes: its list of organizations is empty, and
-// org-1 is still read by its ID.
+// org-1 is still read by its ID. Set to "list-denied", the list is refused
+// with a 403 instead.
 const scopedOrgKeyEnv = "JSM_OPS_MIGRATOR_TEST_SCOPED_ORG_KEY"
 
 // The scripts in testdata/script run the real binary: run is registered as
@@ -108,6 +109,9 @@ func healthyAPIs() httpx.Config {
 		listed = []any{}
 	}
 	site.List(http.MethodGet, site.AdminPath("/v1/orgs"), "data", listed)
+	if os.Getenv(scopedOrgKeyEnv) == "list-denied" {
+		site.Answer(http.MethodGet, site.AdminPath("/v1/orgs"), http.StatusForbidden, map[string]any{"code": 403, "message": "Forbidden"})
+	}
 	site.Answer(http.MethodGet, site.AdminPath("/v1/orgs/org-1"), http.StatusOK, map[string]any{"data": org})
 	otherSiteID := "other-site"
 	if os.Getenv("TEST_ACCESS_PHASE") == "changed" {

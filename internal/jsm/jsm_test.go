@@ -251,6 +251,49 @@ func TestTheOrgKeyCheckFailsForAnOrganizationAKeyWithScopesCannotRead(t *testing
 	}
 }
 
+// A key the Admin API refuses the list may still read the organization that
+// was set, so a refused list does not end the check.
+func TestTheOrgKeyCheckReadsTheOrganizationWhenTheListIsForbidden(t *testing.T) {
+	f, c := scopedKey(t)
+	f.Answer(http.MethodGet, f.AdminPath("/v1/orgs"), http.StatusForbidden, map[string]any{"code": 403, "message": "Forbidden"})
+	check, report := orgKeyCheck(t, c, "org-1")
+	if check.Status != preflight.OK || !strings.Contains(check.Detail, "works for organization org-1") {
+		t.Errorf("check %s %q", check.Status, check.Detail)
+	}
+	if len(report.Orgs) != 1 || report.Orgs[0] != (preflight.Org{ID: "org-1", Name: "Acme"}) {
+		t.Errorf("orgs %+v", report.Orgs)
+	}
+
+	// Refused both, the key fails for that organization.
+	f.Answer(http.MethodGet, f.AdminPath("/v1/orgs/org-1"), http.StatusForbidden, map[string]any{"code": 403, "message": "Forbidden"})
+	if check, _ := orgKeyCheck(t, c, "org-1"); check.Status != preflight.Failed || check.Detail != "the key cannot manage organization org-1" {
+		t.Errorf("list and organization forbidden: check %s %q", check.Status, check.Detail)
+	}
+
+	// With no organization set there is nothing to read.
+	before := len(f.Requests())
+	check, _ = orgKeyCheck(t, c, "")
+	if check.Status != preflight.Failed || !strings.Contains(check.Detail, "pass --org-id") {
+		t.Errorf("no organization: check %s %q", check.Status, check.Detail)
+	}
+	if n := len(f.Requests()) - before; n != 1 {
+		t.Errorf("no organization: %d requests, want only the list", n)
+	}
+}
+
+// An ID that is not one path segment is never sent, and the check says the
+// ID is wrong instead of that it could not run.
+func TestTheOrgKeyCheckFailsForAnIDThatCannotBeOne(t *testing.T) {
+	f, c := scopedKey(t)
+	check, _ := orgKeyCheck(t, c, "org-1/users")
+	if check.Status != preflight.Failed || !strings.Contains(check.Detail, "org-1/users cannot be an organization ID") {
+		t.Errorf("check %s %q", check.Status, check.Detail)
+	}
+	if n := len(f.Requests()); n != 1 {
+		t.Errorf("%d requests, want only the list", n)
+	}
+}
+
 // Nothing names the organization of a key with scopes but the operator.
 func TestTheOrgKeyCheckAsksForTheOrganizationOfAKeyWithScopes(t *testing.T) {
 	f, c := scopedKey(t)
