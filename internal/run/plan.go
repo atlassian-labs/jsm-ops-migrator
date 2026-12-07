@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +37,29 @@ type PlanVersion struct {
 	Dir string
 	// Plan is the plan, read from state.db's sealed copy of plan.json.
 	Plan review.Plan
+	// MadeWith is what the version was made with, or nil for one made
+	// before plans recorded it.
+	MadeWith *PlanSettings
+}
+
+// PlanSettings are what a plan is made with: the settings an operator
+// gives plan as flags, in config.yaml or in the environment. They are kept
+// with the version, so that a new plan asked for from its review repeats
+// it, and does not take what the workspace happens to be set to that day.
+type PlanSettings struct {
+	// UserProvisioning says who grants JSM access: "", "non-scim" or
+	// "scim".
+	UserProvisioning string `json:"user_provisioning"`
+	// IncludeStakeholders are the PagerDuty IDs of the stakeholders that
+	// were planned access for, separated by commas.
+	IncludeStakeholders string `json:"include_stakeholders"`
+	// Only is the one side that was read again, "pagerduty" or "jsm", and
+	// empty where both were.
+	Only string `json:"only"`
+	// Kind is the plan that was made, as the flag of plan that asks for it
+	// is named: empty for the migration, and "contacts",
+	// "notification-rules" or "activate-notification-rules".
+	Kind string `json:"kind"`
 }
 
 // PlanResult is what Plan made.
@@ -117,6 +141,19 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		if err := e.selectVersion(ctx, latest.Version); err != nil {
 			return PlanResult{}, err
 		}
+		// The version stays, and what it was last made with is this plan's:
+		// the same plan came of it.
+		if e.Settings != nil {
+			made, err := e.sealedSettings(latest.Version)
+			if err != nil {
+				return PlanResult{}, err
+			}
+			if _, err := e.Store.DB().ExecContext(ctx, `UPDATE plan_versions SET made_with = ? WHERE version = ?`, made, latest.Version); err != nil {
+				return PlanResult{}, err
+			}
+			settings := *e.Settings
+			latest.MadeWith = &settings
+		}
 		return PlanResult{Version: latest, Unchanged: true}, nil
 	}
 
@@ -139,6 +176,10 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 	if err != nil {
 		return PlanResult{}, err
 	}
+	made, err := e.sealedSettings(p.Version)
+	if err != nil {
+		return PlanResult{}, err
+	}
 	sum := review.Summarize(p)
 	v := &PlanVersion{
 		Version: p.Version, Hash: hash, ContentHash: content, CreatedAt: p.CreatedAt,
@@ -147,9 +188,9 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 		Dir: review.PlanDir(p.Version), Plan: p,
 	}
 	_, err = e.Store.DB().ExecContext(ctx, `INSERT INTO plan_versions(version, hash, content_hash, created_at,
-		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review, contact_preview, contact_plan, last_selected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(max(last_selected), 0) + 1 FROM plan_versions))`,
+		pagerduty_read, jsm_read, calls, blockers, warnings, dir, plan, requires_mapping_review, contact_preview, contact_plan, made_with, last_selected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(max(last_selected), 0) + 1 FROM plan_versions))`,
 		v.Version, v.Hash, v.ContentHash, formatTime(v.CreatedAt), v.PagerDutyRead, v.JSMRead,
-		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings(), p.ContactPreview, e.ContactPlan)
+		v.Calls, v.Blockers, v.Warnings, filepath.ToSlash(v.Dir), sealed, p.HasUserMappings(), p.ContactPreview, e.ContactPlan, made)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -293,6 +334,23 @@ func planRef(version int) store.FieldRef {
 	return store.FieldRef{Table: "plan_versions", Item: "v" + strconv.Itoa(version), Column: "plan"}
 }
 
+func settingsRef(version int) store.FieldRef {
+	return store.FieldRef{Table: "plan_versions", Item: "v" + strconv.Itoa(version), Column: "made_with"}
+}
+
+// sealedSettings is what this invocation plans with, sealed for the
+// version it is recorded with, or nil where the engine was given none.
+func (e *Engine) sealedSettings(version int) ([]byte, error) {
+	if e.Settings == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(e.Settings)
+	if err != nil {
+		return nil, err
+	}
+	return e.Store.Cipher().Seal(settingsRef(version), data)
+}
+
 // Latest returns the plan most recently presented to the operator.
 func (e *Engine) Latest(ctx context.Context) (*PlanVersion, error) {
 	return e.findVersion(ctx, `SELECT version FROM plan_versions ORDER BY last_selected DESC, version DESC LIMIT 1`)
@@ -340,10 +398,10 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	v := &PlanVersion{Version: version}
 	var created, dir string
 	var pd, jsm sql.NullInt64
-	var sealed []byte
+	var sealed, made []byte
 	err := e.Store.DB().QueryRowContext(ctx, `SELECT hash, content_hash, created_at, pagerduty_read, jsm_read,
-		calls, blockers, warnings, dir, plan, requires_mapping_review IS NULL, contact_preview, contact_plan FROM plan_versions WHERE version = ?`, version).
-		Scan(&v.Hash, &v.ContentHash, &created, &pd, &jsm, &v.Calls, &v.Blockers, &v.Warnings, &dir, &sealed, &v.LegacyMappingExport, &v.ContactPreview, &v.ContactPlan)
+		calls, blockers, warnings, dir, plan, requires_mapping_review IS NULL, contact_preview, contact_plan, made_with FROM plan_versions WHERE version = ?`, version).
+		Scan(&v.Hash, &v.ContentHash, &created, &pd, &jsm, &v.Calls, &v.Blockers, &v.Warnings, &dir, &sealed, &v.LegacyMappingExport, &v.ContactPreview, &v.ContactPlan, &made)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("plan v%d: %w", version, ErrNoVersion)
 	}
@@ -364,6 +422,16 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	if v.Plan, err = review.Decode(data); err != nil {
 		return nil, fmt.Errorf("plan v%d: %w", version, err)
 	}
+	if len(made) > 0 {
+		data, err := e.Store.Cipher().Open(settingsRef(version), made)
+		if err != nil {
+			return nil, err
+		}
+		v.MadeWith = &PlanSettings{}
+		if err := json.Unmarshal(data, v.MadeWith); err != nil {
+			return nil, fmt.Errorf("plan v%d: what it was made with: %w", version, err)
+		}
+	}
 	// Earlier contact builds did not persist a preview flag. Calls alone
 	// cannot distinguish a read-only preview from a map-only plan.
 	if v.ContactPlan && !v.ContactPreview && v.Calls == 0 && !review.HasContactActions(v.Plan.Items) {
@@ -372,10 +440,19 @@ func (e *Engine) Version(ctx context.Context, version int) (*PlanVersion, error)
 	return v, nil
 }
 
-// Blocked is the error for a plan version with blockers: exit code 3.
-func (v *PlanVersion) Blocked() error {
-	return messages.Blocked(fmt.Errorf("plan v%d has %s to fix first; see %s",
-		v.Version, messages.Quantity(v.Blockers, messages.Blocker), filepath.Join(store.ArtifactsDir, v.Dir, review.RiskQueueFile)))
+// Blocked is the error for a plan version with blockers: exit code 3. It
+// names the two places that show them: the review, for an operator at a
+// terminal, and the version's risk queue, for everyone else. The review is
+// named with the version: by itself it opens the plan shown last, which
+// after plan --contacts is another.
+func (e *Engine) Blocked(v *PlanVersion) error {
+	them := "them"
+	if v.Blockers == 1 {
+		them = "it"
+	}
+	return messages.Blocked(fmt.Errorf("plan v%d has %s to fix first; '%s' shows %s, and so does %s",
+		v.Version, messages.Quantity(v.Blockers, messages.Blocker), e.command(fmt.Sprintf("review --version %d", v.Version)), them,
+		filepath.Join(store.ArtifactsDir, v.Dir, review.RiskQueueFile)))
 }
 
 func (e *Engine) mappings(ctx context.Context) (Mappings, error) {

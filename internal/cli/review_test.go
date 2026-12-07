@@ -29,9 +29,9 @@ import (
 // with.
 func shownPlans(s *loginSetup) *[]tui.PlanReview {
 	shown := &[]tui.PlanReview{}
-	s.reviewPlan = func(_ context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(_ context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		*shown = append(*shown, r)
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	return shown
 }
@@ -41,7 +41,7 @@ func shownPlans(s *loginSetup) *[]tui.PlanReview {
 func reviewOf(t *testing.T, s *loginSetup, args ...string) tui.PlanReview {
 	t.Helper()
 	// Whoever stood at the screen before stands there again afterwards.
-	defer func(before func(context.Context, io.Reader, io.Writer, bool, tui.PlanReview) error) {
+	defer func(before func(context.Context, io.Reader, io.Writer, bool, tui.PlanReview) (tui.PlanOutcome, error)) {
 		s.reviewPlan = before
 	}(s.reviewPlan)
 	shown := shownPlans(s)
@@ -61,7 +61,6 @@ func TestReviewShowsTheLatestPlan(t *testing.T) {
 	want := tui.PlanReview{
 		Title:  "Plan v1 • acme.atlassian.net",
 		Made:   "Made 27 Oct 2026 09:00 UTC from the PagerDuty read of 09:00 (complete) and the JSM read of 09:00 (complete).",
-		Apply:  "jsm-ops-migrator apply --version 1",
 		Counts: [][]string{{"Step", "create", "update", "map", "skip", "manual", "verify"}, {"teams", "2", "0", "0", "0", "0", "0"}},
 		Items: []tui.PlanItem{
 			{Key: "teams/PT1", Action: "create", Summary: "Create Platform", Calls: true, Details: []string{"Warning member_dropped: Casey is not migrated."}},
@@ -256,7 +255,7 @@ func TestReviewSavesTheUserMappingsFromItsScreen(t *testing.T) {
 		t.Errorf("the receipt: %+v", a)
 	}
 	// With the mappings saved, the next step is apply.
-	if !strings.Contains(r.stdout, "then run 'jsm-ops-migrator apply'") {
+	if !strings.Contains(r.stdout, "run 'jsm-ops-migrator apply' to apply plan v1") {
 		t.Errorf("the next step after the review:\n%s", r.stdout)
 	}
 
@@ -366,7 +365,7 @@ func TestReviewSaysWhatItCannotShow(t *testing.T) {
 // onScreen stands the real review screen in for the operator of s, with
 // these keys typed and then q, which waits for a save under way.
 func onScreen(s *loginSetup, keys string) {
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, out io.Writer, color bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		return tui.ReviewPlan(ctx, strings.NewReader(keys+"q"), out, color, r)
@@ -422,7 +421,7 @@ func TestAReasonSavedFromTheReviewNeverKeepsACredential(t *testing.T) {
 	s.terminal = true
 	var saved []string
 	var errs []error
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		for _, c := range [][2]string{
 			{"teams/PT1/member_dropped", "approved with " + token + "\nby the owner"},
 			{"teams/PT1/member_dropped", " \t "},
@@ -431,7 +430,7 @@ func TestAReasonSavedFromTheReviewNeverKeepsACredential(t *testing.T) {
 			reasons, err := r.Accept(ctx, c[0], c[1])
 			saved, errs = append(saved, reasons[c[0]]), append(errs, err)
 		}
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	r := s.run("review")
 	// The last save is the one that counts for how the command ends.
@@ -490,11 +489,11 @@ func TestAnAcceptedWarningDoesNotHideUsersThatWereNotSaved(t *testing.T) {
 	s, _ := planned(t)
 	s.terminal = true
 	var errs []error
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		_, bad := r.Accept(ctx, "teams/PT1/member_dropped", " ")
 		_, good := r.Accept(ctx, "teams/PT1/member_dropped", "known")
 		errs = append(errs, bad, good)
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	if r := s.run("review"); r.code != ExitOK || errs[0] == nil || errs[1] != nil {
 		t.Errorf("a reason refused, then one saved: exit %d, errors %v, %s", r.code, errs, r.stderr)
@@ -518,7 +517,7 @@ func TestAnAcceptedWarningDoesNotHideUsersThatWereNotSaved(t *testing.T) {
 	m.apis.ActiveOrgAdmin = false
 	m.terminal = true
 	var notSaved, notAccepted error
-	m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		choices := make([]tui.ReviewChoice, len(r.Users.Users))
 		for i := range choices {
 			choices[i] = tui.ReviewChoice{Decision: tui.Defer}
@@ -529,7 +528,7 @@ func TestAnAcceptedWarningDoesNotHideUsersThatWereNotSaved(t *testing.T) {
 				_, notAccepted = r.Accept(ctx, msg.ID, "seats are bought first")
 			}
 		}
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	r := m.run("review")
 	if notSaved == nil || notAccepted != nil {
@@ -555,12 +554,12 @@ func TestAContactPlansWarningIsAcceptedInTheReview(t *testing.T) {
 	var shown tui.PlanReview
 	var accepted map[string]string
 	var failed error
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		shown = r
 		if r.Accept != nil && len(r.Messages) == 1 {
 			accepted, failed = r.Accept(ctx, r.Messages[0].ID, "the rule is checked after the run")
 		}
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	if r := s.run("review"); r.code != ExitOK || shown.Preview || shown.ReadOnly != "" || failed != nil || len(accepted) != 1 {
 		t.Fatalf("exit %d, preview %v, read-only %q, accepted %q, %v, %s", r.code, shown.Preview, shown.ReadOnly, accepted, failed, r.stderr)

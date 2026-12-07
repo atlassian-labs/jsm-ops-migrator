@@ -16,7 +16,7 @@ For example, if Sam needs access, choose `scim` when an identity administrator a
 
 Use `scim` when your identity provider manages the people in scope. For a mixed directory using `non-scim`, defer managed logins and have the provider provision them. In review-only mode, an accepted decision is kept in the approval receipt. To act on it, generate and review a plan with the intended provisioning policy.
 
-For example, if the organization allows direct invitations, add the following setting to the workspace's existing `config.yaml` before running `plan`. This also supplies the policy if you return later to apply or resume the invitations.
+For example, if the organization allows direct invitations, add the following setting to the workspace's existing `config.yaml` before running `plan`. This also supplies the policy if you return later to apply or resume the invitations. In a terminal, the review writes it for you: press `r` on its Overview, choose who grants JSM access and plan again.
 
 ```yaml
 user_provisioning: non-scim

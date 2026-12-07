@@ -102,14 +102,14 @@ func newMappingSetup(t *testing.T) *mappingSetup {
 		record("gone-1", "unsure@example.com", "inactive", "cloud-1"),
 	)
 	m.steps = []engine.Step{users.Step{PD: m.account.Client(), Admin: admin.New(m.site.Client()), OrgID: "org-1", CloudID: "cloud-1"}}
-	m.reviewPlan = func(ctx context.Context, _ io.Reader, out io.Writer, color bool, r tui.PlanReview) error {
+	m.reviewPlan = func(ctx context.Context, _ io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		var users []tui.ReviewUser
 		if r.Users != nil {
 			users = r.Users.Users
 		}
 		m.seen = append(m.seen, users)
 		if len(m.keys) == 0 {
-			return errors.New("unexpected review: " + r.Title)
+			return tui.PlanOutcome{}, errors.New("unexpected review: " + r.Title)
 		}
 		keys := m.keys[0]
 		m.keys = m.keys[1:]
@@ -203,7 +203,7 @@ func TestReviewMappingsChoosesACandidateAndSaves(t *testing.T) {
 		t.Fatalf("exit %d, %s\n%s", r.code, r.stderr, r.stdout)
 	}
 	// With the mappings reviewed, the next step is apply.
-	if !strings.Contains(tui.Unstyled(r.stdout), "→ Next: review ") || !strings.Contains(r.stdout, "then run 'jsm-ops-migrator apply'") {
+	if !strings.Contains(tui.Unstyled(r.stdout), "→ Next: run 'jsm-ops-migrator apply' to apply plan v1") {
 		t.Errorf("the next step after the review:\n%s", r.stdout)
 	}
 	noLeaks(t, m.dir, r)
@@ -317,7 +317,7 @@ func TestChangedCandidatesOrEmailNeedAFreshReview(t *testing.T) {
 		t.Helper()
 		m.terminal = false
 		r := m.run("apply", "--jsm-plan", "premium", "--accept-file", m.artifact("plans", version, review.AcceptanceTemplateFile))
-		if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "needs reviewed user mappings") || !strings.Contains(r.stderr, "plan review-mappings") {
+		if r.code != ExitAwaitingInput || !strings.Contains(r.stderr, "needs reviewed user mappings") || !strings.Contains(r.stderr, "Run 'jsm-ops-migrator review --version "+strings.TrimPrefix(version, "v")+"' in a terminal") {
 			t.Fatalf("apply of %s before its review: exit %d, %s", version, r.code, r.stderr)
 		}
 		if _, err := os.Stat(m.artifact("plans", version, "mapping-approval.json")); !errors.Is(err, os.ErrNotExist) {
@@ -425,7 +425,7 @@ func TestTheMenuOffersTheReview(t *testing.T) {
 		t.Fatalf("exit %d, menu shown %d times, %s", r.code, len(operator.shown), r.stderr)
 	}
 	before, after := strings.Join(operator.shown[0], "\n"), strings.Join(operator.shown[1], "\n")
-	if !strings.Contains(before, "Plan v1 needs mapping approval\n  Choose Review to go through the user mappings here\n") || operator.selected[0] != "review" {
+	if !strings.Contains(before, "Plan v1 needs mapping approval\n  Choose Review to decide the user mappings") || operator.selected[0] != "review" {
 		t.Errorf("before the review, on %q:\n%s", operator.selected[0], before)
 	}
 	if !strings.Contains(after, "Plan v1 is ready") || !strings.HasSuffix(after, "\n\nReview finished\n  Recorded 4 mapping decisions for plan v1") || operator.selected[1] != "apply" {
@@ -572,9 +572,9 @@ func TestASCIMPlanLeavesACandidateWithoutAccessToTheIdentityProvider(t *testing.
 	}
 
 	// A decision is checked against the plan whatever screen it came from.
-	m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		_, _ = r.SaveUsers(ctx, []tui.ReviewChoice{{Decision: tui.Accept, Account: "known-1"}, {Decision: tui.Defer}, {Decision: tui.Accept, Account: "amb1"}, {Decision: tui.Defer}})
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	m.terminal = true
 	r := m.run("plan", "review-mappings")
@@ -786,8 +786,8 @@ func TestReviewMappingsChecksTheApproverFirst(t *testing.T) {
 func TestReviewMappingsWithoutUserMappings(t *testing.T) {
 	s := newLoginSetup(t)
 	s.steps = []engine.Step{&teamStep{fail: map[string]error{}, found: map[string]engine.Lookup{}}}
-	s.reviewPlan = func(context.Context, io.Reader, io.Writer, bool, tui.PlanReview) error {
-		return errors.New("unexpected review")
+	s.reviewPlan = func(context.Context, io.Reader, io.Writer, bool, tui.PlanReview) (tui.PlanOutcome, error) {
+		return tui.PlanOutcome{}, errors.New("unexpected review")
 	}
 	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
 	if r := s.run("login", "--site", "acme", "--org-id", "org-1"); r.code != ExitOK {

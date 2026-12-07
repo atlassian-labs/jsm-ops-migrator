@@ -60,6 +60,67 @@ func (p PlanSummary) ReadOnlyContactPreview(ws *store.Workspace) (bool, error) {
 	return !review.HasContactActions(plan.Items), nil
 }
 
+// What stands between a plan and apply in its acceptance file, as the
+// status tells it.
+const (
+	// AcceptanceMissing is a plan whose acceptance file is not there.
+	AcceptanceMissing = "missing"
+	// AcceptanceRefused is one whose file apply refuses whatever reasons
+	// it is completed with.
+	AcceptanceRefused = "refused"
+)
+
+// AcceptedWarnings counts the warnings of the plan that have a reason in
+// the acceptance file of its folder, as the review shows them: a file
+// apply would refuse whatever reasons it is completed with accepts none,
+// so one for another plan, one with an entry for what is no warning of the
+// plan and one with two entries for a warning count nothing. Like
+// ReadOnlyContactPreview, it needs no key: the review files are not sealed,
+// and it goes by plan.json only where that is the saved plan's. It is a
+// count for the status. Apply checks the file whole.
+func (p PlanSummary) AcceptedWarnings(ws *store.Workspace) int {
+	accepted, _ := p.acceptance(ws)
+	return accepted
+}
+
+// AcceptanceProblem says what apply would stop at in the plan's acceptance
+// file before it asks anything: AcceptanceMissing, AcceptanceRefused, or
+// nothing. Apply needs the file for a plan without a warning too, so a
+// plan is ready only with one it takes. It says nothing where it cannot
+// tell, as without the plan's own plan.json.
+func (p PlanSummary) AcceptanceProblem(ws *store.Workspace) string {
+	_, problem := p.acceptance(ws)
+	return problem
+}
+
+func (p PlanSummary) acceptance(ws *store.Workspace) (accepted int, problem string) {
+	dir := filepath.Join(ws.ArtifactsDir(), p.Dir)
+	data, err := os.ReadFile(filepath.Join(dir, review.PlanFile))
+	if err != nil || review.Hash(data) != p.hash {
+		return 0, ""
+	}
+	plan, err := review.Decode(data)
+	if err != nil {
+		return 0, ""
+	}
+	file, err := os.ReadFile(filepath.Join(dir, review.AcceptanceTemplateFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, AcceptanceMissing
+	}
+	if err != nil {
+		return 0, AcceptanceRefused
+	}
+	a, err := review.ParseAcceptance(file)
+	if err != nil {
+		return 0, AcceptanceRefused
+	}
+	reasons, err := a.Reasons(plan, p.hash)
+	if err != nil {
+		return 0, AcceptanceRefused
+	}
+	return len(reasons), ""
+}
+
 // ReadFormats names steps and the format each reads in, as a read records
 // them, for UnusableRead.
 func ReadFormats(steps []Step) string {

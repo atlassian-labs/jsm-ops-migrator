@@ -10,7 +10,7 @@ During user access verification, the CLI reads the Operations contacts endpoint 
 jsm-ops-migrator plan --contacts --workspace "$WORKSPACE"
 ```
 
-The preview reads PagerDuty and the mapped users’ JSM contacts and rules. Open `plan.md` in the printed directory to see which contacts can be reused or added and which notification rules can migrate. Contact rows identify the method and PagerDuty ID. Destinations and device details stay private. A failed user read produces a blocker and leaves the other users’ results available for review.
+The preview reads PagerDuty and the mapped users’ JSM contacts and rules. In a terminal it ends in the review of what it proposes, and `jsm-ops-migrator review` opens that again: its Items show which contacts can be reused or added and which notification rules can migrate. Without a terminal, `plan.md` in the printed directory holds the same. Contact rows identify the method and PagerDuty ID. Destinations and device details stay private. A failed user read produces a blocker and leaves the other users’ results available for review.
 
 To refresh one side, add `--only pagerduty` or `--only jsm`. The current `--jsm-plan` determines which rules and contact methods the preview proposes, including when it reuses a saved JSM read. Planning reads both accounts without changing them. If every row is marked manual or skipped, the CLI reports a read-only preview.
 

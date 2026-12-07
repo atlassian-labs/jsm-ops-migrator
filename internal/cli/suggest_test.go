@@ -59,7 +59,7 @@ func TestSuggestedCommandsNameTheWorkspaceFlag(t *testing.T) {
 	}
 	s.terminal = true
 	r := run("plan", "--jsm-plan", "premium")
-	if want := "\n→ Next: review " + displayPath(s.artifact("plans", "v1", "plan.md")) + ", then run '" + tool + "apply'\n"; r.code != ExitOK || !strings.HasSuffix(tui.Unstyled(r.stdout), want) {
+	if want := "\n→ Next: run '" + tool + "review' to accept the 1 warning of plan v1, then run '" + tool + "apply'\n"; r.code != ExitOK || !strings.HasSuffix(tui.Unstyled(r.stdout), want) {
 		t.Fatalf("a plan in a terminal: exit %d, %q\n%s", r.code, r.stderr, r.stdout)
 	}
 	s.terminal = false
@@ -138,11 +138,11 @@ func TestMenuNamesTheWorkspaceFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := Options{DescribeWorkspace: func(_ context.Context, _ *store.Workspace, _ Config, s *MenuState) {
-		s.Plan = &PlanStatus{Version: 1, NeedsMappingApproval: true, Dir: filepath.Join(dir, "artifacts", "plans", "v1")}
+		s.Plan = &PlanStatus{Version: 1, ContactPreview: true, Blockers: 1, Dir: filepath.Join(dir, "artifacts", "plans", "v1")}
 	}}
 	m := &scriptedMenu{}
 	runMenuSession(t, stubBodies(), opts, m, "--workspace", dir)
-	want := `run 'jsm-ops-migrator --workspace "` + dir + `" plan approve-mappings'`
+	want := `refresh it with 'jsm-ops-migrator --workspace "` + dir + `" plan --contacts'`
 	if len(m.shown) != 1 || !strings.Contains(strings.Join(m.shown[0], "\n"), want) {
 		t.Errorf("shown %q, want %q", m.shown, want)
 	}
@@ -262,21 +262,20 @@ func TestHintLine(t *testing.T) {
 	}
 }
 
-// The hint for a plan whose mappings need a review names two commands. Where
-// it wraps, each has a line of its own.
+// The hint for a plan with warnings to accept names two commands. Where it
+// wraps, each has a line of its own.
 func TestTheHintForAReviewKeepsBothItsCommandsWhole(t *testing.T) {
 	look := tui.NewTheme(true, false)
 	s := MenuState{Exists: true, Site: "acme.atlassian.net", Workspace: "/c d/w",
-		Plan: &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}}
+		Plan: &PlanStatus{Version: 3, Warnings: 2, Dir: "/c d/w/artifacts/plans/v3"}}
 	_, hint := nextStep(s)
-	review := `jsm-ops-migrator --workspace "/c d/w" plan review-mappings`
-	approve := `jsm-ops-migrator --workspace "/c d/w" plan approve-mappings`
-	if got := suggested(hint, s.Workspace); !slices.Equal(got, []string{review, approve}) {
+	review := `jsm-ops-migrator --workspace "/c d/w" review`
+	apply := `jsm-ops-migrator --workspace "/c d/w" apply`
+	if got := suggested(hint, s.Workspace); !slices.Equal(got, []string{review, apply}) {
 		t.Fatalf("the commands of %q: %q", hint, got)
 	}
-	want := "→ Next: run\n    " + review + "\n  to review the user mappings here, or edit " +
-		displayPath("/c d/w/artifacts/plans/v3/mapping.csv") + " and run\n    " + approve
-	if got := hintLine(look, hint, s.Workspace, 120); got != want {
+	want := "→ Next: run\n    " + review + "\n  to accept the 2 warnings of plan v3, then run\n    " + apply
+	if got := hintLine(look, hint, s.Workspace, 60); got != want {
 		t.Errorf("120 columns: got %q, want %q", got, want)
 	}
 	if got, want := hintLine(look, hint, s.Workspace, 0), "→ Next: "+hint; got != want {

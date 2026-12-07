@@ -99,8 +99,19 @@ type reviewSession struct {
 	accepted map[string]bool
 	// refused is why apply would refuse that file as the review last read
 	// it, whatever reasons it is completed with. Such a file accepts no
-	// warning, and a reason saved here writes it anew.
-	refused string
+	// warning, and a reason saved here writes it anew. missing says the
+	// file was not there, which apply stops at too, and restored that the
+	// review wrote it anew without a reason to save.
+	refused           string
+	missing, restored bool
+	// summary is what the command that opened the review has for the menu
+	// already, as plan has its counts. What was saved here comes after it.
+	// A command that has one ends as it would without the review: a save
+	// that failed there is said, and is not that command's error.
+	summary []string
+	// form is what the form for a new plan started from: what this run
+	// would plan with, from config.yaml, the environment and the flags.
+	form tui.PlanOptions
 }
 
 // failure is why a save from the screen did not record what the operator
@@ -117,18 +128,22 @@ func (s *reviewSession) failure() error {
 }
 
 // open shows the plan until the operator leaves, and then says what was
-// saved from the screen. A save that failed is the command's error: what
-// the operator decided is not what the workspace holds.
+// saved from the screen. A save that failed is the command's error where
+// the review is all the command is for and the operator just left: what
+// was decided is not what the workspace holds. Where the operator left for
+// apply or a new plan, or the command is plan itself, it is said, and what
+// was asked for goes on.
 func (s *reviewSession) open(ctx context.Context) error {
 	env, v := s.env, s.v
 	r, err := s.review(ctx)
 	if err != nil {
 		return err
 	}
-	if err := env.ReviewPlan(ctx, r); err != nil {
+	out, err := env.ReviewPlan(ctx, r)
+	if err != nil {
 		return err
 	}
-	var saved []string
+	saved := slices.Clone(s.summary)
 	if s.receipt != nil {
 		if err := writeReceipt(env, v, s.receipt); err != nil {
 			return err
@@ -142,29 +157,199 @@ func (s *reviewSession) open(ctx context.Context) error {
 		}
 		saved = append(saved, line)
 	}
+	if s.restored {
+		line := fmt.Sprintf("Wrote the acceptance file of plan v%d anew", v.Version)
+		if _, err := fmt.Fprintln(env.Stdout, env.wrapped(fmt.Sprintf("%s: %s.", line, displayPath(s.acceptancePath())))); err != nil {
+			return err
+		}
+		saved = append(saved, line)
+	}
 	if failed := s.failure(); failed != nil {
-		return failed
+		if s.summary == nil && out.Next == "" {
+			return failed
+		}
+		// A save that recorded the decisions and did not finish says so
+		// itself: they are saved, and its error is what is left to do.
+		line := strings.Join(errorLines(failed), ". ")
+		if !errors.As(failed, new(tui.Recorded)) {
+			line = "Not saved in the review: " + line
+		}
+		if _, err := fmt.Fprintln(env.Stderr, env.marked(tui.Caution, tui.MarkCaution, line)); err != nil {
+			return err
+		}
+		saved = append(saved, line)
 	}
 	switch {
 	case len(saved) > 0:
 		// Only now: a summary is what the menu shows in place of an error.
 		env.summarize(saved)
-	case s.onUsers:
+	case s.onUsers && out.Next == "":
 		env.summarize([]string{"Left the review without saving"})
-		_, err := fmt.Fprintln(env.Stdout, "Left the review without saving: the decisions are as they were.")
-		return err
+		if _, err := fmt.Fprintln(env.Stdout, "Left the review without saving: the decisions are as they were."); err != nil {
+			return err
+		}
 	default:
 		env.summarize([]string{fmt.Sprintf("Reviewed %s", planName(v))})
 	}
 	// Apply by itself takes the plan shown last. Where that is another
-	// one, as after plan --contacts, the plan that was read here has to be
-	// named, and the hint after the command would speak of the other.
-	// Saving the user mappings makes this plan the one shown last.
-	if shown, err := s.e.Latest(ctx); err == nil && shown != nil && shown.Version != v.Version && r.ReadOnly == "" && !r.Preview {
+	// one, as after plan --contacts, and the operator just left, the plan
+	// that was read here has to be named: the hint after the command would
+	// speak of the other. Saving the user mappings makes this plan the one
+	// shown last.
+	if shown, err := s.e.Latest(ctx); out.Next == "" && err == nil && shown != nil && shown.Version != v.Version && r.ReadOnly == "" && !r.Preview {
 		_, err := fmt.Fprintln(env.Stdout, env.wrapped(fmt.Sprintf("Apply by itself takes %s, which was shown last. To apply %s, run '%s'.",
-			planName(shown), planName(v), r.Apply)))
+			planName(shown), planName(v), env.command(fmt.Sprintf("apply --version %d", v.Version)))))
 		return err
 	}
+	// What the operator asked for on the way out runs once this command
+	// has ended and given the workspace back. Apply is told the version
+	// that was reviewed: it may not be the one apply would take by itself,
+	// as after a contact plan. It asks its own question before the first
+	// call, and a new plan ends in its own review.
+	switch out.Next {
+	case tui.NextApply:
+		env.runNext("apply", fmt.Sprintf("--version=%d", v.Version))
+	case tui.NextPlan:
+		return s.planAgain(ctx, out.Plan)
+	}
+	return nil
+}
+
+// stakeholderIDs are IDs separated by commas as the form gives them back,
+// so a list that was not touched there reads the same afterwards.
+func stakeholderIDs(list string) string {
+	var ids []string
+	for _, id := range strings.Split(messages.OneLine(list), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, ",")
+}
+
+// planOptions are what the form for a new plan starts from, and what the
+// operator should know about them that the form cannot change. They are
+// what the plan on screen was made with, as its version records it: a new
+// plan asked for from here repeats that plan, whatever the workspace is set
+// to now and whichever flags the plan was given. Only a flag of this run
+// comes before the record. A version made before plans recorded it has no
+// such record: the form then starts from the settings of this run, and
+// says so.
+func (s *reviewSession) planOptions() (tui.PlanOptions, string) {
+	var notes []string
+	var o tui.PlanOptions
+	if made := s.v.MadeWith; made != nil {
+		o = tui.PlanOptions{Provisioning: made.UserProvisioning, Stakeholders: stakeholderIDs(made.IncludeStakeholders), Only: made.Only, Kind: made.Kind}
+		// A flag of this run is what the operator says now, for this run:
+		// the form starts from it, and the plan made from the form runs
+		// with it. The environment and config.yaml say nothing of the plan
+		// on screen.
+		if s.env.flagged["user_provisioning"] {
+			o.Provisioning = s.env.Config.UserProvisioning
+		}
+		if s.env.flagged["include_stakeholders"] {
+			o.Stakeholders = stakeholderIDs(s.env.Config.IncludeStakeholders)
+		}
+	} else {
+		o = tui.PlanOptions{Provisioning: s.env.Config.UserProvisioning, Stakeholders: stakeholderIDs(s.env.Config.IncludeStakeholders)}
+		note := fmt.Sprintf("%s did not record what it was made with, so the form starts from this workspace's settings as they are now: "+
+			"check them before you plan.", capitalize(planName(s.v)))
+		if s.v.ContactPlan {
+			// One of three commands made it: plan --contacts, or one of
+			// the two that plan the notification rules. The plan does not
+			// say which, so the form starts on none of them: planning the
+			// contacts by itself would put another plan in this one's
+			// place.
+			o.Kind, o.Repeat = tui.KindUnknown, tui.KindUnknown
+			note += " What to plan is yours to choose: it did not record that either."
+		}
+		notes = append(notes, note)
+	}
+	// A plan of the notification rules is asked for with plan's own flags.
+	// The form repeats one, and nothing else makes one from here.
+	if o.Kind == tui.KindRules || o.Kind == tui.KindActivateRules {
+		o.Repeat = o.Kind
+	}
+	var set []string
+	for _, key := range []string{"user_provisioning", "include_stakeholders"} {
+		if name := envPrefix + "_" + strings.ToUpper(key); os.Getenv(name) != "" {
+			set = append(set, name)
+		}
+	}
+	if len(set) > 0 {
+		verb := "is"
+		if len(set) > 1 {
+			verb = "are"
+		}
+		notes = append(notes, fmt.Sprintf("%s %s set in the environment, which wins over config.yaml: the plan made here uses what the form says, "+
+			"and commands typed later use the environment.", joinWords(set), verb))
+	}
+	return o, strings.Join(notes, "\n")
+}
+
+// planAgain has plan run once the review has ended, with the settings the
+// operator chose. Who grants access and the stakeholders are settings of
+// the workspace: apply needs the same policy as the plan it runs, so one
+// the operator changed in the form is saved in config.yaml, as the answer
+// to the JSM plan is. One that was left as it was is not: it can be this
+// run's flag or the environment's, which config.yaml never takes over. The
+// plan is given both as flags either way, which win over an environment
+// that says otherwise. Nothing is saved for a plan that cannot be made: a
+// run that is unfinished comes first, and resume goes by the settings its
+// plan was made with.
+func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error {
+	env := s.env
+	switch o.Provisioning {
+	case "", "non-scim", "scim":
+	default:
+		return fmt.Errorf("user-provisioning must be non-scim or scim, not %s", review.Quote(o.Provisioning))
+	}
+	if !slices.Contains(onlyValues, o.Only) {
+		return fmt.Errorf("plan reads pagerduty, jsm or both, not %s", review.Quote(o.Only))
+	}
+	args := []string{"plan", "--user-provisioning=" + o.Provisioning, "--include-stakeholders=" + o.Stakeholders}
+	if o.Only != "" {
+		args = append(args, "--only="+o.Only)
+	}
+	switch o.Kind {
+	case "":
+	case tui.KindContacts:
+		args = append(args, "--contacts")
+	case tui.KindRules, tui.KindActivateRules:
+		// Only as the plan on screen was made, or may have been: the form
+		// starts no plan of the notification rules from another kind of
+		// plan.
+		if o.Kind != s.form.Repeat && s.form.Repeat != tui.KindUnknown {
+			return fmt.Errorf("a plan of the notification rules is asked for with '%s'", env.command("plan --"+o.Kind))
+		}
+		args = append(args, "--"+o.Kind)
+	case tui.KindUnknown:
+		return errors.New("choose what to plan: the plan on screen did not record which kind of plan it is")
+	default:
+		return fmt.Errorf("plan makes no %s plan", review.Quote(o.Kind))
+	}
+	if r, err := s.e.Unfinished(ctx); err != nil {
+		return err
+	} else if r != nil {
+		return s.e.UnfinishedError(r)
+	}
+	saved, err := LoadConfigFile(env.Workspace)
+	if err != nil {
+		return err
+	}
+	before := saved
+	if o.Provisioning != s.form.Provisioning {
+		saved.UserProvisioning = o.Provisioning
+	}
+	if o.Stakeholders != s.form.Stakeholders {
+		saved.IncludeStakeholders = o.Stakeholders
+	}
+	if saved != before {
+		if err := SaveConfig(env.Workspace, saved); err != nil {
+			return err
+		}
+	}
+	env.runNext(args...)
 	return nil
 }
 
@@ -213,28 +398,29 @@ func (s *reviewSession) redactor() *credentials.Redactor {
 }
 
 // fileReasons reads what the plan's acceptance file holds now: the reasons
-// it gives the plan's warnings, by their ID, and why apply would refuse it
-// whatever reasons it is completed with, where it would. A reason is
-// cleaned as one typed on the screen is, of this workspace's credentials
-// too: the file is typed into by hand, and what it holds is shown here and
-// written back by the next save. A file apply would refuse accepts no
-// warning, as one that is not there holds no reason.
-func (s *reviewSession) fileReasons() (map[string]string, string) {
-	reasons := map[string]string{}
+// it gives the plan's warnings, by their ID, why apply would refuse it
+// whatever reasons it is completed with, where it would, and whether it is
+// missing. A reason is cleaned as one typed on the screen is, of this
+// workspace's credentials too: the file is typed into by hand, and what it
+// holds is shown here and written back by the next save. A file apply
+// would refuse accepts no warning, as one that is not there holds no
+// reason.
+func (s *reviewSession) fileReasons() (reasons map[string]string, refused string, missing bool) {
+	reasons = map[string]string{}
 	data, err := os.ReadFile(s.acceptancePath())
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return reasons, ""
+		return reasons, "", true
 	case err != nil:
-		return reasons, "the acceptance file cannot be read: " + messages.Clean(err.Error())
+		return reasons, "the acceptance file cannot be read: " + messages.Clean(err.Error()), false
 	}
 	a, err := review.ParseAcceptance(data)
 	if err != nil {
-		return reasons, messages.Clean(err.Error())
+		return reasons, messages.Clean(err.Error()), false
 	}
 	held, err := a.Reasons(s.v.Plan, s.v.Hash)
 	if err != nil {
-		return reasons, messages.Clean(err.Error())
+		return reasons, messages.Clean(err.Error()), false
 	}
 	for id, reason := range held {
 		clean := hiddenReason
@@ -246,7 +432,7 @@ func (s *reviewSession) fileReasons() (map[string]string, string) {
 			reasons[id] = clean
 		}
 	}
-	return reasons, ""
+	return reasons, "", false
 }
 
 // shown are the reasons as the screen takes them: by the ID of a message
@@ -286,7 +472,7 @@ func (s *reviewSession) saveReason(ctx context.Context, id, reason string) error
 	}
 	// The file is read again: it is the operator's to type into, while
 	// the review is open too, and what it holds beside this reason stays.
-	reasons, refused := s.fileReasons()
+	reasons, refused, _ := s.fileReasons()
 	if refused != "" && s.refused == "" {
 		// The review read a file apply takes, and has said nothing else of
 		// it: writing it anew would drop what was typed into it since.
@@ -301,7 +487,38 @@ func (s *reviewSession) saveReason(ctx context.Context, id, reason string) error
 	if err := s.env.Workspace.WriteArtifact(filepath.Join(s.v.Dir, review.AcceptanceTemplateFile), review.AcceptanceFile(s.v.Plan, s.v.Hash, reasons)); err != nil {
 		return fmt.Errorf("saving the reason in %s: %w", displayPath(s.acceptancePath()), err)
 	}
-	s.reasons, s.refused, s.accepted[id] = reasons, "", true
+	s.reasons, s.refused, s.missing, s.accepted[id] = reasons, "", false, true
+	return nil
+}
+
+// restore writes the plan's acceptance file anew where apply would stop at
+// the one there, or at its absence, before it asks anything: with every
+// warning of the plan, and no reason, as the file held none that counts.
+// Apply needs the file for a plan without a warning too, and a new plan
+// would be a new version, with decisions of its own to make. It returns
+// the reasons the file holds then, as accept does.
+func (s *reviewSession) restore(ctx context.Context) (map[string]string, error) {
+	err := s.writeAnew(ctx)
+	if s.notAccepted = err; err != nil {
+		return nil, err
+	}
+	return s.shown(), nil
+}
+
+func (s *reviewSession) writeAnew(ctx context.Context) error {
+	reasons, refused, missing := s.fileReasons()
+	if refused == "" && !missing {
+		// Someone mended it since the review read it: it stays as it is.
+		s.reasons, s.refused, s.missing = reasons, "", false
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.env.Workspace.WriteArtifact(filepath.Join(s.v.Dir, review.AcceptanceTemplateFile), review.AcceptanceFile(s.v.Plan, s.v.Hash, reasons)); err != nil {
+		return fmt.Errorf("writing %s: %w", displayPath(s.acceptancePath()), err)
+	}
+	s.reasons, s.refused, s.missing, s.restored = reasons, "", false, true
 	return nil
 }
 
@@ -374,7 +591,6 @@ func (s *reviewSession) review(ctx context.Context) (tui.PlanReview, error) {
 		Title:     capitalize(planName(v)),
 		Made:      madeLine(v.Plan),
 		Preview:   v.ContactPreview,
-		Apply:     env.command(fmt.Sprintf("apply --version %d", v.Version)),
 		Since:     diff.From,
 		Reordered: reordered(diff),
 		Changes:   reviewChanges(diff),
@@ -399,6 +615,15 @@ func (s *reviewSession) review(ctx context.Context) (tui.PlanReview, error) {
 		r.Counts = append(r.Counts, cells)
 	}
 	r.ReadOnly = s.undecidable(ctx, saved)
+	r.Options, r.OptionsNote = s.planOptions()
+	s.form = r.Options
+	// Plan refuses while a run is unfinished, so no new plan is offered
+	// then: the form would save its settings for a plan that is not made.
+	if unfinished, err := s.e.Unfinished(ctx); err != nil {
+		return tui.PlanReview{}, err
+	} else if unfinished != nil {
+		r.NoPlan = startUpper(credentials.RedactText(s.e.UnfinishedError(unfinished).Error())) + "."
+	}
 	// Decisions are saved for the plan apply would run next, which is one
 	// without a blocker: a new plan gets past a blocker, and its decisions
 	// are its own.
@@ -409,11 +634,20 @@ func (s *reviewSession) review(ctx context.Context) (tui.PlanReview, error) {
 	// The reasons are read once the credentials are, where they are needed
 	// for the plan: a reason is cleaned of them before it is shown.
 	s.accepted = map[string]bool{}
-	if s.reasons, s.refused = s.fileReasons(); s.refused != "" {
+	s.reasons, s.refused, s.missing = s.fileReasons()
+	switch {
+	case s.refused != "":
 		r.Refused = "As it is, " + s.refused + "."
-		if r.Accept != nil {
-			r.Refused += " A reason saved here writes the file anew."
-		}
+	case s.missing && decides:
+		// Apply stops at a file that is not there, for a plan without a
+		// warning too. A plan nothing is decided for needs none.
+		r.Refused, r.Missing = "As it is, the acceptance file is missing.", true
+	}
+	if r.Refused != "" && r.Accept != nil {
+		r.Refused += " A reason saved here writes the file anew."
+	}
+	if r.Refused != "" && decides {
+		r.Restore = s.restore
 	}
 	r.Messages = reviewMessages(v.Plan, diff, s.reasons)
 	if !v.ContactPreview && v.Plan.HasUserMappings() {
