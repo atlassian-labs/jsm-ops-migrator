@@ -13,6 +13,7 @@ import (
 	// system may not provide a time zone database.
 	_ "time/tzdata"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/accountroles"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/cli"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/contacts"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
@@ -114,7 +115,8 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 }
 
 // steps are the migration's steps, which make their calls through h. Their
-// names and the formats they read in need no client.
+// names and the formats they read in need no client. Users come first: the
+// account roles step plans from the PagerDuty users that step reads.
 func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
 	stakeholders := map[string]bool{}
 	for _, id := range strings.Split(cfg.IncludeStakeholders, ",") {
@@ -122,9 +124,13 @@ func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
 			stakeholders[id] = true
 		}
 	}
-	return []engine.Step{users.Step{
-		PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: ops.New(h, cfg.CloudID),
-		OrgID: cfg.OrgID, CloudID: cfg.CloudID,
-		Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
-	}}
+	operations := ops.New(h, cfg.CloudID)
+	return []engine.Step{
+		users.Step{
+			PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: operations,
+			OrgID: cfg.OrgID, CloudID: cfg.CloudID,
+			Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
+		},
+		accountroles.Step{Ops: operations, Assign: cfg.AssignAccountRoles()},
+	}
 }

@@ -38,6 +38,9 @@ type Config struct {
 	// JSMPlan is the site's JSM plan as the operator states it; no API
 	// reports it.
 	JSMPlan string `mapstructure:"jsm_plan" yaml:"jsm_plan,omitempty"`
+	// AccountRoles says whether the plan proposes role assignments (assign)
+	// or only lists who needs a role (report, the default).
+	AccountRoles string `mapstructure:"account_roles" yaml:"account_roles,omitempty"`
 }
 
 type configKey struct{ key, flag, usage string }
@@ -52,6 +55,7 @@ var configKeys = []configKey{
 	{"pagerduty_subdomain", "pagerduty-subdomain", "PagerDuty subdomain (overrides the workspace config)"},
 	{"pagerduty_region", "pagerduty-region", "where the PagerDuty account is hosted: us or eu (overrides the workspace config; login finds it when not given)"},
 	{"jsm_plan", "jsm-plan", "the site's JSM plan: free, standard, premium or enterprise (overrides the workspace config)"},
+	{"account_roles", "account-roles", "what the plan does about account roles: report who needs the Admin role, or assign it (default: report)"},
 }
 
 // loadConfig resolves the settings: the file, then the environment, then the
@@ -94,6 +98,11 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	default:
 		return Config{}, errors.New("user-provisioning must be non-scim or scim")
 	}
+	switch c.AccountRoles {
+	case "", accountRolesReport, accountRolesAssign:
+	default:
+		return Config{}, errors.New("account-roles must be report or assign")
+	}
 	return c, nil
 }
 
@@ -125,6 +134,16 @@ func flaggedSettings(flags *pflag.FlagSet) map[string]bool {
 	}
 	return out
 }
+
+// What account_roles can say.
+const (
+	accountRolesReport = "report"
+	accountRolesAssign = "assign"
+)
+
+// AssignAccountRoles reports whether the operator asked for the plan to
+// propose role assignments.
+func (c Config) AssignAccountRoles() bool { return c.AccountRoles == accountRolesAssign }
 
 // PagerDuty regions, as pagerduty_region names them.
 const (

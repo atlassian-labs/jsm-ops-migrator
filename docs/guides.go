@@ -12,6 +12,9 @@ var Users string
 //go:embed domains/user-notifications.md
 var UserNotifications string
 
+//go:embed domains/account-roles.md
+var AccountRoles string
+
 //go:embed commands.md
 var Commands string
 

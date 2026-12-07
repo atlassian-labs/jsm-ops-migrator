@@ -22,7 +22,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 
 ## docs
 
-Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
+Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs account-roles` for the Admin role, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
 
 The binary prints Markdown to standard output, so you can pipe a long guide to a pager. Use `--output json` for an object with `topic` and `markdown` fields. The guides work without credentials, a workspace or a network connection.
 
@@ -218,6 +218,7 @@ The following settings can also come from the workspace's `config.yaml` or an en
 | `--jsm-plan` | Operator-stated site tier of `free`, `standard`, `premium` or `enterprise`. |
 | `--user-provisioning` | Omit for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
 | `--include-stakeholders` | Comma-separated PagerDuty stakeholder IDs to consider for standard JSM access. |
+| `--account-roles` | Omit or use `report` to list who needs the Admin role. Use `assign` to have the plan propose it for verified PagerDuty admins. Read when the plan is made. |
 
 ## Exit codes
 

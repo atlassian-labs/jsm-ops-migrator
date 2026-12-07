@@ -24,6 +24,7 @@ func configureAccessFake(site *jsmfake.Fake) {
 	site.Answer(http.MethodGet, gateway+"/applicationrole/jira-servicedesk", 200, seatCapacity)
 	site.Answer(http.MethodPost, site.AdminPath("/v2/orgs/org-1/workspaces"), 200, map[string]any{"data": []any{map[string]any{"id": "ari:cloud:jira-servicedesk::site/cloud-1", "attributes": map[string]string{"typeKey": "jira-servicedesk"}}}})
 	site.Answer(http.MethodGet, site.OpsPath("/v1/users/contacts"), 200, map[string]any{"values": []any{}})
+	site.Answer(http.MethodPost, site.OpsPath("/v1/roles/assign"), 200, map[string]string{"id": "Admin", "name": "Admin", "message": "Assigned"})
 	switch os.Getenv("TEST_JSM_SEATS") {
 	case "malformed-at-grant":
 		site.Fail(http.MethodGet, gateway+"/applicationrole/jira-servicedesk",
@@ -47,6 +48,9 @@ func configureAccessFake(site *jsmfake.Fake) {
 		}}})
 	case "ready", "changed":
 		site.Answer(http.MethodGet, gateway+"/user", 200, map[string]any{"accountId": "invited-user", "applicationRoles": map[string]any{"items": []any{map[string]string{"key": "jira-servicedesk"}}}})
+	case "operator":
+		// The operator's own account, which the directory gives JSM access already.
+		site.Answer(http.MethodGet, gateway+"/user", 200, map[string]any{"accountId": "account-of-org-1", "applicationRoles": map[string]any{"items": []any{map[string]string{"key": "jira-servicedesk"}}}})
 	}
 }
 

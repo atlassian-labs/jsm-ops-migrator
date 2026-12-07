@@ -21,6 +21,7 @@ func (r *runner) newDocsCommand() *cobra.Command {
 	for _, guide := range []struct{ name, summary, markdown string }{
 		{"users", "Match users, grant access and verify accounts", docs.Users},
 		{"user-notifications", "Check coverage for contact methods and notification rules", docs.UserNotifications},
+		{"account-roles", "Report or assign the Admin role for PagerDuty admins", docs.AccountRoles},
 		{"commands", "Look up migration commands and flags", docs.Commands},
 		{"review-user-mappings", "Review the mapping CSV and check the approval receipt", docs.ReviewUserMappings},
 	} {

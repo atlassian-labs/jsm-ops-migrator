@@ -148,7 +148,8 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	// set to by then.
 	e.Settings = &engine.PlanSettings{
 		UserProvisioning: env.Config.UserProvisioning, IncludeStakeholders: stakeholderIDs(env.Config.IncludeStakeholders),
-		Only: f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
+		AccountRoles: env.Config.AccountRoles,
+		Only:         f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
 	}
 	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])
