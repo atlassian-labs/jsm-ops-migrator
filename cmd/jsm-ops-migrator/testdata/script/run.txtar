@@ -53,7 +53,7 @@ stdout 'Plan v1 is unchanged'
 # Approval binds the reviewed CSV to this version and the authenticated administrator.
 ! exec jsm-ops-migrator apply --accept-file $W/plans/v1/acceptance-template.yaml
 stderr 'needs reviewed user mappings'
-stderr 'plan review-mappings'' in a terminal'
+stderr 'jsm-ops-migrator review --version 1'' in a terminal'
 # The review in the terminal needs one. Without it, the CSV is the way.
 ! exec jsm-ops-migrator plan review-mappings
 stderr '^Error: The review needs a terminal and text output$'

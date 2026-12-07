@@ -123,8 +123,10 @@ func (e *Engine) checkMappingApproval(ctx context.Context, v *PlanVersion) error
 			return messages.AwaitingInput(errors.New("run plan again to export a CSV with a review_decision field for each user"))
 		}
 		// The commands are given whole, as a shell takes them.
+		// The version is named: after plan --contacts, the review opens the
+		// contact plan by itself, which has no users to decide.
 		return messages.AwaitingInput(fmt.Errorf("plan v%d needs reviewed user mappings; run '%s' in a terminal, "+
-			"or edit its mapping.csv and run '%s'", v.Version, e.command("plan review-mappings"), e.command("plan approve-mappings")))
+			"or edit its mapping.csv and run '%s'", v.Version, e.command(fmt.Sprintf("review --version %d", v.Version)), e.command("plan approve-mappings")))
 	}
 	return nil
 }

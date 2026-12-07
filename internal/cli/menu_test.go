@@ -265,19 +265,25 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 		{"credentials stored", with(func(s *MenuState) { s.CredentialsStored = &yes }), "Next: choose Plan", "plan"},
 		{"plan with blockers", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 2, Blockers: 1, Dir: "/w/artifacts/plan-v2"}
-		}), "Plan v2 has 1 blocker to fix first", "plan"},
+		}), "Plan v2 has 1 blocker to fix first\n  Choose Review to read what to fix, then Plan again", "plan"},
 		{"pending mapping review", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
-		}), "Plan v3 needs mapping approval\n  Choose Review to go through the user mappings here\n  Or edit " +
-			displayPath("/w/artifacts/plans/v3/mapping.csv") + ", quit the menu and run 'jsm-ops-migrator plan approve-mappings'", "review"},
-		{"pending mapping review, with a flag", with(func(s *MenuState) {
-			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
-		}), `quit the menu and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`, "review"},
+		}), "Plan v3 needs mapping approval\n  Choose Review to decide the user mappings", "review"},
 		{"old export", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, LegacyMappingExport: true} }), "Choose Plan to refresh", "plan"},
 		{"contact preview", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, ContactPreview: true, Dir: "/w/artifacts/plans/v3"}
-		}), "Read-only contact preview v3", "plan"},
-		{"plan ready", with(func(s *MenuState) { s.Plan = ready }), "Plan v3 is ready: 228 changes, 6 warnings to accept", "apply"},
+		}), "Read-only contact preview v3\n  Choose Review to read its contact and notification rule proposals", "review"},
+		{"incomplete contact preview, with a flag", with(func(s *MenuState) {
+			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, ContactPreview: true, Blockers: 1, Dir: "/c d/w/artifacts/plans/v3"}
+		}), `Choose Review to read what is missing, then refresh it with 'jsm-ops-migrator --workspace "/c d/w" plan --contacts'`, "review"},
+		{"plan ready, with warnings to accept", with(func(s *MenuState) { s.Plan = ready }),
+			"Plan v3 is ready: 228 changes, 6 warnings to accept\n  Choose Review to read it and accept its warnings, then Apply", "review"},
+		{"plan ready, with some warnings accepted", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, Changes: 228, Warnings: 6, Accepted: 5, Dir: "/w/artifacts/plan-v3"}
+		}), "Plan v3 is ready: 228 changes, 1 warning to accept\n  Choose Review to read it and accept its warning, then Apply", "review"},
+		{"plan ready", with(func(s *MenuState) {
+			s.Plan = &PlanStatus{Version: 3, Changes: 228, Warnings: 6, Accepted: 6, Dir: "/w/artifacts/plan-v3"}
+		}), "Plan v3 is ready: 228 changes\n  Choose Apply to run it, or Review to read it first", "apply"},
 		{"apply running", with(func(s *MenuState) {
 			s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunRunning, Written: 98, Total: 228}
 		}), "Apply of plan v3 is running in another window: 98 of 228 written", "pause"},
@@ -293,7 +299,7 @@ func TestMenuStatusAtEveryStep(t *testing.T) {
 		{"new plan after an applied one", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 4, Changes: 1, Warnings: 1, Dir: "/w/artifacts/plan-v4"}
 			s.Run = &RunStatus{PlanVersion: 3, State: RunCompleted}
-		}), "Plan v4 is ready: 1 change, 1 warning to accept", "apply"},
+		}), "Plan v4 is ready: 1 change, 1 warning to accept", "review"},
 	}
 	for _, c := range cases {
 		lines, selected := describeMenu(c.state)
@@ -420,9 +426,10 @@ func TestACommandRunOnItsOwnEndsWithTheNextStep(t *testing.T) {
 	}
 	s.terminal = true
 
+	// The plan has a warning, which the review accepts: the hint names the
+	// commands, never the plan's files.
 	r := s.run("plan", "--jsm-plan", "premium")
-	plan := filepath.Join(s.dir, "artifacts", "plans", "v1", "plan.md")
-	if want := "\n→ Next: review " + displayPath(plan) + ", then run 'jsm-ops-migrator apply'\n"; r.code != ExitOK || !strings.HasSuffix(tui.Unstyled(r.stdout), want) {
+	if want := "\n→ Next: run 'jsm-ops-migrator review' to accept the 1 warning of plan v1, then run 'jsm-ops-migrator apply'\n"; r.code != ExitOK || !strings.HasSuffix(tui.Unstyled(r.stdout), want) {
 		t.Fatalf("a plan in a terminal: exit %d, %q\n%s", r.code, r.stderr, r.stdout)
 	}
 	if r := s.run("plan", "--jsm-plan", "premium", "--output", "json"); r.code != ExitOK || strings.Contains(r.stdout, "Next:") {
@@ -454,9 +461,11 @@ func TestNextStep(t *testing.T) {
 		{"a problem", with(func(s *MenuState) { s.Problem = []string{"state.db cannot be read"} }), "", ""},
 		{"after login", base, "plan", "run 'jsm-ops-migrator plan' to read PagerDuty and JSM"},
 		{"plan with blockers", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 2, Blockers: 1, Dir: "/w/artifacts/plans/v2"} }),
-			"plan", "fix what " + displayPath("/w/artifacts/plans/v2/risk-queue.md") + " lists, then run 'jsm-ops-migrator plan' again"},
-		{"plan ready", with(func(s *MenuState) { s.Plan = ready }),
-			"apply", "review " + displayPath("/w/artifacts/plans/v3/plan.md") + ", then run 'jsm-ops-migrator apply'"},
+			"plan", "fix what 'jsm-ops-migrator review' shows, then run 'jsm-ops-migrator plan' again"},
+		{"plan ready, with warnings to accept", with(func(s *MenuState) { s.Plan = ready }),
+			"apply", "run 'jsm-ops-migrator review' to accept the 6 warnings of plan v3, then run 'jsm-ops-migrator apply'"},
+		{"plan ready", with(func(s *MenuState) { s.Plan = &PlanStatus{Version: 3, Changes: 228, Warnings: 6, Accepted: 6} }),
+			"apply", "run 'jsm-ops-migrator apply' to apply plan v3"},
 		{"apply running", with(func(s *MenuState) { s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunRunning} }), "", ""},
 		{"apply paused", with(func(s *MenuState) { s.Plan, s.Run = ready, &RunStatus{PlanVersion: 3, State: RunPaused} }),
 			"resume", "run 'jsm-ops-migrator resume' to continue where it stopped"},
@@ -467,25 +476,24 @@ func TestNextStep(t *testing.T) {
 			"plan", "run 'jsm-ops-migrator plan' to refresh the review files for this workspace"},
 		{"mappings to approve", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/w/artifacts/plans/v3"}
-		}), "review-mappings", "run 'jsm-ops-migrator plan review-mappings' to review the user mappings here, or edit " +
-			displayPath("/w/artifacts/plans/v3/mapping.csv") + " and run 'jsm-ops-migrator plan approve-mappings'"},
+		}), "review", "run 'jsm-ops-migrator review' to decide the user mappings"},
 		{"a new plan after an applied one", with(func(s *MenuState) {
 			s.Plan, s.Run = &PlanStatus{Version: 4, Dir: "/w/artifacts/plans/v4"}, &RunStatus{PlanVersion: 3, State: RunCompleted}
-		}), "apply", "review " + displayPath("/w/artifacts/plans/v4/plan.md") + ", then run 'jsm-ops-migrator apply'"},
+		}), "apply", "run 'jsm-ops-migrator apply' to apply plan v4"},
 		{"read-only preview", with(func(s *MenuState) {
 			s.Plan = &PlanStatus{Version: 3, ContactPreview: true, Dir: "/w/artifacts/plans/v3"}
-		}), "contacts", "Review " + displayPath("/w/artifacts/plans/v3/plan.md") + " for contact and notification rule proposals"},
+		}), "review", "run 'jsm-ops-migrator review' to read the contact and notification rule proposals"},
 		{"incomplete preview", with(func(s *MenuState) {
 			s.Workspace, s.Plan = "/w", &PlanStatus{Version: 3, ContactPreview: true, Blockers: 1, Dir: "/w/artifacts/plans/v3"}
-		}), "contacts", "Review " + displayPath("/w/artifacts/plans/v3/risk-queue.md") + " and refresh the preview with 'jsm-ops-migrator --workspace /w plan --contacts'"},
+		}), "review", "run 'jsm-ops-migrator --workspace /w review' to read what is missing, then refresh the preview with 'jsm-ops-migrator --workspace /w plan --contacts'"},
 		// A workspace named with --workspace is named in each command.
 		{"after login, with a flag", with(func(s *MenuState) { s.Workspace = "/c d/w" }),
 			"plan", `run 'jsm-ops-migrator --workspace "/c d/w" plan' to read PagerDuty and JSM`},
 		{"plan with blockers, with a flag", with(func(s *MenuState) {
 			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 2, Blockers: 1, Dir: "/c d/w/artifacts/plans/v2"}
-		}), "plan", "fix what " + displayPath("/c d/w/artifacts/plans/v2/risk-queue.md") + ` lists, then run 'jsm-ops-migrator --workspace "/c d/w" plan' again`},
+		}), "plan", `fix what 'jsm-ops-migrator --workspace "/c d/w" review' shows, then run 'jsm-ops-migrator --workspace "/c d/w" plan' again`},
 		{"plan ready, with a flag", with(func(s *MenuState) { s.Workspace, s.Plan = "/w", ready }),
-			"apply", "review " + displayPath("/w/artifacts/plans/v3/plan.md") + ", then run 'jsm-ops-migrator --workspace /w apply'"},
+			"apply", "run 'jsm-ops-migrator --workspace /w review' to accept the 6 warnings of plan v3, then run 'jsm-ops-migrator --workspace /w apply'"},
 		{"apply paused, with a flag", with(func(s *MenuState) {
 			s.Workspace, s.Plan, s.Run = "/c d/w", ready, &RunStatus{PlanVersion: 3, State: RunPaused}
 		}), "resume", `run 'jsm-ops-migrator --workspace "/c d/w" resume' to continue where it stopped`},
@@ -493,8 +501,7 @@ func TestNextStep(t *testing.T) {
 			"plan", `run 'jsm-ops-migrator --workspace "/c d/w" plan' to refresh the review files for this workspace`},
 		{"mappings to approve, with a flag", with(func(s *MenuState) {
 			s.Workspace, s.Plan = "/c d/w", &PlanStatus{Version: 3, NeedsMappingApproval: true, Dir: "/c d/w/artifacts/plans/v3"}
-		}), "review-mappings", `run 'jsm-ops-migrator --workspace "/c d/w" plan review-mappings' to review the user mappings here, or edit ` +
-			displayPath("/c d/w/artifacts/plans/v3/mapping.csv") + ` and run 'jsm-ops-migrator --workspace "/c d/w" plan approve-mappings'`},
+		}), "review", `run 'jsm-ops-migrator --workspace "/c d/w" review' to decide the user mappings`},
 	} {
 		if command, hint := nextStep(c.state); command != c.command || hint != c.hint {
 			t.Errorf("%s: got %q, %q; want %q, %q", c.name, command, hint, c.command, c.hint)

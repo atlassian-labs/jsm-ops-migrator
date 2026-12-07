@@ -58,7 +58,7 @@ func TestACanceledReviewComesBackWhileASaveStarts(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		back := make(chan struct{})
 		go func() {
-			_ = ReviewPlan(ctx, strings.NewReader("p\r"), io.Discard, false, r)
+			_, _ = ReviewPlan(ctx, strings.NewReader("p\r"), io.Discard, false, r)
 			close(back)
 		}()
 		time.Sleep(time.Duration(i%5) * time.Millisecond)
@@ -110,7 +110,7 @@ func TestASaveIsCalledOffWhenTheScreenGoes(t *testing.T) {
 	}
 	back := make(chan struct{})
 	go func() {
-		_ = ReviewPlan(context.Background(), input, io.Discard, false, r)
+		_, _ = ReviewPlan(context.Background(), input, io.Discard, false, r)
 		close(back)
 	}()
 	select {

@@ -78,13 +78,13 @@ func TestASaveThatRecordedTheDecisionsWithoutTheirReceiptSaysSo(t *testing.T) {
 	m.terminal = true
 	var note string
 	var failed error
-	m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		choices := make([]tui.ReviewChoice, len(r.Users.Users))
 		for i := range choices {
 			choices[i] = tui.ReviewChoice{Decision: tui.Defer}
 		}
 		note, failed = r.SaveUsers(ctx, choices)
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	const recorded = "ecorded 4 mapping decisions for plan v1, and apply goes by them, but the save did not finish"
 	r := m.run("review")
@@ -105,6 +105,14 @@ func TestASaveThatRecordedTheDecisionsWithoutTheirReceiptSaysSo(t *testing.T) {
 	}
 	if again := reviewOf(t, m.loginSetup); !deferred(again.Users.Users) {
 		t.Errorf("the review opened again with %+v saved", savedChoices(again.Users.Users))
+	}
+
+	// Plan ends in the review, and a save there does not fail it. What
+	// the save came to is said after plan's own result, and it is not that
+	// nothing was saved.
+	if r := m.run("plan", "--jsm-plan", "premium"); r.code != ExitOK || !strings.Contains(tui.Unstyled(r.stderr), "! R"+recorded) ||
+		strings.Contains(r.stderr, "Not saved in the review") || strings.Contains(r.stderr, "Error:") {
+		t.Errorf("plan with the same save in its review: exit %d, %s", r.code, r.stderr)
 	}
 
 	// The same decisions saved again, once the receipt can be written.
@@ -130,13 +138,13 @@ func TestAReasonTypedIntoTheFileStaysWhenAnotherIsSavedFromTheReview(t *testing.
 	file := s.artifact("plans", "v1", review.AcceptanceTemplateFile)
 	var reasons map[string]string
 	var failed error
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		if len(r.Messages) != 2 || r.Messages[0].Reason != "" || r.Messages[1].Reason != "" {
 			t.Errorf("the review opened with %+v", r.Messages)
 		}
 		typedInto(t, file, droppedWarning, "typed into the file")
 		reasons, failed = r.Accept(ctx, renamedWarning, "typed on the screen")
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	want := map[string]string{droppedWarning: "typed into the file", renamedWarning: "typed on the screen"}
 	if r := s.run("review"); r.code != ExitOK || failed != nil || !maps.Equal(reasons, want) {
@@ -151,13 +159,13 @@ func TestAReasonTypedIntoTheFileStaysWhenAnotherIsSavedFromTheReview(t *testing.
 	// apply refuses such a file. The review read one apply takes, so it
 	// writes nothing over what was typed, and says what is wrong.
 	var twice []byte
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		twice = append(bytes.Clone(data), entry(droppedWarning, "typed again")...)
 		if err := os.WriteFile(file, twice, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		reasons, failed = r.Accept(ctx, renamedWarning, "changed on the screen")
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	r := s.run("review")
 	if r.code != ExitError || failed == nil || reasons != nil ||
@@ -182,10 +190,10 @@ func TestAReasonTheFileHoldsIsCleanedOfTheWorkspacesCredentials(t *testing.T) {
 	var shown []tui.PlanMessage
 	var reasons map[string]string
 	var failed error
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		shown = r.Messages
 		reasons, failed = r.Accept(ctx, renamedWarning, "known")
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	const cleaned = "approved with [redacted] by the owner"
 	r := s.run("review")
@@ -229,9 +237,9 @@ func TestAFileApplyRefusesAcceptsNoWarningInTheReview(t *testing.T) {
 	s.terminal = true
 	var reasons map[string]string
 	var failed error
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		reasons, failed = r.Accept(ctx, droppedWarning, "Casey left the company")
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	if r := s.run("review"); r.code != ExitOK || failed != nil || reasons[droppedWarning] != "Casey left the company" {
 		t.Fatalf("a reason saved from the review: exit %d, %q, %v, %s", r.code, reasons, failed, r.stderr)
@@ -260,11 +268,11 @@ func TestAReasonIsNotSavedOnceItsSaveWasCalledOff(t *testing.T) {
 	s.terminal = true
 	var reasons map[string]string
 	var failed error
-	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+	s.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 		off, cancel := context.WithCancel(ctx)
 		cancel()
 		reasons, failed = r.Accept(off, droppedWarning, "too late")
-		return nil
+		return tui.PlanOutcome{}, nil
 	}
 	// A save that was called off did not fail: the operator left it.
 	if r := s.run("review"); r.code != ExitOK || !errors.Is(failed, context.Canceled) || reasons != nil || strings.Contains(r.stdout, "Accepted") {

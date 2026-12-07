@@ -36,7 +36,7 @@ func TestApprovalRefusalNamesTheCommandAsTheCLIWordsIt(t *testing.T) {
 	e := mappingEngine(w)
 	v := w.plan(e).Version
 	want := func(tool string) string {
-		return "run '" + tool + " plan review-mappings' in a terminal, or edit its mapping.csv and run '" + tool + " plan approve-mappings'"
+		return "run '" + tool + " review --version 1' in a terminal, or edit its mapping.csv and run '" + tool + " plan approve-mappings'"
 	}
 	if err := e.CheckPlanSteps(t.Context(), v); err == nil || !strings.Contains(err.Error(), want("jsm-ops-migrator")) {
 		t.Errorf("without a command: %v", err)

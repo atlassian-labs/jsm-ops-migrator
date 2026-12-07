@@ -89,8 +89,8 @@ func TestReviewNamesTheVersionToApply(t *testing.T) {
 	if r.code != ExitOK || len(*shown) != 1 {
 		t.Fatalf("exit %d, %d reviews, %s", r.code, len(*shown), r.stderr)
 	}
-	if first := (*shown)[0]; first.ReadOnly != "" || first.Apply != "jsm-ops-migrator apply --version 1" {
-		t.Errorf("the migration plan: read-only %q, applied with %q", first.ReadOnly, first.Apply)
+	if first := (*shown)[0]; first.ReadOnly != "" {
+		t.Errorf("the migration plan: read-only %q", first.ReadOnly)
 	}
 	out := strings.Join(strings.Fields(tui.Unstyled(r.stdout)), " ")
 	if !strings.Contains(out, "Apply by itself takes plan v2, which was shown last. To apply plan v1, run 'jsm-ops-migrator apply --version 1'.") ||
@@ -100,8 +100,8 @@ func TestReviewNamesTheVersionToApply(t *testing.T) {
 
 	// The plan shown last needs no such line, and keeps its hint.
 	r = s.run("review")
-	if last := (*shown)[1]; r.code != ExitOK || last.Apply != "jsm-ops-migrator apply --version 2" {
-		t.Errorf("exit %d, the contact plan is applied with %q", r.code, last.Apply)
+	if last := (*shown)[1]; r.code != ExitOK || last.ReadOnly != "" {
+		t.Errorf("exit %d, the contact plan: read-only %q", r.code, last.ReadOnly)
 	}
 	if out := tui.Unstyled(r.stdout); strings.Contains(out, "Apply by itself") || !strings.Contains(out, "Next:") {
 		t.Errorf("after the review of the plan shown last:\n%s", r.stdout)
@@ -208,13 +208,13 @@ func TestReviewLeavesOutTheCallsOfUsersThatWereNotAccepted(t *testing.T) {
 		t.Helper()
 		var failed error
 		m.terminal = true
-		m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) error {
+		m.reviewPlan = func(ctx context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
 			choices := make([]tui.ReviewChoice, len(r.Users.Users))
 			for i, u := range r.Users.Users {
 				choices[i] = decision(u)
 			}
 			_, failed = r.SaveUsers(ctx, choices)
-			return nil
+			return tui.PlanOutcome{}, nil
 		}
 		if r := m.run("review"); r.code != ExitOK || failed != nil {
 			t.Fatalf("saving the decisions: exit %d, %v, %s\n%s", r.code, failed, r.stderr, r.stdout)
