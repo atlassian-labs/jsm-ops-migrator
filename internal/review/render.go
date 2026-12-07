@@ -106,6 +106,7 @@ func RenderPlan(p Plan) []byte {
 			fmt.Fprintf(&b, " (JSM %s)", code(it.JSM.String()))
 		}
 		fmt.Fprintf(&b, ": %s\n", text(it.Summary))
+		writeItemDetails(&b, it)
 		if len(it.DependsOn) > 0 {
 			deps := make([]string, len(it.DependsOn))
 			for j, d := range it.DependsOn {
@@ -161,6 +162,12 @@ func RenderRiskQueue(p Plan) []byte {
 	return []byte(b.String())
 }
 
+func writeItemDetails(b *strings.Builder, it Item) {
+	for _, line := range it.Details {
+		fmt.Fprintf(b, "    - %s\n", text(line))
+	}
+}
+
 // RenderDiff returns diff.md.
 func RenderDiff(d Diff) []byte {
 	var b strings.Builder
@@ -200,6 +207,7 @@ func RenderDiff(d Diff) []byte {
 		fmt.Fprintf(&b, "\n## %s\n\n", heading)
 		for _, it := range its {
 			fmt.Fprintf(&b, "- %s %s: %s\n", code(it.Key), text(string(it.Action)), text(it.Summary))
+			writeItemDetails(&b, it)
 		}
 	}
 	items("Added", d.Added)
@@ -218,6 +226,7 @@ func RenderDiff(d Diff) []byte {
 				}
 			}
 			fmt.Fprintf(&b, "- %s: %s. Now: %s\n", code(c.After.Key), strings.Join(fields, ", "), text(c.After.Summary))
+			writeItemDetails(&b, c.After)
 		}
 	}
 	msgs := func(heading string, ms []messages.Message) {

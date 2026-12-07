@@ -43,6 +43,7 @@ type Change struct {
 // them.
 var fieldWords = map[string]string{
 	"summary":    "its summary",
+	"details":    "its delivery details",
 	"depends_on": "what it waits for",
 	"pagerduty":  "its PagerDuty object",
 	"jsm":        "its JSM object",
@@ -208,6 +209,7 @@ func changedFields(a, b Item) []string {
 	}
 	add("action", a.Action != b.Action)
 	add("summary", a.Summary != b.Summary)
+	add("details", !slices.Equal(a.Details, b.Details))
 	add("depends_on", !slices.Equal(a.DependsOn, b.DependsOn))
 	add("pagerduty", !sameValue(a.PagerDuty, b.PagerDuty))
 	add("jsm", !sameValue(a.JSM, b.JSM))

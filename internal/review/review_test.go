@@ -82,6 +82,28 @@ func samplePlan() review.Plan {
 	}
 }
 
+func TestDeliveryDetailsRoundTripAndChangeHistory(t *testing.T) {
+	prev := samplePlan()
+	next := samplePlan()
+	next.Version++
+	next.Items[0].Details = []string{"Removed\nJSM push contact."}
+	raw, err := review.Encode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := review.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Items[0].Details[0] != "Removed JSM push contact." || next.Items[0].Details[0] != "Removed\nJSM push contact." {
+		t.Fatal("delivery details were not cleaned on a copy")
+	}
+	diff := review.Compare(&prev, saved)
+	if len(diff.Changed) != 1 || !slices.Equal(diff.Changed[0].Fields, []string{"details"}) {
+		t.Fatalf("delivery-only change missing from history: %+v", diff.Changed)
+	}
+}
+
 // readyPlan is samplePlan with nothing that stops apply: no blocker, and
 // every read complete.
 func readyPlan() review.Plan {

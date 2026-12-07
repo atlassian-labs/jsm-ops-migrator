@@ -286,9 +286,10 @@ func TestReminderOrderBetweenPlanAndApply(t *testing.T) {
 	staging := plan(false, dst)
 	create := itemFor(t, staging, "notification-rule/high", review.Create)
 	restage := itemFor(t, staging, "notification-rule/schedule-start-H1", review.Update)
-	if !strings.Contains(restage.Summary, "Current reminder times: 1-day-ago, just-before.") ||
-		!strings.Contains(restage.Summary, "Reminder times: 15-minutes-ago.") {
-		t.Fatal(restage.Summary)
+	restageDetails := strings.Join(restage.Details, " ")
+	if !strings.Contains(restageDetails, "Current reminder times: 1-day-ago, just-before.") ||
+		!strings.Contains(restageDetails, "Reminder times: 15-minutes-ago.") {
+		t.Fatal(restageDetails)
 	}
 	activate := itemFor(t, plan(true, dst), "notification-rule/schedule-start-H1", review.Update)
 	f.j.Answer("POST", path, 201, map[string]string{"id": "high"})
@@ -363,12 +364,13 @@ func TestRestageAndActivateEditedRule(t *testing.T) {
 	}
 	rules = append(rules, old)
 	restage := itemFor(t, plan(rules), "notification-rule/high", review.Update)
-	for _, detail := range []string{"Current steps: primary after 0 min, operator-added JSM contact after 0 min.", "Proposed delivery:", "email C1 after 5 min"} {
-		if !strings.Contains(restage.Summary, detail) {
-			t.Fatalf("restaging preview omits %q: %s", detail, restage.Summary)
+	details := strings.Join(restage.Details, " ")
+	for _, detail := range []string{"Retimed email C1 from 0 min to 5 min.", "Removed JSM push contact after 0 min.", "Proposed steps: email C1 after 5 min."} {
+		if !strings.Contains(details, detail) {
+			t.Fatalf("restaging preview omits %q: %s", detail, details)
 		}
 	}
-	if strings.Contains(restage.Summary, push.Contact.To) || strings.Contains(restage.Summary, old.Steps[0].Contact.To) {
+	if strings.Contains(details, push.Contact.To) || strings.Contains(details, old.Steps[0].Contact.To) || strings.Contains(details, "High urgency") {
 		t.Fatal("restaging preview exposed a contact destination")
 	}
 	f.j.Answer("PATCH", path+"/owned", 200, map[string]any{})
@@ -396,7 +398,7 @@ func TestRestageAndActivateEditedRule(t *testing.T) {
 	staged.Steps = append(staged.Steps, extra)
 	f.s.activate = true
 	activate := itemFor(t, plan(rules), "notification-rule/high", review.Update)
-	if !strings.Contains(activate.Summary, "operator-added JSM contact after 5 min") || strings.Contains(activate.Summary, "device") {
+	if !strings.Contains(activate.Summary, "JSM push contact after 5 min") || strings.Contains(activate.Summary, "device") {
 		t.Fatal(activate.Summary)
 	}
 	if _, err := f.s.Apply(t.Context(), activate, nil); err != nil {
@@ -412,6 +414,61 @@ func TestRestageAndActivateEditedRule(t *testing.T) {
 	remaining := plan(rules)
 	itemFor(t, remaining, "notification-rule/high", review.Manual)
 	itemFor(t, remaining, "notification-rule/schedule-start-H1", review.Create)
+}
+
+func TestRestageDiffMatchesRepeatedContactsAndProtectsLegacyDeviceIDs(t *testing.T) {
+	old := ruleView{AllStepsEnabled: true, Steps: []deliveryStep{
+		{Target: "primary", Minutes: 2}, {Target: "primary", Minutes: 5}, {Target: "legacy-private-device", Minutes: 3},
+	}}
+	proposed := []ruleStep{
+		{Target: "primary", Contact: "CE", Method: "email", Minutes: 5},
+		{Target: "primary", Contact: "CE", Method: "email", Minutes: 9},
+		{Target: "mobile", Contact: "CS", Method: "sms", Minutes: 10},
+	}
+	want := []string{"Retimed email CE from 2 min to 9 min.", "Added SMS CS after 10 min.", "Removed JSM contact after 3 min."}
+	if got := old.stepChanges(proposed, targetInventory{}); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestFreeHandoffRecipientsInPreviewAndActivation(t *testing.T) {
+	f, src, _, emailMapping := stagedRuleFixture(t)
+	f.j.Answer("GET", f.j.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": untouchedRules(t)})
+	dst, err := f.s.readTarget(t.Context(), f.u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.tier = "free"
+	f.s.initialRules = map[identity]string{f.u: "defaults"}
+	on := true
+	src.Contacts = append(src.Contacts, contact{ID: "CS", Method: "sms", Match: "verified-sms"})
+	dst.Existing["sms"] = []existingContact{{ID: "mobile", Match: "verified-sms", Enabled: &on}}
+	mapped := func(pd review.Ref, kind string) (review.Ref, bool) {
+		if pd == (review.Ref{Type: "contact", ID: "CS"}) && kind == "contact" {
+			return review.Ref{Type: kind, ID: "mobile"}, true
+		}
+		return emailMapping(pd, kind)
+	}
+	src.Rules = []rule{{"A", "C1", "both", 60}, {"B", "CS", "oncall", 20}, {"C", "CS", "oncall", 15}, {"D", "C1", "offcall", 0}}
+	for _, activate := range []bool{false, true} {
+		f.s.activate = activate
+		rows, err := f.s.planRules(f.u, src, *dst, mapped, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action := review.Manual
+		if activate {
+			action = review.Update
+		}
+		plan := run.Planned{Items: rows}
+		start := itemFor(t, plan, "notification-rule/schedule-start", action)
+		end := itemFor(t, plan, "notification-rule/schedule-end", action)
+		if !slices.Equal(start.Details, []string{"1 hour before shift start — email C1, SMS CS", "15 minutes before shift start — email C1, SMS CS"}) ||
+			!slices.Equal(end.Details, []string{"1 hour before shift end — email C1", "Just before shift end — email C1"}) ||
+			!strings.Contains(start.Summary, "rounded from 20 minutes to 15") {
+			t.Fatalf("activate %t: start %+v, end %+v", activate, start, end)
+		}
+	}
 }
 
 func TestEventSpecificCutoverAndGuardRecovery(t *testing.T) {
