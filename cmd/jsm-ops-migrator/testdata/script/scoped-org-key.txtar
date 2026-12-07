@@ -1,0 +1,57 @@
+# The Admin API lists no organization for an org API key created with scopes,
+# but reads the key's own organization by its ID. Login takes such a key once
+# the operator names the organization.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_TEST_SCOPED_ORG_KEY=1
+
+# With no organization named there is none to find, so login says how to name
+# it, and does not store a key that was not checked against an organization.
+! exec jsm-ops-migrator login --site acme
+stdout 'Org API key +missing +.*listed no organization for it, as it does for a key with scopes: pass --org-id'
+! grep 'org-canary' $WORK/keychain.json
+! stdout 'canary'
+
+# An organization the key cannot read still fails.
+! exec jsm-ops-migrator login --site acme --org-id org-2
+stdout 'Org API key +failed +the key cannot manage organization org-2'
+! grep 'org-canary' $WORK/keychain.json
+
+# With its own organization named, the key passes and is stored.
+exec jsm-ops-migrator login --site acme --org-id org-1
+stdout 'Org API key +ok +works for organization org-1'
+stdout 'Org admin +ok'
+stdout 'Stored in the OS keychain: PagerDuty API key, Atlassian account email, Atlassian API token and org API key.'
+stdout 'Saved in .*config.yaml: site acme.atlassian.net, cloudId cloud-1, organization org-1.'
+grep 'org-canary-0123456789' $WORK/keychain.json
+! stdout 'canary'
+! stderr .
+
+# plan checks the stored key the same way.
+exec jsm-ops-migrator plan --jsm-plan premium
+stdout 'Org API key +ok +works for organization org-1'
+
+# An organization ID that cannot be one is refused before anything is checked,
+# so the organization saved before stays.
+! exec jsm-ops-migrator login --site acme --org-id org-1/users
+stderr '^Error: --org-id: give the organization''s ID'
+! stdout 'Login checks'
+grep 'org_id: org-1' $WORK/home/jsm-ops-migrator/config.yaml
+grep 'org-canary-0123456789' $WORK/keychain.json
+
+# plan fails for such an ID instead of reporting a check that could not run.
+! exec jsm-ops-migrator plan --jsm-plan premium --org-id org-1/users
+stdout 'Org API key +failed +org-1/users cannot be an organization ID'
+
+# A key the Admin API refuses the list of organizations is still checked
+# against the organization that is named.
+env JSM_OPS_MIGRATOR_TEST_SCOPED_ORG_KEY=list-denied
+exec jsm-ops-migrator login --site acme --org-id org-1
+stdout 'Org API key +ok +works for organization org-1'
+! exec jsm-ops-migrator login --site acme --org-id org-2
+stdout 'Org API key +failed +the key cannot manage organization org-2'

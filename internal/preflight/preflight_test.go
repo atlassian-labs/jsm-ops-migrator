@@ -68,6 +68,87 @@ func TestEveryCheckPassesWhenAllIsWell(t *testing.T) {
 	}
 }
 
+// scoped makes the org API key one created with scopes: the Admin API lists
+// no organization for it, and reads org-1 by its ID with the result err.
+func scoped(err error) func(*testkit.FakeAPIs, *preflight.Input) {
+	return func(f *testkit.FakeAPIs, _ *preflight.Input) {
+		f.ScopedOrgs, f.Orgs, f.OrgErr = f.Orgs, nil, err
+	}
+}
+
+// The Admin API lists no organization for a key created with scopes, so the
+// check reads the organization that was set by its ID. The checks after it
+// run as for any key that works, and the report names the organization.
+func TestAKeyWithScopesPassesByReadingItsOrganization(t *testing.T) {
+	f, in := testkit.HealthyAPIs(now), healthyInput()
+	scoped(nil)(f, &in)
+	r := runChecks(t, f, in)
+	if got, detail := status(t, r, preflight.OrgKey); got != preflight.OK {
+		t.Errorf("org key: %s %q, want ok", got, detail)
+	}
+	if got, detail := status(t, r, preflight.OrgAdmin); got != preflight.Warning {
+		t.Errorf("org admin: %s %q, want the account found", got, detail)
+	}
+	if !slices.Equal(r.Orgs, []preflight.Org{{ID: "org-1", Name: "Acme"}}) {
+		t.Errorf("orgs %+v, want the one read by ID", r.Orgs)
+	}
+	for _, want := range []string{"admin orgs", "admin org org-1", "admin find user org-1"} {
+		if !slices.Contains(f.Calls(), want) {
+			t.Errorf("no call %q in %v", want, f.Calls())
+		}
+	}
+}
+
+// A key the Admin API refuses the directory search passed its own check, so
+// only the report can tell login not to store it. An account that is simply
+// not in the organization says nothing against the key.
+func TestAKeyRefusedTheDirectorySearchIsReportedAsDenied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*testkit.FakeAPIs, *preflight.Input)
+		denied bool
+	}{
+		"all is well": {func(*testkit.FakeAPIs, *preflight.Input) {}, false},
+		"search forbidden": {func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.FindErr = fmt.Errorf("users/search: 403: %w", httperr.ErrForbidden)
+		}, true},
+		"search rejected": {func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.FindErr = fmt.Errorf("users/search: 401: %w", httperr.ErrUnauthorized)
+		}, true},
+		"search unreachable": {func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.FindErr = fmt.Errorf("dial tcp: %w", httperr.ErrUnavailable)
+		}, false},
+		"operator not in the organization": {func(_ *testkit.FakeAPIs, in *preflight.Input) {
+			in.Credentials = in.Credentials.With(credentials.AtlassianEmail, "someone@example.com")
+		}, false},
+	} {
+		f, in := testkit.HealthyAPIs(now), healthyInput()
+		scoped(nil)(f, &in)
+		tc.change(f, &in)
+		r := runChecks(t, f, in)
+		if got, detail := status(t, r, preflight.OrgKey); got != preflight.OK {
+			t.Errorf("%s: org key %s %q, want ok", name, got, detail)
+		}
+		if r.OrgKeyDenied != tc.denied {
+			t.Errorf("%s: denied %v, want %v", name, r.OrgKeyDenied, tc.denied)
+		}
+	}
+}
+
+// A key without scopes lists its organization, which is all the check needs:
+// the read by ID is only for an organization the list left out.
+func TestAListedOrganizationIsNotReadAgain(t *testing.T) {
+	f := testkit.HealthyAPIs(now)
+	r := runChecks(t, f, healthyInput())
+	if got, detail := status(t, r, preflight.OrgKey); got != preflight.OK || !strings.Contains(detail, "works for organization org-1") {
+		t.Errorf("org key: %s %q", got, detail)
+	}
+	for _, call := range f.Calls() {
+		if strings.HasPrefix(call, "admin org ") {
+			t.Errorf("read a listed organization by ID: %s", call)
+		}
+	}
+}
+
 // Each check, one failure at a time; every other check must still run.
 func TestEachCheckResult(t *testing.T) {
 	unavailable := fmt.Errorf("dial tcp: %w", httperr.ErrUnavailable)
@@ -142,10 +223,38 @@ func TestEachCheckResult(t *testing.T) {
 			preflight.OrgKey, preflight.Failed, "rejected"},
 		{"no organization set", func(_ *testkit.FakeAPIs, in *preflight.Input) { in.OrgID = "" },
 			preflight.OrgKey, preflight.Missing, "no organization is set"},
-		{"org key forbidden", func(f *testkit.FakeAPIs, _ *preflight.Input) { f.OrgsErr = httperr.ErrForbidden },
-			preflight.OrgKey, preflight.Failed, "does not allow this key"},
+		{"org list forbidden, no organization set", func(f *testkit.FakeAPIs, in *preflight.Input) {
+			f.OrgsErr = httperr.ErrForbidden
+			in.OrgID = ""
+		}, preflight.OrgKey, preflight.Failed, "does not allow this key to list its organizations: pass --org-id"},
+		{"org list forbidden, organization read by ID", func(f *testkit.FakeAPIs, _ *preflight.Input) { f.OrgsErr = httperr.ErrForbidden },
+			preflight.OrgKey, preflight.OK, "works for organization org-1"},
+		{"org list forbidden, organization forbidden", func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.OrgsErr, f.OrgErr = httperr.ErrForbidden, httperr.ErrForbidden
+		}, preflight.OrgKey, preflight.Failed, "cannot manage organization org-1"},
+		{"org list forbidden, organization unreachable", func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.OrgsErr, f.OrgErr = httperr.ErrForbidden, unavailable
+		}, preflight.OrgKey, preflight.NotChecked, "dial tcp"},
+		{"organization ID that cannot be one", func(f *testkit.FakeAPIs, in *preflight.Input) {
+			in.OrgID = "org-1/users"
+			f.OrgErr = fmt.Errorf("%w: the organization ID is empty or is not one path segment", httperr.ErrRefused)
+		}, preflight.OrgKey, preflight.Failed, "org-1/users cannot be an organization ID"},
 		{"organization the key cannot manage", func(_ *testkit.FakeAPIs, in *preflight.Input) { in.OrgID = "org-2" },
 			preflight.OrgKey, preflight.Failed, "cannot manage organization org-2"},
+		{"key with scopes, organization read by ID", scoped(nil),
+			preflight.OrgKey, preflight.OK, "works for organization org-1"},
+		{"key with scopes, organization forbidden", scoped(fmt.Errorf("GET /admin/v1/orgs/org-1: 403: %w", httperr.ErrForbidden)),
+			preflight.OrgKey, preflight.Failed, "cannot manage organization org-1"},
+		{"key with scopes, organization not found", scoped(fmt.Errorf("GET /admin/v1/orgs/org-1: 404: %w", httperr.ErrNotFound)),
+			preflight.OrgKey, preflight.Failed, "cannot manage organization org-1"},
+		{"key with scopes, rejected reading the organization", scoped(fmt.Errorf("GET /admin/v1/orgs/org-1: 401: %w", httperr.ErrUnauthorized)),
+			preflight.OrgKey, preflight.Failed, "rejected"},
+		{"key with scopes, organization unreachable", scoped(unavailable),
+			preflight.OrgKey, preflight.NotChecked, "dial tcp"},
+		{"key with scopes, no organization set", func(f *testkit.FakeAPIs, in *preflight.Input) {
+			scoped(nil)(f, in)
+			in.OrgID = ""
+		}, preflight.OrgKey, preflight.Missing, "listed no organization for it, as it does for a key with scopes: pass --org-id"},
 
 		{"operator not in the organization", func(_ *testkit.FakeAPIs, in *preflight.Input) {
 			in.Credentials = in.Credentials.With(credentials.AtlassianEmail, "someone@example.com")

@@ -75,6 +75,13 @@ func runLogin(ctx context.Context, env *Env, f LoginFlags) error {
 	if site, err = normalizeSite(site); err != nil {
 		return fmt.Errorf("--site: %w", err)
 	}
+	// Before any check runs: an organization whose check does not pass
+	// replaces the saved one, and a mistyped ID must not cost the operator
+	// the organization that works.
+	orgID = strings.TrimSpace(orgID)
+	if err := validateOrgID(orgID); err != nil {
+		return fmt.Errorf("--org-id: %w", err)
+	}
 	// The API clients send a staging site's calls to the staging API host,
 	// so they must see the site being checked, not the saved one.
 	env.Config.Site = site
@@ -122,6 +129,12 @@ func runLogin(ctx context.Context, env *Env, f LoginFlags) error {
 	var keep, rejected, unchecked []credentials.Kind
 	for _, k := range credentials.Kinds {
 		switch status := checkStatus(report, k); {
+		case k == credentials.OrgAPIKey && report.OrgKeyDenied:
+			// The key read its organization, so its own check passed, but
+			// the Admin API refused it the directory search. Storing it
+			// would replace a key that can run the migration with one that
+			// cannot.
+			rejected = append(rejected, k)
 		case status == preflight.OK, status == preflight.Warning:
 			keep = append(keep, k)
 		case status == preflight.Missing && k == credentials.OrgAPIKey && len(report.Orgs) > 0:
@@ -314,8 +327,10 @@ func askLogin(ctx context.Context, env *Env, stored, given credentials.Set, site
 	qs = append(qs, tui.Question{
 		Title: "Organization ID",
 		Description: "In https://admin.atlassian.com, the ID after /o/ in the address.\n" +
-			"Leave it empty to use the organization the org API key manages.",
-		Value: orgID,
+			"Leave it empty to use the organization the org API key lists.\n" +
+			"A key created with scopes lists none, so enter the ID.",
+		Value:    orgID,
+		Validate: validateOrgID,
 	})
 	kinds = append(kinds, orgQ)
 
@@ -423,6 +438,20 @@ func normalizeSite(s string) (string, error) {
 		return "", errors.New("give the site's address, for example acme.atlassian.net")
 	}
 	return host, nil
+}
+
+// orgIDRe is what an organization ID may hold. The ID becomes one segment of
+// the path of every Admin and Teams API call, so nothing that could end the
+// segment or start a query is let through.
+var orgIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// validateOrgID refuses what cannot be an organization ID. An empty one is
+// fine: login then looks for the organization of the org API key.
+func validateOrgID(v string) error {
+	if v = strings.TrimSpace(v); v != "" && !orgIDRe.MatchString(v) {
+		return errors.New("give the organization's ID, the part after /o/ in its address in https://admin.atlassian.com")
+	}
+	return nil
 }
 
 func validateEmail(v string) error {
