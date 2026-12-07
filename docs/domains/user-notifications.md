@@ -54,7 +54,7 @@ jsm-ops-migrator plan --notification-rules --workspace "$WORKSPACE"
 
 Only users whose JSM rules were empty or untouched qualify for rule migration. The workspace checks the snapshot reviewed before its first contact or rule write for that user. Even renaming the default Acknowledged Alert counts as customization. All three plans skip rule migration for users who started with customized rules. Their contacts can still migrate. For eligible users, later changes to a default can send that event to manual review. If a rule is waiting on a contact mapping, its row names the contact to resolve.
 
-Open **Items** in the staging review, or read the same proposals in `plan.md`.
+Open **Items** in the staging review, or read the same proposals in `plan.md`. Delivery steps identify mapped contacts by their JSM contact ID so you can follow the same recipient across current and proposed settings.
 
 **Paid tiers.** Review the contact and delay of each High urgency and Low urgency step. For handoffs, the planner rounds the PagerDuty advance to the nearest supported time before the shift starts or ends (just before, 15 minutes, one hour or one day). The plan shows the original time when it rounds. Reminders for the same event, contact and rounded time share a rule. Apply this staging version, then check in JSM that the new rules are disabled.
 

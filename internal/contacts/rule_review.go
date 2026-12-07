@@ -14,7 +14,7 @@ func channelLabel(method string) string {
 }
 
 func (s ruleStep) label() string {
-	return channelLabel(s.Method) + " " + s.Contact
+	return channelLabel(s.Method) + " " + s.Target
 }
 
 func (s deliveryStep) label(dst targetInventory) string {
@@ -38,10 +38,12 @@ func (v ruleView) stepChanges(proposed []ruleStep, dst targetInventory) []string
 	// then pair remaining occurrences of the same target in delivery order.
 	used := make([]bool, len(v.Steps))
 	unchanged := make([]bool, len(proposed))
+	reordered := false
 	for i, next := range proposed {
 		for j, old := range v.Steps {
 			if !used[j] && old.Target == next.Target && old.Minutes == next.Minutes {
 				used[j], unchanged[i] = true, true
+				reordered = reordered || i != j
 				break
 			}
 		}
@@ -65,6 +67,9 @@ func (v ruleView) stepChanges(proposed []ruleStep, dst targetInventory) []string
 		if !used[i] {
 			changes = append(changes, fmt.Sprintf("Removed %s after %d min.", old.label(dst), old.Minutes))
 		}
+	}
+	if len(changes) == 0 && reordered {
+		changes = append(changes, "Reorder the existing delivery steps to match the proposed sequence.")
 	}
 	if !v.AllStepsEnabled {
 		changes = append(changes, "All proposed steps will be enabled.")

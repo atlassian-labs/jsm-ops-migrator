@@ -104,6 +104,27 @@ func TestDeliveryDetailsRoundTripAndChangeHistory(t *testing.T) {
 	}
 }
 
+func TestRenderPlanNestsDetailsAfterDependencies(t *testing.T) {
+	p := review.Plan{Items: make([]review.Item, 101)}
+	for i := range p.Items {
+		p.Items[i] = review.Item{Key: fmt.Sprintf("rules/%d", i+1), Action: review.Update, Summary: "Change delivery."}
+	}
+	for _, n := range []int{9, 10, 99, 100} {
+		p.Items[n-1].DependsOn = []string{"rules/1"}
+		p.Items[n-1].Details = []string{"First detail.", "Second detail."}
+	}
+	md := string(review.RenderPlan(p))
+	for _, tc := range []struct {
+		n      int
+		indent string
+	}{{9, "   "}, {10, "    "}, {99, "    "}, {100, "     "}} {
+		want := fmt.Sprintf("%d. `rules/%d` update: Change delivery.\n%sAfter `rules/1`.\n%s- First detail.\n%s- Second detail.\n%d. ", tc.n, tc.n, tc.indent, tc.indent, tc.indent, tc.n+1)
+		if !strings.Contains(md, want) {
+			t.Errorf("incorrect Markdown nesting for plan item %d", tc.n)
+		}
+	}
+}
+
 // readyPlan is samplePlan with nothing that stops apply: no blocker, and
 // every read complete.
 func readyPlan() review.Plan {
