@@ -1,0 +1,74 @@
+# A refused Admin role fails its item with the reason, and the next plan proposes the role again.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=scim
+env JSM_OPS_MIGRATOR_ACCOUNT_ROLES=assign
+env TEST_ACCESS_PHASE=operator
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# A first run verifies the admin's account, so the later plans have one to name.
+exec jsm-ops-migrator plan
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "completed"'
+
+# The site does not take the Admin role through the API.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 update'
+cp $W/plans/v2/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
+env TEST_ROLE_ASSIGNMENT=gate-off
+! exec jsm-ops-migrator apply --version 2 --output json
+stdout '"state": "completed"'
+stdout '"failed": 1'
+stdout '"code": "admin_not_assignable"'
+! stdout '"code": "roles_not_allowed"'
+
+# The API token may not assign roles. The status is the same, so the words decide.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 update'
+cp $W/plans/v3/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 3 --csv reviewed.csv
+env TEST_ROLE_ASSIGNMENT=not-allowed
+! exec jsm-ops-migrator apply --version 3 --output json
+stdout '"failed": 1'
+stdout '"code": "roles_not_allowed"'
+! stdout '"code": "admin_not_assignable"'
+
+# Operations has no user for the account.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 update'
+cp $W/plans/v4/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 4 --csv reviewed.csv
+env TEST_ROLE_ASSIGNMENT=user-missing
+! exec jsm-ops-migrator apply --version 4 --output json
+stdout '"failed": 1'
+stdout '"code": "operations_user_missing"'
+
+# An admin through Atlassian Administration is an Operations admin already: the item is done, and the user is linked.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 update'
+cp $W/plans/v5/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 5 --csv reviewed.csv
+env TEST_ROLE_ASSIGNMENT=already-admin
+exec jsm-ops-migrator apply --version 5 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 map'
+
+! stdout 'canary'
+! stderr 'canary'

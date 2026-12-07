@@ -1,0 +1,47 @@
+# An assignment JSM Operations did not answer keeps the run open, and resume does not send it again too soon.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=scim
+env JSM_OPS_MIGRATOR_ACCOUNT_ROLES=assign
+env TEST_ACCESS_PHASE=operator
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# A first run verifies the admin's account, so the next plan has one to name.
+exec jsm-ops-migrator plan
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "completed"'
+
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 update'
+cp $W/plans/v2/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
+env TEST_ROLE_ASSIGNMENT=unanswered
+! exec jsm-ops-migrator apply --version 2 --output json
+stdout '"state": "interrupted"'
+stdout '"unknown": 1'
+stdout '"code": "outcome_unknown"'
+
+# The site answers again here. A call this recent may still take effect, so resume waits instead of assigning twice.
+env TEST_ROLE_ASSIGNMENT=
+! exec jsm-ops-migrator resume --output json
+stdout '"state": "interrupted"'
+stdout '"unknown": 1'
+stdout '"code": "lookup_too_soon"'
+
+# Nothing is planned over the open run.
+! exec jsm-ops-migrator plan
+stderr 'A run is unfinished'
+
+! stdout 'canary'
+! stderr 'canary'

@@ -1,0 +1,52 @@
+# Users of every PagerDuty role migrate, and only the Account Owner and the Global Admin are given Admin.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_TEST_EVERY_ROLE=1
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=scim
+env TEST_ACCESS_PHASE=operator
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# Reported by default: the owner and the admin are the two to decide by hand, and each role left as User has its own message.
+exec jsm-ops-migrator plan
+stdout 'users: 2 skip, 4 manual, 6 verify'
+stdout 'account_roles: 2 manual'
+grep 'account_roles/P1. manual: PagerDuty Account Owner[.] JSM Operations has no Owner role to give, and Admin is the closest[.]' $W/plans/v1/plan.md
+grep 'account_roles/P8. manual: PagerDuty Global Admin[.] This plan reports roles and assigns none' $W/plans/v1/plan.md
+! grep 'account_roles/P(9|10|11|12)\b' $W/plans/v1/plan.md
+grep 'account_roles_by_hand.: 2 PagerDuty admins are left for you to decide' $W/plans/v1/risk-queue.md
+grep 'account_roles_managers.: 5 users have the PagerDuty role Manager' $W/plans/v1/risk-queue.md
+grep 'account_roles_observers.: 1 user has the PagerDuty role Observer[.] In JSM Operations they become User' $W/plans/v1/risk-queue.md
+grep 'account_roles_restricted_access.: 1 user has the PagerDuty role Restricted Access[.] In JSM Operations they become User, which is wider' $W/plans/v1/risk-queue.md
+grep 'P10,responder@example.com,limited_user,account-of-responder,yes,map_existing' $W/plans/v1/mapping.csv
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1 P8 P9 P10 P11 P12
+exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+
+# Assigned on request: each of the two gets Admin on their own verified account, and nobody else gets an item.
+exec jsm-ops-migrator plan --account-roles assign
+stdout 'account_roles: 2 update'
+grep 'account_roles/P1. update \(JSM .account_role account-of-org-1.\): PagerDuty Account Owner[.]' $W/plans/v2/plan.md
+grep 'account_roles/P8. update \(JSM .account_role account-of-admin.\): PagerDuty Global Admin[.] Give this user.s verified Atlassian account the Admin role' $W/plans/v2/plan.md
+! grep 'account_roles/P(9|10|11|12)\b' $W/plans/v2/plan.md
+! grep 'account_roles_by_hand' $W/plans/v2/risk-queue.md
+cp $W/plans/v2/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1 P8 P9 P10 P11 P12
+exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 2 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+exec jsm-ops-migrator plan
+stdout 'account_roles: 2 map'
+
+! stdout 'canary'
+! stderr 'canary'

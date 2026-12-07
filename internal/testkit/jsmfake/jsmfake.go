@@ -98,6 +98,7 @@ type route struct {
 	status int
 	answer any
 	list   *list
+	with   func(url.Values) (int, any)
 }
 
 type list struct {
@@ -161,6 +162,15 @@ func (f *Fake) Answer(method, path string, status int, body any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.routes[routeKey(method, path)] = route{status: status, answer: body}
+}
+
+// AnswerWith makes method path answer what answer returns for the request's
+// query, for a path whose answer depends on it, such as a user read that
+// names the account it is asked about.
+func (f *Fake) AnswerWith(method, path string, answer func(query url.Values) (status int, body any)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.routes[routeKey(method, path)] = route{with: answer}
 }
 
 // List makes method path a list of items under key, paged the way its API
@@ -357,6 +367,9 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case ok && rt.list != nil:
 		f.page(w, fam, r, body, rt.list)
+	case ok && rt.with != nil:
+		status, answer := rt.with(r.URL.Query())
+		write(w, status, answer)
 	case ok:
 		write(w, rt.status, rt.answer)
 	case fam == tenantFamily && r.Method == http.MethodGet:
