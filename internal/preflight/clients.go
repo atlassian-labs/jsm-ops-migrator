@@ -41,8 +41,9 @@ type Atlassian interface {
 	CheckAccess(ctx context.Context, cloudID string) error
 	// CurrentAccountID identifies the authenticated Jira user for a named approval.
 	CurrentAccountID(ctx context.Context, cloudID, site string) (string, error)
-	// HasAPI reports whether the site has one of the public APIs that are
-	// still being built.
+	// HasAPI reports whether the site has one of the public APIs that not
+	// every site has. An API that is still being built is reported as
+	// missing without a call.
 	HasAPI(ctx context.Context, cloudID string, api API) (bool, error)
 }
 
@@ -84,8 +85,8 @@ type Account struct {
 	ActiveOrgAdmin bool   `json:"active_org_admin,omitempty"`
 }
 
-// API names one of the public JSM APIs that are still being built. The
-// steps that need one decide what to do when a site does not have it.
+// API names one of the public JSM APIs that not every site has. The steps
+// that need one decide what to do when a site does not have it.
 type API string
 
 const (
