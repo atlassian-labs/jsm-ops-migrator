@@ -1,0 +1,41 @@
+# A site that answers that its plan does not include services.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+env TEST_SERVICES_FAULT=not-in-plan
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# The check shows the site's answer, the read marks that it holds none of
+# the site's services, and the plan plans none of them.
+! exec jsm-ops-migrator plan
+stdout 'Services API +warning +the site answered that its plan has no services, so a plan cannot place them: if the site is on JSM Free, state it with --jsm-plan free'
+stdout 'Read JSM: complete'
+stdout 'services: 2 skip, 3 manual'
+stdout 'blocker +services_not_read +The JSM read holds none of the site.s services: the site answered that its plan does not include what this step reads[.] The site.s plan is stated as "standard" now'
+stdout 'state its plan as free with --jsm-plan free'
+grep '`services/PSVC1` manual: "Checkout API" is not planned: the JSM read holds none of the site.s services' $W/plans/v1/plan.md
+
+# Stated as free, the site is not read and nothing blocks.
+exec jsm-ops-migrator plan --jsm-plan free
+stdout 'Services API +warning +JSM Free has no services'
+grep 'free_plan' $W/plans/v2/risk-queue.md
+
+# The site has services by now. The read made as free cannot say which,
+# and a new JSM read can.
+env TEST_SERVICES_FAULT=
+! exec jsm-ops-migrator plan --only pagerduty
+stdout 'blocker +services_not_read +The JSM read holds none of the site.s services: it was made while the site.s plan was stated as JSM Free'
+exec jsm-ops-migrator plan
+stdout 'services: 1 create, 1 map, 3 skip'
+
+! stdout 'canary'
+! stderr 'canary'

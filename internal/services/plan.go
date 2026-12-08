@@ -99,7 +99,36 @@ type planner struct {
 	run.Planned
 	skipped []string
 	inUse   map[string]int
+	// read is the ID of the JSM read the plan is built from, and
+	// teamLinkedAfter the JSM read that the link of each PagerDuty team is
+	// newer than (run.Mapping.NewerThanJSMRead), by the team's ID.
+	read            int64
+	teamLinkedAfter map[string]int64
 }
+
+// stale reports that the JSM read is from before the run that linked team,
+// so it cannot hold what that run did for the team: Operations that the run
+// turned on are missing from it, and missing there is not missing on the
+// site.
+func (p *planner) stale(team string) bool {
+	return p.read != 0 && p.read <= p.teamLinkedAfter[team]
+}
+
+// What the owner of a service waits for. The teams step links a PagerDuty
+// team to its JSM team and turns Operations on for it in the run of a plan
+// that migrates the team, so the texts name that run and do not send the
+// operator to JSM to do by hand what a plan does. They promise nothing of
+// the plan on hand: it may leave the team out or only list it.
+const (
+	teamNotLinked = "%s, is not linked to a JSM team yet. The run of a plan that migrates the team links it. " +
+		"Run plan again after that run, so that the service is planned with its owner."
+	teamWithoutOperations = "%s, is JSM team %s, and the JSM read lists no Operations for that team: only a team with Operations can own a service. " +
+		"The run of a plan that migrates the team turns Operations on for it. " +
+		"Run plan again after that run, or once you have turned Operations on for the team in JSM. " +
+		"Where the plan reports the team as archived or deleted (team_link_gone), no plan migrates it until that is settled."
+	teamReadStale = "%s, is JSM team %s, which an earlier run linked after the JSM read this plan uses was made, so the read cannot say whether the team has Operations by now. " +
+		"Run plan again without " + onlyFlag + ", or with " + onlyFlag + " jsm, so that JSM is read again."
+)
 
 func (p *planner) note(class messages.Class, code, item, text string) {
 	p.Messages = append(p.Messages, messages.Message{Class: class, Code: code, Item: item, Text: text})
@@ -108,7 +137,7 @@ func (p *planner) note(class messages.Class, code, item, text string) {
 // plan makes the items and the messages. fieldsNote is why the read lists
 // no or not all custom field values, if it does not.
 func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote string) (run.Planned, error) {
-	p := &planner{inUse: map[string]int{}}
+	p := &planner{inUse: map[string]int{}, read: t.read, teamLinkedAfter: map[string]int64{}}
 	byName := map[string][]string{}
 	for ari, svc := range t.services {
 		if !svc.NameWithheld {
@@ -143,6 +172,9 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 			}
 			created[l.PagerDuty.ID] = l.Called
 			linkedAfter[l.PagerDuty.ID] = l.NewerThanJSMRead
+		}
+		if l.PagerDuty.Type == refTeam && l.JSM.Type == refTeam {
+			p.teamLinkedAfter[l.PagerDuty.ID] = l.NewerThanJSMRead
 		}
 	}
 
@@ -249,7 +281,7 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 			it.Action, it.JSM = review.Map, &existing
 			it.Summary = svc.title() + " is already migrated: an earlier run linked it to this JSM service." + leftInPagerDuty(svc.Settings)
 			p.count(svc.Settings)
-			owner, err := s.linkedOwner(p, it, svc, t, linked, created[svc.ID])
+			owner, err := s.linkedOwner(p, it, svc, t, linked, created[svc.ID], t.read != 0 && t.read <= linkedAfter[svc.ID])
 			if err != nil {
 				return run.Planned{}, err
 			}
@@ -271,7 +303,7 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 			it.Action = review.Manual
 			it.Summary = svc.title() + " is not migrated: another PagerDuty service has the same name."
 			p.note(messages.ManualTask, "name_not_unique", key, fmt.Sprintf(
-				"PagerDuty services %s have this name, whatever the case, and a JSM service's name is unique. Rename them in PagerDuty, or leave all but one out with %s or %s, then run plan again.",
+				"PagerDuty services %s have this name, whatever the case, and the plan creates no two services of one name. Rename them in PagerDuty, or leave all but one out with %s or %s, then run plan again.",
 				strings.Join(sameName[fold(svc.Name)], ", "), deferFlag, excludeFlag))
 			gone()
 		case !create && len(free) == 1:
@@ -282,7 +314,7 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 				"The site already has a service with this name, and the name is all that says they are the same service. Accept this to link them. To create a second service instead, use %s; to leave the service out, use %s or %s.",
 				createFlag, deferFlag, excludeFlag))
 			gone()
-			if _, err := s.linkedOwner(p, it, svc, t, linked, false); err != nil {
+			if _, err := s.linkedOwner(p, it, svc, t, linked, false, false); err != nil {
 				return run.Planned{}, err
 			}
 		case !create && len(free) > 1:
@@ -433,13 +465,23 @@ func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name st
 		case !migrated:
 			it.Summary = svc.title() + " is left out for now: its owner team is not migrated yet."
 			p.note(messages.ManualTask, "owner_team_not_migrated", it.Key, fmt.Sprintf(
-				"The service's owner, %s, has no JSM team yet. Migrate the team, then run plan again.", team.label()))
+				"The service's owner, "+teamNotLinked, team.label()))
+			return nil, nil
+		case !operations && t.incomplete:
+			// The read's own blocker says what to fix. A task that sends the
+			// operator to turn Operations on would be a wrong step for a
+			// team that has them.
+			it.Summary = svc.title() + " is left out for now: the JSM read is incomplete, so it cannot say whether its owner team has Operations."
+			return nil, nil
+		case !operations && p.stale(team.ID):
+			it.Summary = svc.title() + " is left out for now: the JSM read is older than the run that linked its owner team."
+			p.note(messages.ManualTask, "owner_team_read_older_than_link", it.Key, fmt.Sprintf(
+				"The service's owner, "+teamReadStale, team.label(), review.Quote(jsmTeam.ID)))
 			return nil, nil
 		case !operations:
 			it.Summary = svc.title() + " is left out for now: its owner team has no Operations on the site."
 			p.note(messages.ManualTask, "owner_team_without_operations", it.Key, fmt.Sprintf(
-				"The service's owner, %s, is JSM team %s, which has no Operations on the site, and only a team with Operations can own a service. Turn Operations on for the team, then run plan again.",
-				team.label(), review.Quote(jsmTeam.ID)))
+				"The service's owner, "+teamWithoutOperations, team.label(), review.Quote(jsmTeam.ID)))
 			return nil, nil
 		}
 		c.Team = jsmTeam.ID
@@ -482,13 +524,23 @@ func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name st
 // does not tell these from an owner call that never took effect, and a call
 // the plan shows is better than a service that stays without its owner and
 // without a word.
-func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targets, linked links, created bool) (*review.Item, error) {
+//
+// olderRead reports that the JSM read is from before the run that linked the
+// service last. That run may be the one that set the owner, so the texts then
+// say what the read lists and not what the site has: the call stays planned,
+// and the run reads the service before it sends it (applyOwner).
+func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targets, linked links, created, olderRead bool) (*review.Item, error) {
 	existing := t.services[it.JSM.ID]
+	ownerless, which := "it has no owner team now.", "which has no owner team now."
+	if olderRead {
+		ownerless = "the JSM read this plan uses lists no owner team for it. The read is from before the run that linked the service last, so the service can have its owner by now."
+		which = "for which the JSM read this plan uses lists no owner team. The read is from before the run that linked the service last: apply reads the service first, and sends nothing if it has its owner by now."
+	}
 	// outstanding says what the owner of a service a run created waits for.
 	outstanding := func(format string, args ...any) {
 		if created && !existing.Owned {
 			p.note(messages.ManualTask, "owner_outstanding", it.Key,
-				"An earlier run created this JSM service, and it has no owner team now. "+fmt.Sprintf(format, args...))
+				"An earlier run created this JSM service, and "+ownerless+" "+fmt.Sprintf(format, args...))
 		}
 	}
 	team, code, _ := s.Choices.ownerOf(svc)
@@ -505,7 +557,7 @@ func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targe
 	opsTeam, operations := t.opsTeams[jsmTeam.ID]
 	switch {
 	case !migrated:
-		outstanding("The service's owner in PagerDuty, %s, has no JSM team yet. Migrate the team, then run plan again.", team.label())
+		outstanding("The service's owner in PagerDuty, "+teamNotLinked, team.label())
 	case existing.Owned && existing.OwnerTeam == jsmTeam.ID:
 	case existing.Owned:
 		p.note(messages.Information, "owner_differs", it.Key, fmt.Sprintf(
@@ -513,13 +565,14 @@ func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targe
 	case !created:
 		p.note(messages.Information, "owner_not_set", it.Key, fmt.Sprintf(
 			"In PagerDuty the service belongs to %s. The JSM service has no owner team, and the plan leaves it so. Set its owner in JSM if it should have one.", team.label()))
+	case !operations && p.stale(team.ID):
+		outstanding("The service's owner in PagerDuty, "+teamReadStale, team.label(), review.Quote(jsmTeam.ID))
 	case !operations:
-		outstanding("The service's owner in PagerDuty, %s, is JSM team %s, which has no Operations on the site, and only a team with Operations can own a service. Turn Operations on for the team, then run plan again.",
-			team.label(), review.Quote(jsmTeam.ID))
+		outstanding("The service's owner in PagerDuty, "+teamWithoutOperations, team.label(), review.Quote(jsmTeam.ID))
 	default:
 		owner := review.Item{
 			Key: ownerKey(svc.ID), Action: review.Create, PagerDuty: it.PagerDuty, DependsOn: []string{it.Key},
-			Summary: fmt.Sprintf("Make %s the owner team of the JSM service %s, which an earlier run created and which has no owner team now.", team.label(), svc.title()),
+			Summary: fmt.Sprintf("Make %s the owner team of the JSM service %s, which an earlier run created and %s", team.label(), svc.title(), which),
 		}
 		var err error
 		if owner.Payload, err = json.Marshal(ownership{Team: jsmTeam.ID, OpsgenieTeam: opsTeam}); err != nil {

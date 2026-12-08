@@ -23,7 +23,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 
 ## docs
 
-Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs teams` for team creation, linking and Operations, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
+Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs teams` for team creation, linking and Operations, `docs services` for services and their owners, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
 
 The binary prints Markdown to standard output, so you can pipe a long guide to a pager. Use `--output json` for an object with `topic` and `markdown` fields. The guides work without credentials, a workspace or a network connection.
 
@@ -60,9 +60,11 @@ jsm-ops-migrator plan
 
 The first full plan checks both systems, reads PagerDuty first, then looks up the source users in the destination directory. It saves snapshots and review files locally. Planning makes no changes to either account. Supply the site's actual JSM tier when prompted, or set `--jsm-plan` for a script. Finish any outstanding write run with `resume` before planning again.
 
-Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. The default is review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access. In a terminal you can also choose it after a first plan: press `r` in its [review](#review) and plan again with the policy, the stakeholders and the side to read that you pick there.
+Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. By default, users and teams are for review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access. In a terminal you can also choose it after a first plan: press `r` in its [review](#review) and plan again with the policy, the stakeholders and the side to read that you pick there.
 
-Use `plan --only pagerduty` or `plan --only jsm` to refresh one side and reuse the other side's latest compatible snapshot. A full plan establishes both snapshots. The output shows which read was reused and when it was taken. If new or changed source logins lack a matching directory lookup, refresh JSM. When a credential is missing, plan can save the available side and ask for the missing input.
+The plan also proposes JSM services, whatever the policy: `apply` creates a service for each PagerDuty service that has no team, and links the ones the site already has once you accept that. A service that has a PagerDuty team waits until a run has migrated the team, which takes a provisioning policy. A service that has several PagerDuty teams is a blocker until you name its owner, for example `plan --service-owners PSVC5=PT2`, or leave it out. [Services](domains/services.md)
+
+Use `plan --only pagerduty` or `plan --only jsm` to refresh one side and reuse the other side's latest compatible snapshot. A full plan establishes both snapshots. The output shows which read was reused and when it was taken. If new or changed source logins lack a matching directory lookup, refresh JSM. After a run that migrated teams or created services, refresh JSM too: a JSM snapshot from before that run does not show what the run made, and the plan names each service it cannot plan from it. A JSM plan stated with `--jsm-plan` is checked for `plan --only pagerduty` as well, because it decides what is planned for services. When a credential is missing, plan can save the available side and ask for the missing input.
 
 In a terminal, `plan` ends in the [review](#review) of the plan it made: read the plan there, decide its user mappings and accept its warnings. `plan` exits as it would without the screen, so a plan with a blocker still ends with exit code 3 once you have read why, and a save that failed in the review is reported without changing how `plan` ends. An unchanged plan can reuse the same version. Each new version needs its own review.
 
@@ -137,11 +139,11 @@ The lists show a page at a time, with the details of the entry under the cursor 
 | `r` | On the Overview, plan again. A form asks with which settings first, and the new plan ends in its own review. |
 | `q` | Leave. The screen asks first when a user decision is not saved. |
 
-The form that `r` opens holds what `plan` otherwise takes as flags. `↑` `↓` move among the settings, `←` `→` change the one under the cursor, and `enter` plans. It starts from what the plan on screen was made with, flags included, so `enter` on an untouched form repeats that plan. Only a flag you give `review` itself comes first. A plan made by an earlier version of the tool did not record its settings: the form then starts from the workspace's settings, and says so. Where such a plan is one of the contacts or of the notification rules, it did not record which either: the Plan setting then starts unset and offers each of them, and `enter` plans nothing until you choose.
+The form that `r` opens holds what `plan` otherwise takes as flags. `↑` `↓` move among the settings, `←` `→` change the one under the cursor, and `enter` plans. It starts from what the plan on screen was made with, flags included, so `enter` on an untouched form repeats that plan for the four settings below. Only a flag you give `review` itself comes first. The plan's other settings, such as the choices for teams and services, are not in the form: the new plan takes them from `config.yaml`, from the environment, or from the flags of the command that opened the review. A plan made by an earlier version of the tool did not record its settings: the form then starts from the workspace's settings, and says so. Where such a plan is one of the contacts or of the notification rules, it did not record which either: the Plan setting then starts unset and offers each of them, and `enter` plans nothing until you choose.
 
 | Setting | Flag it stands for |
 | --- | --- |
-| Who grants JSM access | `--user-provisioning`: nobody for a plan to review only, the migration admin by invitation (`non-scim`), or the identity provider (`scim`). |
+| Who grants JSM access | `--user-provisioning`: nobody, which leaves users and teams for review only, the migration admin by invitation (`non-scim`), or the identity provider (`scim`). |
 | Stakeholders to include | `--include-stakeholders`: PagerDuty IDs separated by commas, typed in the form. |
 | Read | `--only`: both sides, PagerDuty only or JSM only. |
 | Plan | `--contacts`: the migration, or the users' contacts, which creates or maps contact methods and previews notification rules. |
@@ -217,7 +219,7 @@ Use item keys from `run.md`. Both skip flags are repeatable.
 | `--skip-create ITEM_KEY` | Leave an eligible unsent create for a future plan. For an attempted create with an unknown outcome, run `resume` without this flag first. The item's entry in `run.md` then says what the lookup found and from when the create can be skipped, which is at least ten minutes after the recorded attempt. If the lookup found no match, verify in JSM that the object is absent. If it found matching objects and cannot tell whether the create made one of them, the entry says what to check in JSM. The skip makes its own fresh lookup and applies only when that lookup gives one of these two results. Otherwise the item stays unresolved. An attempted create that is skipped ends as failed and saves no mapping. After a skip that left matching objects, plan again without `--only` or with `--only jsm`: a plan that reuses an earlier JSM snapshot does not see them, and reports a blocker for that create. An acknowledged create must be reconciled to its object. |
 | `--skip-verify ITEM_KEY` | Decline a pending readiness check in this run. Any change already made in the destination stays in effect. |
 
-The domain guides list eligible item keys and explain what happens to dependent work. [User recovery examples](domains/users.md#resume-user-access) · [Contact and rule recovery examples](domains/user-notifications.md#verify-delivery-settings-and-recover)
+The domain guides list eligible item keys and explain what happens to dependent work. [User recovery examples](domains/users.md#resume-user-access) · [Team recovery](domains/teams.md#resume-a-team) · [Service recovery](domains/services.md#resume-a-service) · [Contact and rule recovery examples](domains/user-notifications.md#verify-delivery-settings-and-recover)
 
 Finish any unfinished write run created by a build that predates snapshot coverage with its original build before upgrading that workspace.
 
@@ -239,10 +241,13 @@ The following settings can also come from the workspace's `config.yaml` or an en
 | `--pagerduty-region` | Region (`us` or `eu`). Login can discover the region. |
 | `--pagerduty-subdomain` | Accepted as a configuration setting. This build identifies the source account from the API response to the supplied key. Changing this setting does not switch accounts. |
 | `--jsm-plan` | Operator-stated site tier of `free`, `standard`, `premium` or `enterprise`. |
-| `--user-provisioning` | Omit for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
+| `--user-provisioning` | Omit to leave users and teams for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
 | `--include-stakeholders` | Comma-separated PagerDuty stakeholder IDs to consider for standard JSM access. |
 | `--teams` | Omit to migrate teams in a plan that has a user provisioning policy: create or link teams, add members and turn on Operations. Use `review` to only list what would be done. |
 | `--team-decisions` | Comma-separated choices for PagerDuty teams the plan does not settle: `<team ID>=<Atlassian team ID>`, `=create` or `=skip`. `plan review-teams` saves this setting for you. |
+| `--service-owners` | Comma-separated `SERVICE=TEAM` pairs of PagerDuty IDs: the owner team of each service that has several teams. [Services](domains/services.md#your-choices) |
+| `--exclude-services`, `--defer-services` | Comma-separated PagerDuty service IDs that are not migrated, or that are left for a later plan. |
+| `--create-services` | Comma-separated PagerDuty service IDs to create although the site has a service with the same name. |
 
 ## Exit codes
 

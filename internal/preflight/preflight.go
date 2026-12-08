@@ -83,7 +83,6 @@ var (
 )
 
 var apiChecks = map[ID]API{
-	Services:          ServicesAPI,
 	UserNotifications: UserNotificationsAPI,
 	GlobalEscalations: GlobalEscalationsAPI,
 }
@@ -219,6 +218,8 @@ func (r *run) check(id ID) (Status, string) {
 		return r.jsmPlan()
 	case Clock:
 		return r.clock()
+	case Services:
+		return r.services()
 	}
 	if api, ok := apiChecks[id]; ok {
 		return r.api(api)
@@ -445,6 +446,18 @@ func (r *run) clock() (Status, string) {
 	return Failed, fmt.Sprintf("%s %s the site's clock; JSM rejects override starts more than 10 minutes in the past, so set it right first", off, direction)
 }
 
+// services checks the API the services step reads and writes through. A
+// site on the free plan has no services, whatever the API answers, so the
+// stated plan decides first. The check also runs before apply and resume,
+// whose plan was made with the JSM plan stated then, so its words are
+// about a plan made for a Free site and not about the one on hand.
+func (r *run) services() (Status, string) {
+	if r.in.JSMPlan == "free" {
+		return Warning, "JSM Free has no services: a plan made for it creates none and lists each PagerDuty service to create by hand"
+	}
+	return r.api(ServicesAPI)
+}
+
 func (r *run) api(api API) (Status, string) {
 	switch {
 	case len(r.in.Credentials.Missing(credentials.AtlassianEmail, credentials.AtlassianToken)) > 0:
@@ -456,8 +469,21 @@ func (r *run) api(api API) (Status, string) {
 		// token the site did not accept is not sent again.
 		return NotChecked, "needs a working Atlassian email and API token"
 	}
-	ok, err := r.c.Atlassian.HasAPI(r.ctx, r.cloudID(), api)
+	ok, err := r.c.Atlassian.HasAPI(r.ctx, r.cloudID(), r.in.Site, api)
 	switch {
+	case api == ServicesAPI && errors.Is(err, httperr.ErrNotInPlan):
+		// The site answered, so the check ran. The services step takes the
+		// same answer for a site without services and blocks the plan until
+		// the stated plan agrees, so the way out is named here already.
+		return Warning, "the site answered that its plan has no services, so a plan cannot place them: " +
+			"if the site is on JSM Free, state it with --jsm-plan free"
+	case api == ServicesAPI && errors.Is(err, httperr.ErrForbidden):
+		// The API answered, and closes these reads to this credential. Only
+		// the check can say what to do about that: the read that fails next
+		// names the call, not the way out.
+		_, detail := notChecked(err)
+		return Warning, strings.TrimSuffix(detail, ".") +
+			"; a plan cannot read the site's services with this credential: if the API token has scopes, use one without"
 	case err != nil:
 		return notChecked(err)
 	case ok:

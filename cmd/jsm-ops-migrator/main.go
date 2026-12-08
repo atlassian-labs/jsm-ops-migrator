@@ -19,12 +19,15 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/admin"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/graphql"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/jira"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
 	teamsapi "github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/teams"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/pd"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/services"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/teams"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/users"
@@ -111,7 +114,8 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 		}
 		return steps(h, env.Config)
 	}
-	// Without settings nothing can be wrong with them.
+	// Without settings nothing can be wrong with them, and there is no
+	// choice of the operator's to misread.
 	named, _ := steps(nil, cli.Config{})
 	opts.StepFormats = engine.ReadFormats(named)
 	opts.ContactStepFormats = engine.ReadFormats([]engine.Step{&contacts.Step{}})
@@ -120,6 +124,9 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 // steps are the migration's steps, which make their calls through h. Their
 // names and the formats they read in need no client. Users come first: the
 // teams step takes each member's account from the result of its users item.
+// Services come after the teams, whose links name each service's owner team.
+// A setting that holds the operator's choices and cannot be read is an error:
+// a typing mistake must not pass for a decision.
 func steps(h *httpx.Client, cfg cli.Config) ([]engine.Step, error) {
 	stakeholders := map[string]bool{}
 	for _, id := range strings.Split(cfg.IncludeStakeholders, ",") {
@@ -130,6 +137,12 @@ func steps(h *httpx.Client, cfg cli.Config) ([]engine.Step, error) {
 	decisions, err := teams.ParseDecisions(cfg.TeamDecisions)
 	if err != nil {
 		return nil, err
+	}
+	choices, err := services.ParseChoices(cfg.ServiceOwners, cfg.ExcludeServices, cfg.DeferServices, cfg.CreateServices)
+	if err != nil {
+		// The setting is what is wrong, as with a team decision that cannot
+		// be read, so the command ends as it does for that one.
+		return nil, messages.ValidationFailed(err)
 	}
 	// Teams follow the users: a plan that verifies users migrates teams too,
 	// unless the operator holds them back. Asked for by name, they are
@@ -149,6 +162,13 @@ func steps(h *httpx.Client, cfg cli.Config) ([]engine.Step, error) {
 				return jira.CurrentAccountID(ctx, h, cfg.CloudID, cfg.Site)
 			},
 			Migrate: migrateTeams, UsersVerified: usersVerified, Decisions: decisions,
+		},
+		services.Step{
+			PD: pd.New(h), Graph: graphql.New(h, cfg.Site), CloudID: cfg.CloudID,
+			// The step compares the plan as it is. A command that runs no
+			// check of it, such as plan approve-mappings, hands the setting
+			// on as it was typed, so it is put in the check's form here.
+			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), Choices: choices,
 		},
 	}, nil
 }

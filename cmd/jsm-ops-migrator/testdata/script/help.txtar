@@ -19,11 +19,15 @@ stdout 'jsm-ops-migrator docs user-notifications'
 exec jsm-ops-migrator docs --help
 stdout '^  users '
 stdout '^  user-notifications +Migrate contact methods, stage rules and activate notifications$'
+stdout '^  services '
 exec jsm-ops-migrator docs users
 stdout '^# Users$'
 stdout '^## Resume user access$'
 exec jsm-ops-migrator docs user-notifications
 stdout '^# User notifications$'
+exec jsm-ops-migrator docs services
+stdout '^# Services$'
+stdout '--service-owners'
 exec jsm-ops-migrator docs commands
 stdout '^# Command reference$'
 exec jsm-ops-migrator docs review-user-mappings

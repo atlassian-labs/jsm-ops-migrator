@@ -183,8 +183,10 @@ func confirmedVersion(ctx context.Context, e *engine.Engine, latest *engine.Plan
 
 // writeNeeds are the checks apply and resume write on: the API token makes every call,
 // and the others identify the accounts the plan was made for and the
-// operator the confirmation names. The checks of the plan, the clock and the
-// APIs still being built keep their warnings: no call depends on them alone.
+// operator the confirmation names. The checks of the plan, the clock, the
+// services API and the APIs still being built keep their warnings: a service
+// call the API refuses is recorded with its item, and no other call depends
+// on them.
 var writeNeeds = []preflight.ID{preflight.PagerDutyKey, preflight.Site, preflight.AtlassianToken, preflight.OrgKey, preflight.OrgAdmin}
 
 // writePreflightError also rejects required checks that could not run.

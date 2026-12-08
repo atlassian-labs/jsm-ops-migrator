@@ -131,7 +131,7 @@ func TestReviewPlanGivesBackTheSettingsOfTheNewPlan(t *testing.T) {
 	// Plan again, with the settings as they are.
 	got, err = ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r)
 	if err != nil || got != (PlanOutcome{Next: NextPlan, Plan: r.Options}) ||
-		!strings.Contains(out.String(), "Plan again with these settings? Who grants JSM access: nobody: a plan to review only. Stakeholders to include: P4. Read: PagerDuty and JSM. Plan: the migration.\n"+
+		!strings.Contains(out.String(), "Plan again with these settings? Who grants JSM access: nobody: users and teams are for review only. Stakeholders to include: P4. Read: PagerDuty and JSM. Plan: the migration.\n"+
 			"1. Plan with these settings\n2. Change the settings first\n3. Back\nEnter a number between 1 and 3 (Enter keeps 1): ") {
 		t.Errorf("by number, as they are: %+v, %v\n%s", got, err, out.String())
 	}
@@ -143,7 +143,7 @@ func TestReviewPlanGivesBackTheSettingsOfTheNewPlan(t *testing.T) {
 		t.Errorf("by number, changed: %+v, %v, want %+v\n%s", got, err, want, out.String())
 	}
 	for _, s := range []string{
-		"Who grants JSM access?\n1. nobody: a plan to review only. The plan proposes a mapping for each user, to review.",
+		"Who grants JSM access?\n1. nobody: users and teams are for review only. The plan proposes a mapping for each user and lists the teams, to review.",
 		"Stakeholders to include, as PagerDuty IDs separated by commas (Enter keeps P4, - for none): ",
 		"Read?\n1. PagerDuty and JSM. Both accounts are read again.\n",
 		"Plan?\n1. the migration. The plan is the one apply runs.\n2. the users' contacts.",

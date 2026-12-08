@@ -675,3 +675,18 @@ func TestLookupsSayWhatTheyCannotTell(t *testing.T) {
 		t.Errorf("a service the site no longer has: %v", got)
 	}
 }
+
+// A plan with a call for services is not run while the site's plan is stated
+// as JSM Free: it was made while another plan was stated, and the engine asks
+// before a run exists.
+func TestAPlansCallsAreRefusedWhileTheSiteIsStatedAsFree(t *testing.T) {
+	it := review.Item{Key: "services/PSVC1", Action: review.Create}
+	if err := (Step{JSMPlan: "free"}).CheckItemConfig(it); err == nil || !strings.Contains(err.Error(), "--jsm-plan") {
+		t.Errorf("stated as free: %v", err)
+	}
+	for _, plan := range []string{"", "standard", "premium", "enterprise"} {
+		if err := (Step{JSMPlan: plan}).CheckItemConfig(it); err != nil {
+			t.Errorf("stated as %q: %v", plan, err)
+		}
+	}
+}

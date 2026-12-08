@@ -1,0 +1,59 @@
+# What the operator's choices do to the plan.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=premium
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# An owner choice that names no team of the service blocks the plan: a
+# team PagerDuty does not list for it, and any team for a service without
+# one. A service that is left out needs no owner.
+! exec jsm-ops-migrator plan --service-owners PSVC5=PT9,PSVC1=PT1,PSVC2=PT1
+stdout 'blocker +services/PSVC5/owner_choice_invalid +--service-owners names team "PT9" as the owner of this service, but PagerDuty lists team "Payments" .PT1., team "Platform" .PT2. for it'
+stdout 'blocker +services/PSVC1/owner_choice_invalid +--service-owners names team "PT1" as the owner of this service, but PagerDuty lists no team for it'
+! stdout 'services/PSVC2/owner_choice_invalid'
+! stdout 'owner_choice_required'
+stderr '^Error: Plan v1 has 2 blockers to fix first$'
+
+# A choice that names a team of the service settles it, and an ID that is
+# no service's is a warning.
+exec jsm-ops-migrator plan --service-owners PSVC5=PT2 --exclude-services PSVC9
+grep '`services/PSVC5` skip: "Mail" is left out for now: its owner team is not migrated yet' $W/plans/v2/plan.md
+grep 'services/PSVC5/owner_team_not_migrated.: The service.s owner, team "Platform" .PT2., is not linked to a JSM team yet' $W/plans/v2/risk-queue.md
+grep 'choice_unmatched.: These IDs in --service-owners, --exclude-services, --defer-services or --create-services are no PagerDuty service.s: "PSVC9"' $W/plans/v2/risk-queue.md
+
+# A choice can come from the environment, and a flag adds to it.
+env JSM_OPS_MIGRATOR_EXCLUDE_SERVICES=PSVC3
+exec jsm-ops-migrator plan --defer-services PSVC5
+grep '`services/PSVC3` skip: "Billing" is left out: excluded with --exclude-services' $W/plans/v3/plan.md
+env JSM_OPS_MIGRATOR_EXCLUDE_SERVICES=
+
+# A service in two lists is an error.
+! exec jsm-ops-migrator plan --defer-services PSVC5 --exclude-services PSVC5
+stderr 'ervice "PSVC5" is in both --exclude-services and --defer-services'
+
+# --create-services makes a second service beside the one of the same name.
+exec jsm-ops-migrator plan --defer-services PSVC5 --create-services PSVC4
+grep '`services/PSVC4` create: Create the JSM service "Reports"' $W/plans/v4/plan.md
+cp $W/plans/v4/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v4/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+exec jsm-ops-migrator apply --version 4
+grep '"id":"ari:cloud:graph::service/cloud-1/reports","name":"reports"' site.json
+grep '"id":"ari:cloud:graph::service/cloud-1/reports-2","name":"Reports"' site.json
+
+# The next plan finds the service by the link the run recorded, not by the
+# name the two services share, and needs the choice no longer.
+exec jsm-ops-migrator plan --defer-services PSVC5
+grep '`services/PSVC4` map .JSM .service ari:cloud:graph::service/cloud-1/reports-2..: "Reports" is already migrated' $W/plans/v5/plan.md
+
+! stdout 'canary'
+! stderr 'canary'
