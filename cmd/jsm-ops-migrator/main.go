@@ -27,6 +27,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/pd"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/schedules"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/services"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/teams"
@@ -176,5 +177,6 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			// on as it was typed, so it is put in the check's form here.
 			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
 		},
+		schedules.Step{PD: pd.New(h), Ops: operations},
 	}, nil
 }

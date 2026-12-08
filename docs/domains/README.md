@@ -8,11 +8,21 @@ To read a domain guide in your terminal, run `jsm-ops-migrator docs users`, `jsm
 | --- | --- |
 | [Users](users.md) | Reads PagerDuty users, proposes identity mappings and exports them for approval. With a provisioning policy, it can verify existing JSM access or send approved invitations and check Operations readiness. |
 | [Teams](teams.md) | Reads PagerDuty teams and members and proposes an Atlassian team for each. With a user provisioning policy, it creates or links teams, adds verified members and turns on Operations. The default schedule and escalation of a new team are left as Operations creates them. |
-| Schedules | Schedule, rotation and override migration is planned. The CLI produces no schedule items. |
+| Schedules | Lists visible PagerDuty layer-based and shift-based schedules and existing JSM schedules in the review. Each row shows the schedule ID, ownership and available layer or rotation IDs. All schedule rows are read-only. |
 | Escalation policies | Policy and escalation rule migration is planned. Preflight reports the global escalations API as unavailable in this build. |
 | [Services](services.md) | Reads PagerDuty services and proposes a JSM service for each: created as a Software Service of Tier 3, or linked to the one the site already has. `apply` creates them and sets the owner team of each service whose team an earlier run migrated and that has Operations. A service that has a PagerDuty team waits for that run, so it takes a second plan. Services need no user provisioning policy. |
 | [User notifications](user-notifications.md) | Create or reuse contacts for verified users. On paid tiers, stage urgency and handoff rules disabled, then activate the reviewed settings. On Free, preview and update the existing Schedule Start and Schedule End rules at activation. |
 
 Integrations, alert and notification policies, maintenance windows, routing rules, and alert and incident history are outside the migration scope. Account for these separately when planning your move.
+
+### Reading the schedule inventory
+
+Run a full `plan` after upgrading to create snapshots that include schedules. In the review, `schedules/<PagerDuty ID>` identifies the same source schedule across plans. For a layer-based (v2) schedule, the first layer ID wins wherever layers overlap. PagerDuty's web editor shows the layers in reverse order, with the highest precedence at the bottom. A shift-based (v3) schedule lists rotation IDs. Both show owner team IDs and any returned escalation policy IDs. `schedules/existing/<JSM ID>` identifies a destination schedule with its current owner, enabled state and rotation IDs. Similar names do not establish a mapping.
+
+These rows use the `skip` action during apply. The inventory covers schedules visible to the credentials used for the read. A plan restriction on one PagerDuty schedule model appears in the review. An access error or a partial list marks the read incomplete. Use `plan --only pagerduty` or `plan --only jsm` to refresh that side after correcting the cause.
+
+A refresh that changes even one schedule row creates a new plan version. Apply uses the latest version. If your plan requires reviewed user mappings, review and approve the new version's mapping export before applying, even when the user mappings themselves are identical.
+
+A PagerDuty owner ID refers to the source team reviewed by the Teams step. A team that gains Operations during apply can acquire a default schedule after the inventory was taken. Refresh JSM to see it. An inventory row does not establish a destination schedule for an escalation policy.
 
 [Command reference](../commands.md) (`docs commands`) · [Review and approve user mappings](../review-user-mappings.md) (`docs review-user-mappings`)
