@@ -57,9 +57,14 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	e.ContactPlan = domainFlag != ""
 	if e.ContactPlan {
 		checks = planChecks(checks, true)
-		if f.Only == "pagerduty" {
-			checks = append(checks, preflight.JSMPlan)
-		}
+	}
+	// The stated plan decides what the contacts and the services steps
+	// plan, whichever side is read. A contact plan cannot be made without
+	// it. The services step can: with none stated it plans from what the
+	// JSM read holds. So a stated plan is checked here too, which puts it
+	// in the form the steps compare, and a missing one is not asked for.
+	if f.Only == "pagerduty" && (e.ContactPlan || strings.TrimSpace(env.Config.JSMPlan) != "") {
+		checks = append(slices.Clone(checks), preflight.JSMPlan)
 	}
 	report, err := runChecks(ctx, env, creds, checks, slices.Contains(checks, preflight.JSMPlan))
 	if err != nil {
@@ -144,8 +149,9 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	}
 
 	// Kept with the version: a new plan asked for from its review repeats
-	// this one, with what it was made with and not what the workspace is
-	// set to by then.
+	// these settings of this one, and not what the workspace is set to by
+	// then. The choices about services and teams are not among them: the
+	// form does not hold them, so that plan takes them as any plan does.
 	e.Settings = &engine.PlanSettings{
 		UserProvisioning: env.Config.UserProvisioning, IncludeStakeholders: stakeholderIDs(env.Config.IncludeStakeholders),
 		Only: f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
@@ -260,7 +266,11 @@ func planChecks(checks []preflight.ID, contacts bool) []preflight.ID {
 		return checks
 	}
 	// Contact runs exercise admin-on-behalf access for each mapped account.
-	return slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool { return id == preflight.UserNotifications })
+	// They run no services step, so the check of its API has nothing to
+	// say about them and its two reads are not made.
+	return slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool {
+		return id == preflight.UserNotifications || id == preflight.Services
+	})
 }
 
 // Credentials can expire between planning and applying.

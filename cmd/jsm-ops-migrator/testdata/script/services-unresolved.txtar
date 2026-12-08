@@ -1,0 +1,55 @@
+# A create whose answer is lost is never taken for made on the name of a
+# service the site has since: the run waits for the operator.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=premium
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+exec jsm-ops-migrator plan
+grep '`services/PSVC1` create' $W/plans/v1/plan.md
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+
+# The site makes the service and the answer is lost. The lookup finds a
+# service of the name that the plan's read did not hold, and does not take
+# it for the run's own.
+env TEST_SERVICES_FAULT=lose-create
+! exec jsm-ops-migrator apply --version 1
+stdout 'of plan v1: 11 of 12 items done; 1 unknown'
+stdout 'manual task +services/PSVC1/outcome_unknown +It is not known whether the create call took effect'
+stdout 'The site has a JSM service ."ari:cloud:graph::service/cloud-1/checkout-api". of this name that the JSM read this run compares with did not hold'
+stderr '^Error: 1 call has an unknown outcome, so run .* is unfinished$'
+grep '"name":"Checkout API"' site.json
+env TEST_SERVICES_FAULT=
+
+# No plan is made while the run is unfinished.
+! exec jsm-ops-migrator plan
+stderr '^Error: A run is unfinished$'
+
+# Nor is the run resumed while the site's plan is stated as JSM Free,
+# however that is written.
+! exec jsm-ops-migrator resume --jsm-plan Free
+stderr 'It has calls for services, and the site.s plan is stated as JSM Free now'
+
+# A resume looks again, cannot tell either, and says how the item can be
+# ended. The create is too new to be skipped yet.
+! exec jsm-ops-migrator resume
+stdout 'services/PSVC1/outcome_unknown +It is still not known whether the create call took effect'
+stdout 'pass item key "services/PSVC1" to .jsm-ops-migrator resume --skip-create. after '
+! exec jsm-ops-migrator resume --skip-create services/PSVC1
+stderr '^Error: Wait until .* before skipping create "services/PSVC1", so an in-flight create has time to appear$'
+! grep 'Checkout API.*Checkout API' site.json
+
+! stdout 'canary'
+! stderr 'canary'

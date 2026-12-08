@@ -27,9 +27,9 @@ type Step struct {
 	// services takes.
 	CloudID string
 	// JSMPlan is the site's JSM plan as the operator states it; no API
-	// reports it. The step takes the value preflight validated, in lower
-	// case and one of the plans preflight knows: it compares the value as
-	// it is. Services are not available on the free plan.
+	// reports it. The step takes the value in lower case and without the
+	// spaces around it, as preflight reads it: it compares the value as it
+	// is. Services are not available on the free plan.
 	JSMPlan string
 	// Choices are what the operator decided about services.
 	Choices Choices

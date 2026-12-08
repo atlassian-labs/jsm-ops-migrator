@@ -46,6 +46,23 @@ const (
 // responders. The owner is named by another ARI, the Opsgenie team's.
 func identityTeam(jsmTeam string) string { return "ari:cloud:identity::team/" + jsmTeam }
 
+// CheckItemConfig refuses a plan's call for a site whose plan is stated as
+// JSM Free now. Such a plan was made while another plan was stated: one made
+// for JSM Free has no call. The engine asks before a run is started or
+// resumed, so the plan is not used up on calls the stated plan rules out,
+// and before the user mappings of the plan are reviewed, so that nobody
+// reviews a plan that apply then refuses.
+// A run that is unfinished keeps plan from running, so the text names the
+// way that is open to apply and resume alike first, and a new plan only as
+// what it would hold.
+func (s Step) CheckItemConfig(review.Item) error {
+	if s.free() {
+		return fmt.Errorf("it has calls for services, and the site's plan is stated as JSM Free now, which has no services; "+
+			"state the plan the site has with %s; a plan made while the site is stated as JSM Free lists each service to create by hand", jsmPlanFlag)
+	}
+	return nil
+}
+
 // Apply makes the call of one item: it creates a service, or gives the
 // service the item before it created its owner.
 func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {

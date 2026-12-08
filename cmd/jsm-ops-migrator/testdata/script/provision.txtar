@@ -77,6 +77,9 @@ review-all reviewed.csv defer
 env TEST_CONTACT_PREVIEW=1
 exec jsm-ops-migrator plan --contacts
 stdout '2 calls'
+# A plan of the contacts runs no services step, so the check of its API is
+# not made: not for the plan, and not for its apply or resume.
+! stdout 'Services API'
 grep 'contacts/P2/contact/CP' $W/plans/v5/plan.md
 grep 'contacts/services/S1' $W/plans/v5/plan.md
 grep 'contact/CV.*Create this' $W/plans/v5/plan.md
@@ -109,11 +112,13 @@ stderr 'Reviewed JSM plan tier "free" differs from the current tier "standard"'
 env TEST_CONTACT_WRITE=visible
 exec jsm-ops-migrator resume --jsm-plan free --output json
 stdout '"state": "completed"'
+! stdout 'services_api'
 exec jsm-ops-migrator plan --contacts --jsm-plan free
 stdout '0 calls'
 grep 'JSMCS' $W/plans/v7/plan.json
 exec jsm-ops-migrator apply --version 7 --jsm-plan free --output json
 stdout '"state": "completed"'
+! stdout 'services_api'
 
 # A plan containing only review and skip rows cannot be applied.
 env TEST_CONTACT_WRITE=preview-only

@@ -168,8 +168,10 @@ func (r *runner) newRootCommand() *cobra.Command {
 			"its user mappings and accept its warnings. See review. The plan's files are under\n" +
 			"artifacts/plans/v<N>/ for everything else: plan.md for actions, risk-queue.md for\n" +
 			"blockers and warnings, and mapping.csv for user decisions without a terminal.\n\n" +
-			"The default user plan is review only. Choose --user-provisioning scim for access\n" +
-			"managed by an identity provider, or non-scim to propose direct invitations.\n" +
+			"By default, users and teams are for review only. Choose --user-provisioning scim for\n" +
+			"access managed by an identity provider, or non-scim to propose direct invitations.\n" +
+			"Services are planned whatever the policy, and apply creates the ones the plan proposes\n" +
+			"to create.\n" +
 			"Use --only to refresh one side when the workspace has a compatible read of the other.",
 		Example: "  jsm-ops-migrator plan\n  jsm-ops-migrator plan --only jsm",
 		Args:    cobra.NoArgs,

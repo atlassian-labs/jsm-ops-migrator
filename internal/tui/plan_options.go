@@ -14,7 +14,7 @@ import (
 // otherwise gives plan as flags.
 type PlanOptions struct {
 	// Provisioning says who grants JSM access on the site: nobody through
-	// this tool for "", whose plan is for review only, the migration admin
+	// this tool for "", which leaves users and teams for review, the migration admin
 	// by invitation for "non-scim", and an identity provider for "scim".
 	Provisioning string
 	// Stakeholders are the PagerDuty IDs of the stakeholders to plan
@@ -65,7 +65,7 @@ type planChoice struct{ value, name, means string }
 // planChoices are the values of each field that is chosen, not typed.
 var planChoices = map[int][]planChoice{
 	provisioningField: {
-		{"", "nobody: a plan to review only", "The plan proposes a mapping for each user, to review. Apply invites nobody and grants no access."},
+		{"", "nobody: users and teams are for review only", "The plan proposes a mapping for each user and lists the teams, to review. Apply invites nobody, grants no access and migrates no team. It still makes the plan's other calls, such as the ones that create services."},
 		{"non-scim", "the migration admin, by invitation (non-SCIM)", "The plan proposes an invitation for each login that needs JSM access. Apply sends the ones you accept, and each can use an agent seat."},
 		{"scim", "the identity provider (SCIM)", "The plan leaves access to the identity provider: it names the users to provision there, and maps those who have access."},
 	},

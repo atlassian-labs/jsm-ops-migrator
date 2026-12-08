@@ -17,6 +17,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/admin"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/graphql"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/internal/rest"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/jira"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
@@ -76,12 +77,64 @@ func (c *Client) CurrentAccountID(ctx context.Context, cloudID, site string) (st
 	return jira.CurrentAccountID(ctx, c.h, cloudID, site)
 }
 
-// HasAPI reports whether the site has one of the public APIs that are still
-// being built. None of them is public yet, so HasAPI makes no call and reports
-// each as missing; when one ships, its check goes here.
-func (c *Client) HasAPI(_ context.Context, _ string, api preflight.API) (bool, error) {
+// The reads the services step makes through the site's GraphQL API, cut to
+// one item each: enough to learn whether the credential may make them. The
+// API closes some of its fields to some kinds of credential, so each probe
+// selects every field the step's own document selects (servicesQuery and
+// opsTeamsQuery in internal/services): a probe that asked for less would
+// pass where the step's read is refused.
+const (
+	servicesProbe = `query ServicesProbe($cloudId: String!) {
+	devOpsServices(cloudId: $cloudId, first: 1) {
+		edges { node { id name opsgenieTeamRelationship { opsgenieTeam { id url } } } }
+		pageInfo { hasNextPage endCursor }
+	}
+}`
+	opsTeamsProbe = `query OpsgenieTeamsProbe($cloudId: ID!) {
+	opsgenie {
+		allOpsgenieTeams(cloudId: $cloudId, first: 1) {
+			edges { node { id url } }
+			pageInfo { hasNextPage endCursor }
+		}
+	}
+}`
+)
+
+// probed is what the two probes answer: the lists the step reads. A list
+// the site answers null for is no list the step can read.
+type probed struct {
+	Services *json.RawMessage `json:"devOpsServices"`
+	Opsgenie *struct {
+		Teams *json.RawMessage `json:"allOpsgenieTeams"`
+	} `json:"opsgenie"`
+}
+
+// HasAPI reports whether the site has one of the public APIs the steps need.
+// For services it makes the two reads above on site, and an error says which
+// one the API refused. The other two APIs are still being built and none is
+// public yet, so HasAPI makes no call for them and reports each as missing;
+// when one ships, its check goes here.
+func (c *Client) HasAPI(ctx context.Context, cloudID, site string, api preflight.API) (bool, error) {
 	switch api {
-	case preflight.ServicesAPI, preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI:
+	case preflight.ServicesAPI:
+		g := graphql.New(c.h, site)
+		for _, probe := range []struct {
+			name, document string
+			listed         func(probed) bool
+		}{
+			{"ServicesProbe", servicesProbe, func(d probed) bool { return d.Services != nil }},
+			{"OpsgenieTeamsProbe", opsTeamsProbe, func(d probed) bool { return d.Opsgenie != nil && d.Opsgenie.Teams != nil }},
+		} {
+			var data probed
+			if err := g.Query(ctx, probe.document, map[string]any{"cloudId": cloudID}, &data); err != nil {
+				return false, err
+			}
+			if !probe.listed(data) {
+				return false, fmt.Errorf("graphql: %s: %w: the answer holds no list", probe.name, httperr.ErrBadResponse)
+			}
+		}
+		return true, nil
+	case preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI:
 		return false, nil
 	}
 	return false, fmt.Errorf("jsm: %w: unknown API %q", httperr.ErrRefused, api)

@@ -1,0 +1,43 @@
+# A phone number that someone typed into a service's name or description,
+# as it is dialed at home, reaches no file of the workspace and no output.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=premium
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env TEST_SERVICES_EXTRA=phone
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+exec jsm-ops-migrator plan --output json
+! stdout '[^0-9]555-01'
+! stderr '[^0-9]555-01'
+grep '`services/PSVC7` create: Create the JSM service "Pager" as a Software Service of Tier 3, without an owner' $W/plans/v1/plan.md
+grep 'services/PSVC7/description_withheld.: The description holds what looks like a phone number or a credential' $W/plans/v1/risk-queue.md
+grep '`services/PSVC8` manual: This service is not migrated: the plan cannot carry its name' $W/plans/v1/plan.md
+grep 'services/PSVC8/name_withheld.: The service.s name holds what looks like a phone number or a credential' $W/plans/v1/risk-queue.md
+! grep '[^0-9]555-01' $W/plans/v1/plan.md
+! grep '[^0-9]555-01' $W/plans/v1/plan.json
+! grep '[^0-9]555-01' $W/plans/v1/risk-queue.md
+! grep '[^0-9]555-01' $W/plans/v1/mapping.csv
+! grep '[^0-9]555-01' $W/plans/v1/acceptance-template.yaml
+
+# The service is created without the description.
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+exec jsm-ops-migrator apply --version 1
+! stdout '[^0-9]555-01'
+! stderr '[^0-9]555-01'
+grep '"name":"Pager"' site.json
+! grep 'Hotline' site.json
+
+! stdout 'canary'
+! stderr 'canary'

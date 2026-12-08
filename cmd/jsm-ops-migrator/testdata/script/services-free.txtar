@@ -1,0 +1,53 @@
+# What the stated plan of the site does to the services of a plan, on a
+# site that no run has migrated a service to. It is read the same way
+# whichever side a plan reads.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# Free, however it is written: the check says so, and every service is
+# listed to create by hand.
+exec jsm-ops-migrator plan --jsm-plan Free
+stdout 'JSM plan +ok +free, as stated'
+stdout 'Services API +warning +JSM Free has no services'
+stdout 'services: 2 skip, 3 manual'
+grep '`services/PSVC1` manual: "Checkout API" is not migrated: services are not available on JSM Free' $W/plans/v1/plan.md
+grep 'free_plan' $W/plans/v1/risk-queue.md
+
+# The read made as free holds none of the site's services, so a plan that
+# states another plan and reuses it plans none.
+! exec jsm-ops-migrator plan --jsm-plan premium --only pagerduty
+stdout 'blocker +services_not_read +The JSM read holds none of the site.s services: it was made while the site.s plan was stated as JSM Free[.] The site.s plan is stated as "premium" now'
+exec jsm-ops-migrator plan --jsm-plan premium
+stdout 'services: 1 create, 1 map, 3 skip'
+
+# The other way round: the read was made as premium, and the plan is
+# stated as free for a plan that reads only PagerDuty. Such a plan checks a
+# stated plan too, so Free with a capital is free.
+exec jsm-ops-migrator plan --jsm-plan Free --only pagerduty
+stdout 'JSM plan +ok +free, as stated'
+stdout 'services: 2 skip, 3 manual'
+! grep '`services/PSVC1` create' $W/plans/v4/plan.md
+
+# A plan that is no plan stops the command.
+! exec jsm-ops-migrator plan --jsm-plan nonsense --only pagerduty
+stdout 'JSM plan +failed +unknown plan "nonsense"'
+! exists $W/plans/v5
+
+# With no plan stated the check is not made, and the plan goes by the JSM
+# read, which holds the site's services.
+exec jsm-ops-migrator plan --only pagerduty
+! stdout 'JSM plan'
+stdout 'Plan v5: 1 call[.]'
+stdout 'services: 1 create, 1 map, 3 skip'
+
+! stdout 'canary'
+! stderr 'canary'

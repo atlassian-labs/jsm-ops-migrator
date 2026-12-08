@@ -679,9 +679,9 @@ func TestTheOwnerOfAServiceARunCreatedIsSetByALaterPlan(t *testing.T) {
 		}
 	}
 	for key, want := range map[string][]string{
-		"services/PSVC3": {`team "Platform" (PT2)`, `JSM team "team-2"`, "Turn Operations on for the team"},
+		"services/PSVC3": {`team "Platform" (PT2)`, `JSM team "team-2"`, "the JSM read lists no Operations for that team", "The run of a plan that migrates the team turns Operations on for it"},
 		"services/PSVC4": {`team "Payments" (PT1), team "Platform" (PT2)`, "--service-owners PSVC4=TEAM", "or set the owner in JSM"},
-		"services/PSVC5": {`team "Unmigrated" (PT9)`, "has no JSM team yet", "Migrate the team"},
+		"services/PSVC5": {`team "Unmigrated" (PT9)`, "is not linked to a JSM team yet", "The run of a plan that migrates the team links it"},
 	} {
 		text := textOf(t, p, key, "owner_outstanding")
 		for _, part := range append(want, "An earlier run created this JSM service, and it has no owner team now.") {
@@ -1369,4 +1369,64 @@ func messagesOfClass(p run.Planned, class messages.Class) []messages.Message {
 		}
 	}
 	return out
+}
+
+// linkedSince are links that a run wrote after the JSM read with this ID,
+// to objects the run created when called is set.
+type linkedSince struct {
+	linked
+	read   int64
+	called bool
+}
+
+func (l linkedSince) All() iter.Seq[run.Mapping] {
+	return func(yield func(run.Mapping) bool) {
+		for m := range l.all(l.called) {
+			m.NewerThanJSMRead = l.read
+			if !yield(m) {
+				return
+			}
+		}
+	}
+}
+
+// The run that links a team turns Operations on for it too. A JSM read from
+// before that run lists no Operations for the team, which says nothing about
+// the site, so the plan asks for a new read and not for Operations.
+func TestAReadOlderThanTheTeamsLinkDoesNotSayTheTeamLacksOperations(t *testing.T) {
+	sources := []sourceService{active("PSVC1", "Search", platform)}
+	old := site
+	old.read = 4
+	p := planOf(t, Step{}, sources, old, linkedSince{linked: teams, read: 4})
+	if got := raised(p, "services/PSVC1"); !slices.Equal(got, []string{"manual_task owner_team_read_older_than_link"}) {
+		t.Fatalf("a read from before the link: %v", got)
+	}
+	text := textOf(t, p, "services/PSVC1", "owner_team_read_older_than_link")
+	if !strings.Contains(text, "Run plan again without --only, or with --only jsm") || strings.Contains(text, "turns Operations on") {
+		t.Errorf("the task: %s", text)
+	}
+	if it := item(t, p, "services/PSVC1"); it.Action != review.Skip || !strings.Contains(it.Summary, "the JSM read is older than the run that linked its owner team") {
+		t.Errorf("item: %+v", it)
+	}
+	// A read made since is the site's word.
+	newer := site
+	newer.read = 5
+	p = planOf(t, Step{}, sources, newer, linkedSince{linked: teams, read: 4})
+	if got := raised(p, "services/PSVC1"); !slices.Equal(got, []string{"manual_task owner_team_without_operations"}) {
+		t.Errorf("a read made after the link: %v", got)
+	}
+
+	// The same holds for the owner of a service that an earlier run created
+	// and that the read holds without one.
+	created := linked{teamRef("PT2"): "team-2", serviceRef("PSVC1"): serviceARI(1)}
+	for read, want := range map[int64]string{
+		4: "which an earlier run linked after the JSM read this plan uses was made",
+		5: "the JSM read lists no Operations for that team",
+	} {
+		tg := targets{read: read, opsTeams: site.opsTeams, services: map[string]target{serviceARI(1): {Name: "Search"}}}
+		p = planOf(t, Step{}, sources, tg, linkedSince{linked: created, read: 4, called: true})
+		if text := textOf(t, p, "services/PSVC1", "owner_outstanding"); !strings.Contains(text, want) {
+			t.Errorf("read %d: the task lacks %q: %s", read, want, text)
+		}
+	}
 }

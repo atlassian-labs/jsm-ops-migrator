@@ -293,8 +293,23 @@ func TestEachCheckResult(t *testing.T) {
 			f.Sites["acme.atlassian.net"] = preflight.Tenant{CloudID: "cloud-1"}
 		}, preflight.Clock, preflight.NotChecked, "did not give its time"},
 
-		{"services API missing", func(f *testkit.FakeAPIs, _ *preflight.Input) { f.APIs[preflight.ServicesAPI] = false },
-			preflight.Services, preflight.Warning, "not available on this site yet"},
+		{"an API that is not built yet", func(f *testkit.FakeAPIs, _ *preflight.Input) { f.APIs[preflight.GlobalEscalationsAPI] = false },
+			preflight.GlobalEscalations, preflight.Warning, "not available on this site yet"},
+		{"services on a free site", func(_ *testkit.FakeAPIs, in *preflight.Input) { in.JSMPlan = "free" },
+			preflight.Services, preflight.Warning, "JSM Free has no services"},
+		{"services the site's plan does not include", func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.APIErr = fmt.Errorf("graphql: ServicesProbe: %w", httperr.ErrNotInPlan)
+		}, preflight.Services, preflight.Warning, "state it with --jsm-plan free"},
+		{"services the API token may not read", func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.APIErr = fmt.Errorf("graphql: ServicesProbe: %w", httperr.ErrForbidden)
+		}, preflight.Services, preflight.Warning, "ServicesProbe: the credential is not allowed to make this call; " +
+			"a plan cannot read the site's services with this credential: if the API token has scopes, use one without"},
+		{"another API the site's plan does not include", func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.APIErr = fmt.Errorf("escalations: %w", httperr.ErrNotInPlan)
+		}, preflight.GlobalEscalations, preflight.NotChecked, "the account's plan does not include this feature"},
+		{"another API the token may not read", func(f *testkit.FakeAPIs, _ *preflight.Input) {
+			f.APIErr = fmt.Errorf("escalations: %w", httperr.ErrForbidden)
+		}, preflight.GlobalEscalations, preflight.NotChecked, "the credential is not allowed to make this call"},
 		{"API check unreachable", func(f *testkit.FakeAPIs, _ *preflight.Input) { f.APIErr = unavailable },
 			preflight.GlobalEscalations, preflight.NotChecked, "dial tcp"},
 		{"API check without a cloudId", func(f *testkit.FakeAPIs, in *preflight.Input) { f.TenantErr = unavailable; in.CloudID = "" },

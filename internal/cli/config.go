@@ -45,6 +45,13 @@ type Config struct {
 	// JSMPlan is the site's JSM plan as the operator states it; no API
 	// reports it.
 	JSMPlan string `mapstructure:"jsm_plan" yaml:"jsm_plan,omitempty"`
+	// The operator's choices about services, which the plan cannot make:
+	// the owner team of a service that has several, and the services to
+	// leave out or to create beside one of the same name.
+	ServiceOwners   string `mapstructure:"service_owners" yaml:"service_owners,omitempty"`
+	ExcludeServices string `mapstructure:"exclude_services" yaml:"exclude_services,omitempty"`
+	DeferServices   string `mapstructure:"defer_services" yaml:"defer_services,omitempty"`
+	CreateServices  string `mapstructure:"create_services" yaml:"create_services,omitempty"`
 }
 
 type configKey struct{ key, flag, usage string }
@@ -52,7 +59,7 @@ type configKey struct{ key, flag, usage string }
 // configKeys bind each setting to JSM_OPS_MIGRATOR_<KEY> and to a flag.
 var configKeys = []configKey{
 	{"include_stakeholders", "include-stakeholders", "comma-separated PagerDuty stakeholder IDs to review for standard JSM user access"},
-	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: review only)"},
+	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: users and teams are for review only)"},
 	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
 	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
@@ -61,6 +68,10 @@ var configKeys = []configKey{
 	{"pagerduty_subdomain", "pagerduty-subdomain", "PagerDuty subdomain (overrides the workspace config)"},
 	{"pagerduty_region", "pagerduty-region", "where the PagerDuty account is hosted: us or eu (overrides the workspace config; login finds it when not given)"},
 	{"jsm_plan", "jsm-plan", "the site's JSM plan: free, standard, premium or enterprise (overrides the workspace config)"},
+	{"service_owners", "service-owners", "comma-separated SERVICE=TEAM pairs of PagerDuty IDs: the owner team of each service that has several teams"},
+	{"exclude_services", "exclude-services", "comma-separated PagerDuty service IDs that are not migrated"},
+	{"defer_services", "defer-services", "comma-separated PagerDuty service IDs to leave for a later plan"},
+	{"create_services", "create-services", "comma-separated PagerDuty service IDs to create although the site has a service with the same name"},
 }
 
 // loadConfig resolves the settings: the file, then the environment, then the
