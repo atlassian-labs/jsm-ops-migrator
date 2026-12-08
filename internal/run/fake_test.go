@@ -146,7 +146,12 @@ func (w *workspace) reopen() {
 	if err := w.st.Close(); err != nil {
 		w.t.Fatal(err)
 	}
-	ws, err := store.OpenWorkspace(w.ws.Dir(), false)
+	w.openExisting(w.ws.Dir())
+}
+
+func (w *workspace) openExisting(dir string) {
+	w.t.Helper()
+	ws, err := store.OpenWorkspace(dir, false)
 	if err != nil {
 		w.t.Fatal(err)
 	}
