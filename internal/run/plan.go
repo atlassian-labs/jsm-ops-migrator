@@ -116,6 +116,7 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 	}
 	in := PlanInput{PagerDuty: pagerDuty, JSM: jsm, Mappings: mappings}
 	var items []review.Item
+	var previews []review.SchedulePreview
 	msgs := append(pagerDuty.Problems(), jsm.Problems()...)
 	for _, s := range e.Steps {
 		planned, err := s.Plan(ctx, in)
@@ -126,6 +127,9 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 			return PlanResult{}, err
 		}
 		items = append(items, planned.Items...)
+		if planned.SchedulePreviews != nil {
+			previews = planned.SchedulePreviews
+		}
 		msgs = append(msgs, planned.Messages...)
 	}
 	ordered, err := order(items)
@@ -169,6 +173,13 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 	}
 	if err := p.Check(); err != nil {
 		return PlanResult{}, fmt.Errorf("%w: %w", ErrStepFault, err)
+	}
+	// Refresh evidence even when the approved plan can be reused. WriteArtifact
+	// atomically replaces the report outside the immutable version directory.
+	if previews != nil {
+		if err := e.Workspace.WriteArtifact(review.SchedulePreviewFile, review.RenderSchedulePreviews(pagerDuty.Read(), previews)); err != nil {
+			return PlanResult{}, err
+		}
 	}
 	content, err := review.ContentHash(p)
 	if err != nil {
