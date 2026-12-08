@@ -74,8 +74,9 @@ the availability placeholders for services, user notifications and global escala
    retries, limits and redaction. Code that reads PagerDuty data defines its
    own paths and types and reads them with `pd.Client.Get` and `pd.List`.
    Code that calls the Atlassian APIs does the same through `jsm/ops`,
-   `jsm/teams`, `jsm/admin` and `jsm/jira`, which add each API's path prefix,
-   paging and, for the Teams API, the siteId.
+   `jsm/teams`, `jsm/admin`, `jsm/jira` and `jsm/graphql`, which add each
+   API's path prefix, paging and, for the Teams API, the siteId. For the
+   GraphQL API it writes the documents it sends.
 3. **Secrets.** Credentials are `credentials.Secret` values, which print as
    `[redacted]`. They live only in the OS keychain, environment variables or
    the encrypted credentials file, and are never taken as flag values.
