@@ -82,6 +82,49 @@ func samplePlan() review.Plan {
 	}
 }
 
+func TestDeliveryDetailsRoundTripAndChangeHistory(t *testing.T) {
+	prev := samplePlan()
+	next := samplePlan()
+	next.Version++
+	next.Items[0].Details = []string{"Removed\nJSM push contact."}
+	raw, err := review.Encode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := review.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Items[0].Details[0] != "Removed JSM push contact." || next.Items[0].Details[0] != "Removed\nJSM push contact." {
+		t.Fatal("delivery details were not cleaned on a copy")
+	}
+	diff := review.Compare(&prev, saved)
+	if len(diff.Changed) != 1 || !slices.Equal(diff.Changed[0].Fields, []string{"details"}) {
+		t.Fatalf("delivery-only change missing from history: %+v", diff.Changed)
+	}
+}
+
+func TestRenderPlanNestsDetailsAfterDependencies(t *testing.T) {
+	p := review.Plan{Items: make([]review.Item, 101)}
+	for i := range p.Items {
+		p.Items[i] = review.Item{Key: fmt.Sprintf("rules/%d", i+1), Action: review.Update, Summary: "Change delivery."}
+	}
+	for _, n := range []int{9, 10, 99, 100} {
+		p.Items[n-1].DependsOn = []string{"rules/1"}
+		p.Items[n-1].Details = []string{"First detail.", "Second detail."}
+	}
+	md := string(review.RenderPlan(p))
+	for _, tc := range []struct {
+		n      int
+		indent string
+	}{{9, "   "}, {10, "    "}, {99, "    "}, {100, "     "}} {
+		want := fmt.Sprintf("%d. `rules/%d` update: Change delivery.\n%sAfter `rules/1`.\n%s- First detail.\n%s- Second detail.\n%d. ", tc.n, tc.n, tc.indent, tc.indent, tc.indent, tc.n+1)
+		if !strings.Contains(md, want) {
+			t.Errorf("incorrect Markdown nesting for plan item %d", tc.n)
+		}
+	}
+}
+
 // readyPlan is samplePlan with nothing that stops apply: no blocker, and
 // every read complete.
 func readyPlan() review.Plan {

@@ -70,6 +70,8 @@ type Item struct {
 	Key     string `json:"key"`
 	Action  Action `json:"action"`
 	Summary string `json:"summary"`
+	// Details are the individual delivery changes or reminder recipients shown under the item.
+	Details []string `json:"details,omitempty"`
 	// DependsOn are the keys of the items apply must take first. Each comes
 	// earlier in the plan.
 	DependsOn []string `json:"depends_on,omitempty"`
@@ -403,6 +405,11 @@ func normalize(p Plan) Plan {
 	p = canonical(p)
 	for i := range p.Items {
 		p.Items[i].Summary = messages.Clean(p.Items[i].Summary)
+		details := slices.Clone(p.Items[i].Details)
+		for j := range details {
+			details[j] = messages.Clean(details[j])
+		}
+		p.Items[i].Details = details
 	}
 	for i := range p.Messages {
 		p.Messages[i] = p.Messages[i].Redacted()

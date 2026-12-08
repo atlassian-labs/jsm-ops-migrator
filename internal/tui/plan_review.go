@@ -18,6 +18,8 @@ import (
 // for a terminal already: one line each, without control characters.
 type PlanItem struct {
 	Key, Action, Summary string
+	// SummaryDetails expand what the item does, and are searchable with the summary.
+	SummaryDetails []string
 	// Calls says the item's action makes a call.
 	Calls bool
 	// Since says how the item differs from the version before: "new",
@@ -36,6 +38,14 @@ type PlanItem struct {
 	// the user mappings that are saved: apply makes none for a user they
 	// defer or skip.
 	Waits bool
+}
+
+func (it PlanItem) detailLines(full bool) []string {
+	details := it.Details
+	if full && it.Full != nil {
+		details = it.Full
+	}
+	return slices.Concat(it.SummaryDetails, details)
 }
 
 // MessageClass is what a message asks of the operator.
@@ -1049,7 +1059,8 @@ func (m planModel) narrowItems() planModel {
 		case m.items.only == callingItems && !m.runs(it), m.items.only == differingItems && it.Since == "":
 			return false
 		}
-		return query == "" || strings.Contains(strings.ToLower(it.Key+" "+it.Action+" "+it.Summary), query)
+		return query == "" || strings.Contains(strings.ToLower(it.Key+" "+it.Action+" "+it.Summary), query) ||
+			slices.ContainsFunc(it.SummaryDetails, func(line string) bool { return strings.Contains(strings.ToLower(line), query) })
 	})
 	return m
 }

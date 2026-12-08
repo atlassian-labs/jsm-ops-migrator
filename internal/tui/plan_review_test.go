@@ -222,6 +222,13 @@ func TestThePlanReviewListsEveryItemAndNarrowsTheList(t *testing.T) {
 		t.Errorf("first version: filter %d\n%s", two.items.only, planScreen(two))
 	}
 
+	withDetails := elevenItems()
+	withDetails.Items[0].SummaryDetails = []string{"Removed JSM push contact after 3 min."}
+	searched, _ := planning(t, planSized(withDetails, 100, 40), "2/push⏎")
+	if len(searched.items.shown) != 1 || !strings.Contains(planScreen(searched), "Removed JSM push contact") {
+		t.Fatal("delivery details missing from item search")
+	}
+
 	// A search is typed above the keys that end it. It looks in the key,
 	// the action and what the item does, whatever the case.
 	m, _ = planning(t, m, "/Stake")

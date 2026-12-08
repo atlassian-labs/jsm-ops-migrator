@@ -91,6 +91,30 @@ func TestReviewShowsTheLatestPlan(t *testing.T) {
 	noLeaks(t, s.dir, r)
 }
 
+func TestReviewRuleUpdateUsesCurrentJSMName(t *testing.T) {
+	it := review.Item{Key: "contacts/P1/notification-rule/high", Action: review.Update,
+		JSM: &review.Ref{Type: "notification_rule", ID: "staged"}, Payload: json.RawMessage(`{"name":"High urgency","order":0}`),
+		Details: []string{"Removed JSM push contact after 3 min."},
+	}
+	// Previously saved plans have no delivery details and carry the same proposal name.
+	for _, details := range [][]string{it.Details, nil} {
+		it.Details = details
+		p := review.Plan{Items: []review.Item{it}}
+		got := reviewItems(p, review.Diff{}, nil)[0]
+		want := []string{"Changes JSM notification_rule staged", "Sends: the current JSM rule name with the reviewed update."}
+		if !slices.Equal(got.SummaryDetails, details) || !slices.Equal(got.Details, want) {
+			t.Fatalf("got %v, want %v", got.Details, want)
+		}
+		if len(details) > 0 {
+			d := review.Diff{From: 1, To: 2, Added: p.Items}
+			if !strings.Contains(string(review.RenderPlan(p)), details[0]) || !strings.Contains(string(review.RenderDiff(d)), details[0]) ||
+				!slices.Equal(reviewChanges(d)[0].Details, details) {
+				t.Fatal("delivery details missing from a review surface")
+			}
+		}
+	}
+}
+
 // linkedStep plans teams that wait for one another, one with what its call
 // sends and one that changes a team JSM already has.
 type linkedStep struct{ *teamStep }

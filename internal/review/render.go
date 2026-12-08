@@ -101,7 +101,9 @@ func RenderPlan(p Plan) []byte {
 			"and `skip` and `manual` are reported: none of these three makes a call.\n\n")
 	}
 	for i, it := range p.Items {
-		fmt.Fprintf(&b, "%d. %s %s", i+1, code(it.Key), text(string(it.Action)))
+		marker := fmt.Sprintf("%d. ", i+1)
+		indent := strings.Repeat(" ", len(marker))
+		fmt.Fprintf(&b, "%s%s %s", marker, code(it.Key), text(string(it.Action)))
 		if it.JSM != nil {
 			fmt.Fprintf(&b, " (JSM %s)", code(it.JSM.String()))
 		}
@@ -111,8 +113,9 @@ func RenderPlan(p Plan) []byte {
 			for j, d := range it.DependsOn {
 				deps[j] = code(d)
 			}
-			fmt.Fprintf(&b, "   After %s.\n", strings.Join(deps, ", "))
+			fmt.Fprintf(&b, "%sAfter %s.\n", indent, strings.Join(deps, ", "))
 		}
+		writeItemDetails(&b, it, indent)
 	}
 	return []byte(b.String())
 }
@@ -161,6 +164,12 @@ func RenderRiskQueue(p Plan) []byte {
 	return []byte(b.String())
 }
 
+func writeItemDetails(b *strings.Builder, it Item, indent string) {
+	for _, line := range it.Details {
+		fmt.Fprintf(b, "%s- %s\n", indent, text(line))
+	}
+}
+
 // RenderDiff returns diff.md.
 func RenderDiff(d Diff) []byte {
 	var b strings.Builder
@@ -200,6 +209,7 @@ func RenderDiff(d Diff) []byte {
 		fmt.Fprintf(&b, "\n## %s\n\n", heading)
 		for _, it := range its {
 			fmt.Fprintf(&b, "- %s %s: %s\n", code(it.Key), text(string(it.Action)), text(it.Summary))
+			writeItemDetails(&b, it, "  ")
 		}
 	}
 	items("Added", d.Added)
@@ -218,6 +228,7 @@ func RenderDiff(d Diff) []byte {
 				}
 			}
 			fmt.Fprintf(&b, "- %s: %s. Now: %s\n", code(c.After.Key), strings.Join(fields, ", "), text(c.After.Summary))
+			writeItemDetails(&b, c.After, "  ")
 		}
 	}
 	msgs := func(heading string, ms []messages.Message) {
