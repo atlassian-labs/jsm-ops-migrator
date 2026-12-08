@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 )
 
@@ -266,11 +265,7 @@ func planItemLines(r PlanReview) []string {
 		if it.Since != "" {
 			lines = append(lines, fmt.Sprintf("   %s since v%d", capitalized(it.Since), r.Since))
 		}
-		details := it.Details
-		if it.Full != nil {
-			details = it.Full
-		}
-		for _, d := range append(slices.Clone(details), m.userLines(it, false)...) {
+		for _, d := range append(it.detailLines(true), m.userLines(it, false)...) {
 			lines = append(lines, "   "+d)
 		}
 	}
