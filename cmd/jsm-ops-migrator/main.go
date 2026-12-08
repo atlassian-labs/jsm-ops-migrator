@@ -21,10 +21,12 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/admin"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/jira"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	teamsapi "github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/teams"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/pd"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/teams"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/users"
 )
 
@@ -107,24 +109,46 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 		if err != nil {
 			return nil, err
 		}
-		return steps(h, env.Config), nil
+		return steps(h, env.Config)
 	}
-	opts.StepFormats = engine.ReadFormats(steps(nil, cli.Config{}))
+	// Without settings nothing can be wrong with them.
+	named, _ := steps(nil, cli.Config{})
+	opts.StepFormats = engine.ReadFormats(named)
 	opts.ContactStepFormats = engine.ReadFormats([]engine.Step{&contacts.Step{}})
 }
 
 // steps are the migration's steps, which make their calls through h. Their
-// names and the formats they read in need no client.
-func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
+// names and the formats they read in need no client. Users come first: the
+// teams step takes each member's account from the result of its users item.
+func steps(h *httpx.Client, cfg cli.Config) ([]engine.Step, error) {
 	stakeholders := map[string]bool{}
 	for _, id := range strings.Split(cfg.IncludeStakeholders, ",") {
 		if id = strings.TrimSpace(id); id != "" {
 			stakeholders[id] = true
 		}
 	}
-	return []engine.Step{users.Step{
-		PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: ops.New(h, cfg.CloudID),
-		OrgID: cfg.OrgID, CloudID: cfg.CloudID,
-		Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
-	}}
+	decisions, err := teams.ParseDecisions(cfg.TeamDecisions)
+	if err != nil {
+		return nil, err
+	}
+	// Teams follow the users: a plan that verifies users migrates teams too,
+	// unless the operator holds them back. Asked for by name, they are
+	// migrated or the plan says why it cannot.
+	usersVerified := cfg.UserProvisioning != ""
+	migrateTeams := cfg.Teams == "migrate" || (cfg.Teams == "" && usersVerified)
+	operations := ops.New(h, cfg.CloudID)
+	return []engine.Step{
+		users.Step{
+			PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: operations,
+			OrgID: cfg.OrgID, CloudID: cfg.CloudID,
+			Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
+		},
+		teams.Step{
+			PD: pd.New(h), Teams: teamsapi.New(h, cfg.Site, cfg.OrgID, cfg.CloudID), Ops: operations,
+			Operator: func(ctx context.Context) (string, error) {
+				return jira.CurrentAccountID(ctx, h, cfg.CloudID, cfg.Site)
+			},
+			Migrate: migrateTeams, UsersVerified: usersVerified, Decisions: decisions,
+		},
+	}, nil
 }
