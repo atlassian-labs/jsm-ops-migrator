@@ -231,26 +231,42 @@ func TestAMutationThatRanIsNeverReportedAsRefused(t *testing.T) {
 	cases := []struct {
 		name   string
 		answer jsmfake.GraphQLAnswer
-		want   error
 	}{
 		// A create takes effect before the fields of what it created are read.
-		{"a payload, and an error about one of its fields", jsmfake.GraphQLAnswer{Data: made, Errors: []any{forbidden("createThing", "thing")}}, httperr.ErrUnknownOutcome},
-		{"a payload, and an error without a path", jsmfake.GraphQLAnswer{Data: made, Errors: []any{forbidden()}}, httperr.ErrUnknownOutcome},
+		{"a payload, and an error about one of its fields", jsmfake.GraphQLAnswer{Data: made, Errors: []any{forbidden("createThing", "thing")}}},
+		{"a payload, and an error without a path", jsmfake.GraphQLAnswer{Data: made, Errors: []any{forbidden()}}},
 		// A field that may not be null takes its payload with it.
-		{"no payload, and an error from below it", jsmfake.GraphQLAnswer{Errors: []any{forbidden("createThing", "thing", "id")}}, httperr.ErrUnknownOutcome},
-		{"no payload, and an error about the mutation", jsmfake.GraphQLAnswer{Errors: []any{forbidden("createThing")}}, httperr.ErrForbidden},
-		{"no payload, and an error from before it ran", jsmfake.GraphQLAnswer{Errors: []any{forbidden()}}, httperr.ErrForbidden},
+		{"no data, and an error from below the mutation", jsmfake.GraphQLAnswer{Errors: []any{forbidden("createThing", "thing", "id")}}},
+		// The mutation's own field makes the change, and can fail after it.
+		{"no data, and an error about the mutation", jsmfake.GraphQLAnswer{Errors: []any{forbidden("createThing")}}},
+		{"a null payload, and an error about the mutation", jsmfake.GraphQLAnswer{Data: json.RawMessage("null"), Errors: []any{forbidden("createThing")}}},
 	}
 	for _, tc := range cases {
 		f, c := fake(t)
 		f.GraphQL("createThing", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer { return tc.answer })
 		_, err := c.Mutate(context.Background(), createMutation, nil, new(created))
-		if !errors.Is(err, tc.want) || (tc.want != httperr.ErrForbidden && errors.Is(err, httperr.ErrForbidden)) {
-			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
+		if !errors.Is(err, httperr.ErrUnknownOutcome) || errors.Is(err, httperr.ErrForbidden) {
+			t.Errorf("%s: got %v, want an unknown outcome", tc.name, err)
 		}
 		if !strings.Contains(err.Error(), "the thing may not be read") {
 			t.Errorf("%s: %v does not give the API's reason", tc.name, err)
 		}
+	}
+}
+
+func TestAMutationRefusedBeforeItRanIsARefusal(t *testing.T) {
+	// An error without a path came up before any field was resolved, as one
+	// about a document the API does not take: no data, and nothing done.
+	f, c := fake(t)
+	f.GraphQL("createThing", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Errors: []any{jsmfake.GraphQLError("the thing may not be made", 403, "Forbidden")}}
+	})
+	_, err := c.Mutate(context.Background(), createMutation, nil, new(created))
+	if !errors.Is(err, httperr.ErrForbidden) || errors.Is(err, httperr.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want a refusal", err)
+	}
+	if !strings.Contains(err.Error(), "the thing may not be made") {
+		t.Errorf("%v does not give the API's reason", err)
 	}
 }
 
@@ -285,6 +301,34 @@ func TestWhatTheAPISaysIsRedactedAsAnErrorAnswerIs(t *testing.T) {
 	}
 	if m := got.Create.Errors[0].Message; strings.Contains(m, "@") || strings.Contains(m, "atl-token") {
 		t.Errorf("the payload still holds %q", m)
+	}
+}
+
+func TestAFieldThatIsNoPayloadDoesNotKeepAPayloadFromBeingRedacted(t *testing.T) {
+	const said = "user someone@example.com may not do this with atl-token-value-1234"
+	const document = `mutation Create($input: CreateInput!) { __typename createThing(input: $input) { success errors { message extensions { statusCode errorType } } } }`
+	f, c := fake(t)
+	// The fake answers one root field, so this answer is given whole.
+	f.Fail(http.MethodPost, jsmfake.GraphQLPath, jsmfake.Fault{Status: http.StatusOK, Body: map[string]any{"data": map[string]any{
+		"__typename": "Mutation",
+		"createThing": map[string]any{"success": false,
+			"errors": []any{map[string]any{"message": said, "extensions": map[string]any{"statusCode": 403}}}},
+	}}})
+	var got struct {
+		Typename string          `json:"__typename"`
+		Create   graphql.Payload `json:"createThing"`
+	}
+	if _, err := c.Mutate(context.Background(), document, nil, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Typename != "Mutation" {
+		t.Errorf("the field beside the payload changed: %q", got.Typename)
+	}
+	err := got.Create.Err()
+	text := fmt.Sprint(err)
+	if !errors.Is(err, httperr.ErrForbidden) || !strings.Contains(text, "may not do this with") ||
+		strings.Contains(text, "someone@example.com") || strings.Contains(text, "atl-token-value-1234") {
+		t.Errorf("the payload's reason: %v", err)
 	}
 }
 

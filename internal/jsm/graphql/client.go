@@ -59,8 +59,8 @@ type answer struct {
 	Data   json.RawMessage `json:"data"`
 	Errors []struct {
 		Message string `json:"message"`
-		// Path leads to the field the error is about. An error from before
-		// the operation ran has none.
+		// Path leads to the field that was being resolved when the error came
+		// up. An error from before the operation ran has none.
 		Path       []json.RawMessage `json:"path"`
 		Extensions struct {
 			StatusCode int `json:"statusCode"`
@@ -71,13 +71,13 @@ type answer struct {
 var null = []byte("null")
 
 // ran reports whether an answer that reports errors shows that the operation
-// ran all the same: an error is about a field below a root field, which is
-// resolved only after the root field was, or the data holds what a root
-// field answered. A status that says "refused" then speaks of a part of the
-// answer, not of the operation.
+// ran all the same: an error has a path, which only an error from resolving a
+// field has, or the data holds what a root field answered. A status that says
+// "refused" then does not say that nothing was done: the root field of a
+// mutation makes the change, and can fail after it did.
 func (a answer) ran() bool {
 	for _, e := range a.Errors {
-		if len(e.Path) > 1 {
+		if len(e.Path) > 0 {
 			return true
 		}
 	}
@@ -121,8 +121,9 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 		}
 		cause := errorKind(statuses, write)
 		if write && ans.ran() {
-			// A create can take effect before a field of what it created
-			// fails. Reported as refused, it would be sent again.
+			// A create can take effect before its own field, or a field of
+			// what it created, fails. Reported as refused, it would be sent
+			// again.
 			cause = httperr.ErrUnknownOutcome
 		}
 		return res, fmt.Errorf("graphql: %s: %w: %s", name, cause, reasons(texts))
@@ -156,15 +157,22 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 // redactPayloads is a mutation's data with the reasons its payloads give
 // redacted as the HTTP layer redacts an error answer. The reasons come in a
 // 200, which that layer passes on as it is, and Payload.Err, which reports
-// them, has no client to ask. Data of another form holds no reason a Payload
-// would read, and is returned as it is.
+// them, has no client to ask. Each root field is read on its own, so one that
+// is no payload, such as __typename, stays as it is and does not keep the
+// payload beside it from being redacted. Data that cannot be put together
+// again is null: nothing that was not redacted is handed on, and without data
+// the mutation is an unknown outcome.
 func (c *Client) redactPayloads(data json.RawMessage) json.RawMessage {
-	var payloads map[string]map[string]json.RawMessage
-	if json.Unmarshal(data, &payloads) != nil {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
 		return data
 	}
 	redacted := false
-	for _, payload := range payloads {
+	for name, field := range fields {
+		var payload map[string]json.RawMessage
+		if json.Unmarshal(field, &payload) != nil {
+			continue
+		}
 		var errs []map[string]json.RawMessage
 		if json.Unmarshal(payload["errors"], &errs) != nil {
 			continue
@@ -180,18 +188,21 @@ func (c *Client) redactPayloads(data json.RawMessage) json.RawMessage {
 				changed = true
 			}
 		}
-		if changed {
-			payload["errors"], _ = json.Marshal(errs)
-			redacted = true
+		if !changed {
+			continue
 		}
+		payload["errors"], _ = json.Marshal(errs)
+		out, err := json.Marshal(payload)
+		if err != nil {
+			return null
+		}
+		fields[name], redacted = out, true
 	}
 	if !redacted {
 		return data
 	}
-	out, err := json.Marshal(payloads)
+	out, err := json.Marshal(fields)
 	if err != nil {
-		// Nothing that was not redacted is handed on: without data the
-		// mutation is an unknown outcome.
 		return null
 	}
 	return out
