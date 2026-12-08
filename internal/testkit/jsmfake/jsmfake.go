@@ -1,11 +1,12 @@
 // Package jsmfake is a fake of the Atlassian APIs the JSM clients call. It
 // answers as one site in one organization, reached with one Atlassian account
 // and one org API key: JSM Operations and the Admin API on the Atlassian API
-// host, and the Teams REST API, the Jira REST API and tenant_info on the site.
-// Each API checks its own credential and pages its lists its own way, and the
-// Teams API rejects a request without the siteId it needs. The tests that use
-// it register the paths they call, with the answers or the list items to page
-// through, as for pdfake.
+// host, and the Teams REST API, the Jira REST API, the GraphQL API and
+// tenant_info on the site. Each API checks its own credential and pages its
+// lists its own way, and the Teams API rejects a request without the siteId
+// it needs. The tests that use it register the paths they call, with the
+// answers or the list items to page through, as for pdfake, and for the
+// GraphQL API the root fields they ask for.
 package jsmfake
 
 import (
@@ -122,6 +123,7 @@ type Fake struct {
 	mu             sync.Mutex
 	routes         map[string]route
 	faults         map[string][]Fault
+	gql            map[string]func(GraphQLRequest) GraphQLAnswer
 	log            []Request
 	inFlight, peak int
 }
@@ -129,7 +131,8 @@ type Fake struct {
 // New returns a fake for a that answers only tenant_info until paths are
 // registered.
 func New(t T, a Account, opts ...Option) *Fake {
-	f := &Fake{t: t, a: a, pageSize: defaultPage, routes: map[string]route{}, faults: map[string][]Fault{}}
+	f := &Fake{t: t, a: a, pageSize: defaultPage, routes: map[string]route{}, faults: map[string][]Fault{},
+		gql: map[string]func(GraphQLRequest) GraphQLAnswer{}}
 	for _, o := range opts {
 		o(f)
 	}
@@ -257,6 +260,7 @@ const (
 	adminFamily
 	teamsFamily
 	jiraFamily
+	graphQLFamily
 	tenantFamily
 )
 
@@ -280,6 +284,8 @@ func (f *Fake) familyOf(host, path string) family {
 		return jiraFamily
 	case host == f.a.Site && strings.HasPrefix(path, jiraPrefix):
 		return jiraFamily
+	case host == f.a.Site && path == GraphQLPath:
+		return graphQLFamily
 	case host == f.a.Site && path == tenantInfo:
 		return tenantFamily
 	}
@@ -355,6 +361,8 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			write(w, fault.Status, fault.Body)
 		}
+	case fam == graphQLFamily:
+		f.graphQL(w, r, body)
 	case ok && rt.list != nil:
 		f.page(w, fam, r, body, rt.list)
 	case ok:
