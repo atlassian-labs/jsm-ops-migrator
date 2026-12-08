@@ -42,7 +42,7 @@ const (
 // is 0 on a terminal with no room for it.
 func (m reviewModel) columns(width int) (email, action int) {
 	room := width - 2 - 2 - decisionWidth
-	email = max(m.emailWidth, lipgloss.Width("Login email"))
+	email = max(m.emailWidth, lipgloss.Width(m.review.words().Label))
 	action = max(m.actionWidth, lipgloss.Width("Proposed"))
 	if room-action-2 < min(email, minEmailWidth) {
 		return max(min(email, room), 1), 0
@@ -95,9 +95,10 @@ func (m reviewModel) footed(top []string, pin int, notice, keys string) frame {
 // review names none that changes or saves a decision: there, such a key
 // only says why it does not.
 func (m reviewModel) listKeys() string {
-	keys := "↑/↓ user • ←/→ decision • enter candidates • f filter • p save"
+	noun := m.review.words().Noun
+	keys := "↑/↓ " + noun + " • ←/→ decision • enter candidates • f filter • p save"
 	if m.locked != "" {
-		keys = "↑/↓ user • enter candidates • f filter"
+		keys = "↑/↓ " + noun + " • enter candidates • f filter"
 	}
 	if m.outer != "" {
 		keys += " • " + m.outer
@@ -110,6 +111,7 @@ func (m reviewModel) renderList() frame {
 	width, _ := m.size()
 	rows, detail := m.layout()
 	users := m.review.Users
+	words := m.review.words()
 
 	var b strings.Builder
 	b.WriteString(m.head("", width))
@@ -120,7 +122,7 @@ func (m reviewModel) renderList() frame {
 		}
 		of[m.choices[i].Decision]++
 	}
-	counts := fmt.Sprintf("%s: %d accept, %d defer, %d skip", plural(len(users), "user"), of[Accept], of[Defer], of[Skip])
+	counts := fmt.Sprintf("%s: %d accept, %d defer, %d skip", plural(len(users), words.Noun), of[Accept], of[Defer], of[Skip])
 	state := ""
 	switch n := m.changed(); {
 	case !m.reviewed():
@@ -134,10 +136,10 @@ func (m reviewModel) renderList() frame {
 		state = t.Paint(Caution, state)
 	}
 	b.WriteString(clip(counts+state, width) + "\n")
-	showing := fmt.Sprintf("Showing all users, %d need review", needs)
+	showing := fmt.Sprintf("Showing all %ss, %d need review", words.Noun, needs)
 	switch m.only {
 	case needingReview:
-		showing = "Showing only the users who need review"
+		showing = "Showing only the " + words.Noun + "s " + words.who() + " need review"
 	case authorizing:
 		showing = "Showing only " + listed(authorizedBy(users, nil).plurals())
 	}
@@ -145,7 +147,7 @@ func (m reviewModel) renderList() frame {
 	b.WriteString(t.Paint(Muted, clip(showing, width)) + "\n\n")
 
 	emailWidth, actionWidth := m.columns(width)
-	names := "  " + pad("Login email", emailWidth)
+	names := "  " + pad(words.Label, emailWidth)
 	if actionWidth > 0 {
 		names += "  " + pad("Proposed", actionWidth)
 	}
@@ -161,7 +163,7 @@ func (m reviewModel) renderList() frame {
 			}
 			b.WriteString(m.userLine(m.shown[n], n == m.cursor, emailWidth, actionWidth))
 		case n == 0:
-			b.WriteString("  No user needs review.")
+			b.WriteString("  No " + words.Noun + " needs review.")
 		}
 		b.WriteString("\n")
 	}
@@ -222,7 +224,7 @@ func (m reviewModel) userLine(i int, under bool, emailWidth, actionWidth int) st
 func (m reviewModel) detailLines(u ReviewUser, c ReviewChoice, width int) []string {
 	t := m.theme
 	lines := strings.Split(wrap(u.Email+", "+u.Source, width), "\n")
-	lines = append(lines, strings.Split(wrap(proposal(u), width), "\n")...)
+	lines = append(lines, strings.Split(wrap(proposal(u, m.review.words().Target), width), "\n")...)
 	if u.Reason != "" {
 		lines = append(lines, strings.Split(wrap(u.Reason, width), "\n")...)
 	}
@@ -264,11 +266,16 @@ func (u ReviewUser) decided(c ReviewChoice) string {
 	return u.words(c) + ", not saved yet; saved: " + u.words(u.Saved)
 }
 
-// proposal is what is proposed for u, in one line.
-func proposal(u ReviewUser) string {
+// proposal is what is proposed for u, in one line. target is what the
+// proposal names: an account, whose access is said with it, or what another
+// review accepts.
+func proposal(u ReviewUser, target string) string {
 	s := "Proposed: " + u.Proposed
 	if u.Account != "" {
-		s += ", account " + u.Account + ", JSM access " + u.Access
+		s += ", " + target + " " + u.Account
+		if u.Access != "" {
+			s += ", JSM access " + u.Access
+		}
 	}
 	return s
 }
@@ -296,7 +303,7 @@ func (m reviewModel) renderCandidates() frame {
 	if u.Reason != "" {
 		lines = append(lines, strings.Split(wrap(u.Reason, width), "\n")...)
 	}
-	lines = append(lines, "", t.Strong(clip("Which Atlassian account is this person's?", width)), "")
+	lines = append(lines, "", t.Strong(clip(m.review.words().Question, width)), "")
 
 	// Each option is a block of lines. from and to are the block under the
 	// cursor, which stays on screen whatever the others take.

@@ -97,14 +97,61 @@ func (u ReviewUser) words(c ReviewChoice) string {
 	return Accept + " " + name
 }
 
+// ReviewWords names what a review is of. Every field that is empty says what
+// a review of users and the accounts their emails matched says, so the zero
+// value is that review.
+type ReviewWords struct {
+	// Noun is one of the things reviewed ("user"), Label the heading over
+	// their names ("Login email") and Target what an accept names
+	// ("account").
+	Noun, Label, Target string
+	// Question is asked over the candidates of one of them.
+	Question string
+	// Nothing says why Enter opens no candidates for one that has none.
+	Nothing string
+}
+
 // Review is the user mappings of one plan, to go through with
 // ReviewMappings.
 type Review struct {
 	Title string
 	Users []ReviewUser
+	// Words is set for a review of something other than users.
+	Words ReviewWords
 	// Saving says what saving does and what it leaves to a later step. The
 	// preview shows it above the decisions.
 	Saving string
+}
+
+// words are the review's words, with those of a user review where it names
+// none.
+func (r Review) words() ReviewWords {
+	w := r.Words
+	if w.Noun == "" {
+		w.Noun = "user"
+	}
+	if w.Label == "" {
+		w.Label = "Login email"
+	}
+	if w.Target == "" {
+		w.Target = "account"
+	}
+	if w.Question == "" {
+		w.Question = "Which Atlassian account is this person's?"
+	}
+	if w.Nothing == "" {
+		w.Nothing = "This email matched one account at most: ← and → change the decision."
+	}
+	return w
+}
+
+// who is the word that follows the noun in "the users who need review":
+// people are who, anything else is that.
+func (w ReviewWords) who() string {
+	if w.Noun == "user" {
+		return "who"
+	}
+	return "that"
 }
 
 // ReviewMappings shows every user of r with its proposal and a decision to
@@ -357,7 +404,7 @@ func (m reviewModel) listKey(key string) reviewModel {
 			// The keys the notice below names change nothing there.
 			m.notice = "This email matched one account at most: there are no candidates to open."
 		case key == "enter":
-			m.notice = "This email matched one account at most: ← and → change the decision."
+			m.notice = m.review.words().Nothing
 		}
 	}
 	m.paged = m.within(len(m.shown))
@@ -457,7 +504,7 @@ func (m reviewModel) candidateKey(key string) reviewModel {
 			m = m.decide(i, ReviewChoice{Decision: Defer})
 			m.mode = listMode
 		case u.Candidates[m.option].Problem != "":
-			m.notice = "This account cannot be chosen."
+			m.notice = "This " + m.review.words().Target + " cannot be chosen."
 		default:
 			m = m.decide(i, ReviewChoice{Decision: Accept, Account: u.Candidates[m.option].ID})
 			m.mode = listMode

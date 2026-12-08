@@ -6,6 +6,8 @@ jsm-ops-migrator is a command-line tool that moves a PagerDuty on-call setup to 
 
 Users are the first supported migration domain. The CLI matches PagerDuty users to Atlassian accounts and shows an org admin which logins already have access to the destination site. The admin can review mappings only, leave provisioning to an identity provider, or approve emailed invitations for JSM access.
 
+Teams are the second domain. Teams follow the users: once a provisioning policy is chosen, the plan creates the missing Atlassian teams, adds the members whose accounts the same run verifies and turns on Operations for each team. Without a policy the plan only lists what it would do, and `--teams review` holds teams back while users are provisioned.
+
 Once user access is verified, an admin can migrate contact methods and review when responders will be notified. On paid JSM tiers, the admin can stage rules disabled, edit them in JSM and choose when to activate them. On Free, the admin can preview and apply changes to the existing on-call handoff rules.
 
 > **Status:** early development. Build the CLI from source to try it before the first packaged release. The project follows [semantic versioning](https://semver.org/) and stays below 1.0 while it is in Labs.
@@ -30,6 +32,7 @@ Read the guides offline with `jsm-ops-migrator docs`. For example, `jsm-ops-migr
 | Sign in, build a plan, approve mappings, apply changes, pause or resume | [Command reference](docs/commands.md) |
 | Check coverage for users, teams, schedules, escalation policies, services, and user notifications (contact methods and rules) | [Migration domains](docs/domains/README.md) |
 | Understand how a user's login, role, target access and seat requirement affect the plan | [How users migrate](docs/domains/users.md) |
+| Create or link teams, choose the Atlassian team for each PagerDuty team, add members and turn on Operations | [How teams migrate](docs/domains/teams.md) |
 | Migrate contact methods, stage notification rules and activate delivery | [User notifications](docs/domains/user-notifications.md) |
 | Review user mappings in the terminal or in the review CSV, and verify the approval receipt | [Review and approve user mappings](docs/review-user-mappings.md) |
 

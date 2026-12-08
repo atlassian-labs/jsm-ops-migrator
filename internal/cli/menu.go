@@ -20,12 +20,17 @@ const menuTitle = "JSM Ops Migrator"
 
 var menuItems = []tui.MenuItem{
 	{Key: "plan", Label: "Plan", Description: "read PagerDuty and JSM and build a new plan"},
+	{Key: "teams", Label: "Teams", Description: "choose the Atlassian team for each PagerDuty team"},
 	{Key: "review", Label: "Review", Description: "read the plan, decide its user mappings and accept its warnings"},
 	{Key: "apply", Label: "Apply", Description: "write the confirmed plan to JSM Operations"},
 	{Key: "resume", Label: "Resume", Description: "continue an apply that was paused or interrupted"},
 	{Key: "pause", Label: "Pause", Description: "stop an apply running in another window after its current write"},
 	{Key: "login", Label: "Login", Description: "store or change the credentials, site and organization"},
 }
+
+// menuCommands are the command lines of the actions that are not a command
+// of their own name.
+var menuCommands = map[string][]string{"teams": {"plan", "review-teams"}}
 
 // MenuState is what the menu shows about the workspace: the saved site and
 // organization, and whether every credential is available. The Run engine
@@ -49,6 +54,9 @@ type PlanStatus struct {
 	NeedsMappingApproval, LegacyMappingExport bool
 	ContactPreview                            bool
 	Version, Changes, Blockers, Warnings      int
+	// UndecidedTeams is how many PagerDuty teams the plan leaves out until
+	// the operator chooses an Atlassian team for each.
+	UndecidedTeams int
 	// Accepted is how many of the warnings have a reason in the plan's
 	// acceptance file, which the review writes and apply reads, counted as
 	// the review shows them: a file apply would refuse accepts none.
@@ -126,7 +134,11 @@ func runMenu(ctx context.Context, args []string, r *runner, stdin io.Reader, std
 		// The command draws on the screen as usual, so it can still prompt
 		// and show progress; a copy of its output becomes the menu's result.
 		var captured bytes.Buffer
-		code, ran := executeOnce(ctx, append(slices.Clone(args), choice), stdin,
+		command := []string{choice}
+		if c, ok := menuCommands[choice]; ok {
+			command = c
+		}
+		code, ran := executeOnce(ctx, append(slices.Clone(args), command...), stdin,
 			tui.Tee(stdout, &captured), tui.Tee(stderr, &captured), opts, b, h)
 		// What the operator asked for on the way out of the action's screen
 		// runs before the menu comes back, and is what the menu then shows
@@ -278,7 +290,8 @@ func describeWorkspace(ctx context.Context, ws *store.Workspace, _ Config, s *Me
 		}
 		s.Plan = &PlanStatus{ContactPreview: preview, Version: p.Version, Changes: p.Calls, Blockers: p.Blockers, Warnings: p.Warnings,
 			Dir: filepath.Join(ws.ArtifactsDir(), p.Dir), NeedsMappingApproval: p.NeedsMappingApproval, LegacyMappingExport: p.LegacyMappingExport,
-			UnusableRead: s.stepFormats != "" && p.UnusableRead(s.stepFormats, s.contactStepFormats)}
+			UndecidedTeams: p.UndecidedTeams,
+			UnusableRead:   s.stepFormats != "" && p.UnusableRead(s.stepFormats, s.contactStepFormats)}
 		s.Plan.Accepted, s.Plan.Acceptance = p.AcceptedWarnings(ws), p.AcceptanceProblem(ws)
 	}
 	if r := st.Run; r != nil {
@@ -362,6 +375,19 @@ func describeMenu(s MenuState) (lines []tui.Line, selected string) {
 	case p.LegacyMappingExport:
 		say(tui.Note, "Choose Plan to refresh the review files for this workspace.")
 		return lines, "plan"
+	case p.UndecidedTeams > 0:
+		// Before the user mappings: a choice takes a new plan, whose user
+		// mappings are approved anew.
+		// What a plan with warnings needs first, and this one has a warning
+		// for each team it leaves out.
+		without := "Apply"
+		if p.NeedsMappingApproval || p.toAccept() > 0 || p.Acceptance != "" {
+			without = "Review"
+		}
+		say(tui.Note, fmt.Sprintf("Plan v%d leaves out %s until you choose an Atlassian team", p.Version, teamsWaiting(p.UndecidedTeams)),
+			"Choose Teams to pick one for each: saving builds the plan again",
+			"Or choose "+without+" to go on without them")
+		return lines, "teams"
 	case p.NeedsMappingApproval:
 		say(tui.Note, fmt.Sprintf("Plan v%d needs mapping approval", p.Version), "Choose Review to decide the user mappings")
 		return lines, "review"
@@ -426,6 +452,13 @@ func nextStep(s MenuState) (command, hint string) {
 		return "plan", run("plan") + fmt.Sprintf(" to build a new plan: plan v%d was made by another version of jsm-ops-migrator", p.Version)
 	case p.LegacyMappingExport:
 		return "plan", run("plan") + " to refresh the review files for this workspace"
+	case p.UndecidedTeams > 0:
+		without := *p
+		without.UndecidedTeams = 0
+		s.Plan = &without
+		_, otherwise := nextStep(s)
+		return "review-teams", fmt.Sprintf("%s to choose the Atlassian team for %s. To go on without them, %s",
+			run("plan review-teams"), teamsWaiting(p.UndecidedTeams), otherwise)
 	case p.NeedsMappingApproval:
 		return "review", run("review") + " to decide the user mappings"
 	case p.toAccept() > 0:
@@ -440,17 +473,33 @@ func nextStep(s MenuState) (command, hint string) {
 	}
 }
 
+// teamsWaiting names the teams a plan leaves out until the operator chooses.
+func teamsWaiting(n int) string {
+	if n == 1 {
+		return "1 PagerDuty team whose name is taken"
+	}
+	return fmt.Sprintf("%d PagerDuty teams whose names are taken", n)
+}
+
 // hintNext ends a command that a person ran on its own, and that worked,
 // with the next step, as the menu would show it. A command that failed says
 // what to do in its error, and a script knows its next step. A hint to run
 // the same command again would say nothing new, so it is left out: that is
 // what an apply gets that the operator answered no to.
 func (r *runner) hintNext(ctx context.Context) {
-	if r.ran == "" || !r.interactive() || r.global.output != string(OutputText) {
+	if r.ran == "" || r.ownNext || !r.interactive() || r.global.output != string(OutputText) {
 		return
 	}
 	s := r.menuState(ctx)
 	command, hint := nextStep(s)
+	if command == r.ran && s.Plan != nil && s.Plan.UndecidedTeams > 0 {
+		// The operator has just left these teams undecided, so what comes
+		// next is the step without them.
+		without := *s.Plan
+		without.UndecidedTeams = 0
+		s.Plan = &without
+		command, hint = nextStep(s)
+	}
 	// The operator who just left the review knows it is there, whichever
 	// command showed it.
 	if hint == "" || command == r.ran || (command == specReview.name && r.reviewed) {
