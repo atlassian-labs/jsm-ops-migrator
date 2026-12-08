@@ -128,7 +128,8 @@ func TestTheGraphQLAPIAnswersByRootField(t *testing.T) {
 	data, errs := graphQL(t, f, `query One($id: ID!, $skip: Boolean = false) @someDirective(reason: "a ) in a string") {
 		renamed: devOpsService(id: $id) @include(if: true) { id properties(keys: ["a}b"]) }
 	}`, map[string]any{"id": "service-1"})
-	if errs != nil || fmt.Sprint(data) != "map[devOpsService:map[id:devOpsService]]" {
+	// The answer is keyed by the alias, and found by the field's own name.
+	if errs != nil || fmt.Sprint(data) != "map[renamed:map[id:devOpsService]]" {
 		t.Errorf("a query: %v, %v", data, errs)
 	}
 	data, errs = graphQL(t, f, `mutation Create($input: CreateDevOpsServiceInput!) { createDevOpsService(input: $input) { success } }`, nil)

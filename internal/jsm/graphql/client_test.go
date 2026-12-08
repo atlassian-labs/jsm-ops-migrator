@@ -219,6 +219,75 @@ func TestAMutationWithoutAPayloadIsAnUnknownOutcome(t *testing.T) {
 	}
 }
 
+func TestAMutationThatRanIsNeverReportedAsRefused(t *testing.T) {
+	forbidden := func(path ...any) map[string]any {
+		e := jsmfake.GraphQLError("the thing may not be read", 403, "Forbidden")
+		if path != nil {
+			e["path"] = path
+		}
+		return e
+	}
+	made := map[string]any{"success": true, "thing": nil}
+	cases := []struct {
+		name   string
+		answer jsmfake.GraphQLAnswer
+		want   error
+	}{
+		// A create takes effect before the fields of what it created are read.
+		{"a payload, and an error about one of its fields", jsmfake.GraphQLAnswer{Data: made, Errors: []any{forbidden("createThing", "thing")}}, httperr.ErrUnknownOutcome},
+		{"a payload, and an error without a path", jsmfake.GraphQLAnswer{Data: made, Errors: []any{forbidden()}}, httperr.ErrUnknownOutcome},
+		// A field that may not be null takes its payload with it.
+		{"no payload, and an error from below it", jsmfake.GraphQLAnswer{Errors: []any{forbidden("createThing", "thing", "id")}}, httperr.ErrUnknownOutcome},
+		{"no payload, and an error about the mutation", jsmfake.GraphQLAnswer{Errors: []any{forbidden("createThing")}}, httperr.ErrForbidden},
+		{"no payload, and an error from before it ran", jsmfake.GraphQLAnswer{Errors: []any{forbidden()}}, httperr.ErrForbidden},
+	}
+	for _, tc := range cases {
+		f, c := fake(t)
+		f.GraphQL("createThing", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer { return tc.answer })
+		_, err := c.Mutate(context.Background(), createMutation, nil, new(created))
+		if !errors.Is(err, tc.want) || (tc.want != httperr.ErrForbidden && errors.Is(err, httperr.ErrForbidden)) {
+			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
+		}
+		if !strings.Contains(err.Error(), "the thing may not be read") {
+			t.Errorf("%s: %v does not give the API's reason", tc.name, err)
+		}
+	}
+}
+
+func TestWhatTheAPISaysIsRedactedAsAnErrorAnswerIs(t *testing.T) {
+	// The fake's own token, bare: no pattern finds it, only the client that
+	// sends it knows it.
+	const said = "user someone@example.com may not do this with atl-token-value-1234"
+	f, c := fake(t)
+	f.GraphQL("devOpsServiceTiers", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Errors: []any{jsmfake.GraphQLError(said, 403, "Forbidden")}}
+	})
+	f.GraphQL("createThing", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: map[string]any{"success": false, "thing": map[string]string{"id": "thing-1"},
+			"errors": []any{map[string]any{"message": said, "extensions": map[string]any{"statusCode": 403, "errorType": "NOT_ALLOWED"}}}}}
+	})
+	var got created
+	if _, err := c.Mutate(context.Background(), createMutation, nil, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Create.Thing.ID != "thing-1" || len(got.Create.Errors) != 1 || got.Create.Errors[0].Extensions.ErrorType != "NOT_ALLOWED" {
+		t.Errorf("the rest of the payload changed: %+v", got)
+	}
+	for name, err := range map[string]error{
+		"an error of the answer":  c.Query(context.Background(), tiersQuery, map[string]any{"cloudId": "cloud-1"}, nil),
+		"a reason of the payload": got.Create.Err(),
+	} {
+		text := fmt.Sprint(err)
+		if !errors.Is(err, httperr.ErrForbidden) || !strings.Contains(text, "may not do this with") ||
+			strings.Contains(text, "someone@example.com") || strings.Contains(text, "atl-token-value-1234") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if m := got.Create.Errors[0].Message; strings.Contains(m, "@") || strings.Contains(m, "atl-token") {
+		t.Errorf("the payload still holds %q", m)
+	}
+}
+
 func TestAPayloadSaysWhyAMutationDidNotTakeEffect(t *testing.T) {
 	payload := func(success bool, errs ...map[string]any) graphql.Payload {
 		raw, err := json.Marshal(map[string]any{"success": success, "errors": errs})
@@ -261,6 +330,21 @@ func TestAPayloadSaysWhyAMutationDidNotTakeEffect(t *testing.T) {
 		err := tc.p.Err()
 		if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.text) {
 			t.Errorf("%s: got %v, want %v with %q", tc.name, err, tc.want, tc.text)
+		}
+	}
+
+	// A payload that does not say whether the mutation took effect is no
+	// refusal, whatever else it holds: the change may have been made.
+	for name, raw := range map[string]string{
+		"a payload without success":       `{"thing": {"id": "thing-1"}}`,
+		"a payload whose success is null": `{"success": null, "errors": [{"message": "no", "extensions": {"statusCode": 403}}]}`,
+	} {
+		var p graphql.Payload
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Err(); !errors.Is(err, httperr.ErrUnknownOutcome) || errors.Is(err, httperr.ErrForbidden) {
+			t.Errorf("%s: got %v, want an unknown outcome", name, err)
 		}
 	}
 }
@@ -315,23 +399,29 @@ func TestListFollowsTheCursorsWhateverSizeThePagesHave(t *testing.T) {
 }
 
 func TestListNeverTakesAPartOfAListForAllOfIt(t *testing.T) {
-	page := func(items []any, hasNext bool, cursor any) map[string]any {
+	// hasNext is a bool, or nil for a page that answers null.
+	page := func(items []any, hasNext, cursor any) map[string]any {
 		edges := make([]any, len(items))
 		for i, item := range items {
 			edges[i] = map[string]any{"node": item}
 		}
 		return map[string]any{"allOpsgenieTeams": map[string]any{"edges": edges, "pageInfo": map[string]any{"hasNextPage": hasNext, "endCursor": cursor}}}
 	}
+	unsaid := map[string]any{"allOpsgenieTeams": map[string]any{"edges": []any{map[string]any{"node": team{ID: "team-000"}}}}}
 	cases := []struct {
-		name  string
-		pages []any
-		read  int
+		name     string
+		pages    []any
+		read     int
+		requests int
 	}{
-		{"a list that goes on from where the page started", []any{page(teamsOf(2), true, "c2"), page(teamsOf(2), true, "c2")}, 4},
-		{"a list that goes on without a cursor", []any{page(teamsOf(2), true, nil)}, 2},
-		{"an empty page that says the list goes on", []any{page(nil, true, "c0")}, 0},
-		{"an item without its object", []any{page([]any{team{ID: "team-000"}, nil}, false, nil)}, 1},
-		{"no list at all", []any{map[string]any{"allOpsgenieTeams": nil}}, 0},
+		{"a list that goes on from where the page started", []any{page(teamsOf(2), true, "c2"), page(teamsOf(2), true, "c2")}, 4, 2},
+		{"a list that comes back to a page it gave before", []any{page(teamsOf(2), true, "c2"), page(teamsOf(2), true, "c4"), page(teamsOf(2), true, "c2")}, 6, 3},
+		{"a list that goes on without a cursor", []any{page(teamsOf(2), true, nil)}, 2, 1},
+		{"an empty page that says the list goes on", []any{page(nil, true, "c0")}, 0, 1},
+		{"a page that does not say whether the list goes on", []any{unsaid}, 1, 1},
+		{"a page that answers null for it", []any{page(teamsOf(2), nil, "c2")}, 2, 1},
+		{"an item without its object", []any{page([]any{team{ID: "team-000"}, nil}, false, nil)}, 1, 1},
+		{"no list at all", []any{map[string]any{"allOpsgenieTeams": nil}}, 0, 1},
 	}
 	for _, tc := range cases {
 		f, c := fake(t)
@@ -341,8 +431,8 @@ func TestListNeverTakesAPartOfAListForAllOfIt(t *testing.T) {
 			return jsmfake.GraphQLAnswer{Data: tc.pages[min(n, len(tc.pages))-1]}
 		})
 		got, err := listTeams(c, 2)
-		if !errors.Is(err, httperr.ErrBadResponse) || len(got) != tc.read {
-			t.Errorf("%s: read %d teams with %v, want %d and a bad response", tc.name, len(got), err, tc.read)
+		if !errors.Is(err, httperr.ErrBadResponse) || len(got) != tc.read || n != tc.requests {
+			t.Errorf("%s: read %d teams in %d requests with %v, want %d in %d and a bad response", tc.name, len(got), n, err, tc.read, tc.requests)
 		}
 	}
 
