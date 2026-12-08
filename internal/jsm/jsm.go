@@ -2,8 +2,9 @@
 // tenant_info, and the pre-flight checks' calls to JSM Operations and the
 // Admin API. Client implements preflight.Atlassian and preflight.Admin. The
 // clients for every other call are its subpackages: ops (JSM Operations),
-// teams (the Teams REST API), admin (the Admin API) and jira (the Jira REST
-// API), through which the migration's steps call the paths they define.
+// teams (the Teams REST API), admin (the Admin API), jira (the Jira REST API)
+// and graphql (the GraphQL API), through which the migration's steps call the
+// paths they define and send the documents they write.
 package jsm
 
 import (
