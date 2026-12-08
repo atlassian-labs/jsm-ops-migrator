@@ -137,7 +137,7 @@ func (f *Fake) graphQL(w http.ResponseWriter, r *http.Request, body []byte) {
 		errs = append(errs, GraphQLError("Warning : You MUST provide a query operation name.  In the future operations without names will be banned.",
 			http.StatusBadRequest, "BadOperationNameException"))
 	}
-	out := map[string]any{"data": map[string]any{op.field: got.Data}}
+	out := map[string]any{"data": map[string]any{op.key: got.Data}}
 	if got.Data == nil && len(got.Errors) > 0 {
 		out["data"] = nil
 	}
@@ -153,6 +153,9 @@ type operation struct {
 	mutation bool
 	name     string
 	field    string
+	// key is what the answer gives the root field under: its alias when the
+	// document gives it one, or else its name.
+	key string
 }
 
 // parseOperation reads a document that holds one operation with one root
@@ -182,9 +185,11 @@ func parseOperation(doc string) (operation, error) {
 	sc.i++
 	sc.space()
 	op.field = sc.name()
+	op.key = op.field
 	sc.space()
 	if sc.peek() == ':' {
-		// An alias: the field's own name follows it.
+		// An alias: the field's own name follows it. The field's name finds
+		// the answer, and the alias keys it.
 		sc.i++
 		sc.space()
 		op.field = sc.name()

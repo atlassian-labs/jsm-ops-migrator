@@ -46,9 +46,10 @@ func (c *Client) Query(ctx context.Context, document string, variables map[strin
 // be nil. The document must start with "mutation" and the operation's name,
 // so a change can never be sent as a read, which would be sent again. A
 // mutation that may have reached the API without an answer that says what it
-// did is httperr.ErrUnknownOutcome; it is never sent again here. An answer
-// only says that the API took the operation: the mutation's payload says
-// whether it took effect (Payload).
+// did is httperr.ErrUnknownOutcome; it is never sent again here. So is one
+// whose answer reports an error and still shows that the mutation ran. An
+// answer only says that the API took the operation: the mutation's payload
+// says whether it took effect (Payload).
 func (c *Client) Mutate(ctx context.Context, document string, variables map[string]any, data any) (Result, error) {
 	return c.do(ctx, "mutation", document, variables, data)
 }
@@ -57,11 +58,43 @@ func (c *Client) Mutate(ctx context.Context, document string, variables map[stri
 type answer struct {
 	Data   json.RawMessage `json:"data"`
 	Errors []struct {
-		Message    string `json:"message"`
+		Message string `json:"message"`
+		// Path leads to the field the error is about. An error from before
+		// the operation ran has none.
+		Path       []json.RawMessage `json:"path"`
 		Extensions struct {
 			StatusCode int `json:"statusCode"`
 		} `json:"extensions"`
 	} `json:"errors"`
+}
+
+var null = []byte("null")
+
+// ran reports whether an answer that reports errors shows that the operation
+// ran all the same: an error is about a field below a root field, which is
+// resolved only after the root field was, or the data holds what a root
+// field answered. A status that says "refused" then speaks of a part of the
+// answer, not of the operation.
+func (a answer) ran() bool {
+	for _, e := range a.Errors {
+		if len(e.Path) > 1 {
+			return true
+		}
+	}
+	data := bytes.TrimSpace(a.Data)
+	if len(data) == 0 || bytes.Equal(data, null) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return true
+	}
+	for _, field := range fields {
+		if !bytes.Equal(bytes.TrimSpace(field), null) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) do(ctx context.Context, kind, document string, variables map[string]any, data any) (Result, error) {
@@ -82,9 +115,17 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 	if len(ans.Errors) > 0 {
 		texts, statuses := make([]string, len(ans.Errors)), make([]int, len(ans.Errors))
 		for i, e := range ans.Errors {
-			texts[i], statuses[i] = e.Message, e.Extensions.StatusCode
+			// The HTTP layer redacts an error answer. This one came in a 200,
+			// which it passes on as it is.
+			texts[i], statuses[i] = c.c.H.Redact(e.Message), e.Extensions.StatusCode
 		}
-		return res, fmt.Errorf("graphql: %s: %w: %s", name, errorKind(statuses, write), reasons(texts))
+		cause := errorKind(statuses, write)
+		if write && ans.ran() {
+			// A create can take effect before a field of what it created
+			// fails. Reported as refused, it would be sent again.
+			cause = httperr.ErrUnknownOutcome
+		}
+		return res, fmt.Errorf("graphql: %s: %w: %s", name, cause, reasons(texts))
 	}
 	if write {
 		// A mutation whose payload is null said nothing about what it did.
@@ -93,15 +134,16 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 			return res, fmt.Errorf("graphql: %s: %w: the answer holds no data", name, httperr.ErrUnknownOutcome)
 		}
 		for field, payload := range fields {
-			if bytes.Equal(bytes.TrimSpace(payload), []byte("null")) {
+			if bytes.Equal(bytes.TrimSpace(payload), null) {
 				return res, fmt.Errorf("graphql: %s: %w: %s answered no payload", name, httperr.ErrUnknownOutcome, field)
 			}
 		}
+		ans.Data = c.redactPayloads(ans.Data)
 	}
 	if data == nil {
 		return res, nil
 	}
-	if len(ans.Data) == 0 || bytes.Equal(bytes.TrimSpace(ans.Data), []byte("null")) {
+	if len(ans.Data) == 0 || bytes.Equal(bytes.TrimSpace(ans.Data), null) {
 		return res, fmt.Errorf("graphql: %s: %w: the answer holds no data", name, unreadable(write))
 	}
 	if err := json.Unmarshal(ans.Data, data); err != nil {
@@ -109,6 +151,50 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 		return res, fmt.Errorf("graphql: %s: %w: the answer's data is not what the operation asks for", name, unreadable(write))
 	}
 	return res, nil
+}
+
+// redactPayloads is a mutation's data with the reasons its payloads give
+// redacted as the HTTP layer redacts an error answer. The reasons come in a
+// 200, which that layer passes on as it is, and Payload.Err, which reports
+// them, has no client to ask. Data of another form holds no reason a Payload
+// would read, and is returned as it is.
+func (c *Client) redactPayloads(data json.RawMessage) json.RawMessage {
+	var payloads map[string]map[string]json.RawMessage
+	if json.Unmarshal(data, &payloads) != nil {
+		return data
+	}
+	redacted := false
+	for _, payload := range payloads {
+		var errs []map[string]json.RawMessage
+		if json.Unmarshal(payload["errors"], &errs) != nil {
+			continue
+		}
+		changed := false
+		for _, e := range errs {
+			var message string
+			if json.Unmarshal(e["message"], &message) != nil {
+				continue
+			}
+			if clean := c.c.H.Redact(message); clean != message {
+				e["message"], _ = json.Marshal(clean)
+				changed = true
+			}
+		}
+		if changed {
+			payload["errors"], _ = json.Marshal(errs)
+			redacted = true
+		}
+	}
+	if !redacted {
+		return data
+	}
+	out, err := json.Marshal(payloads)
+	if err != nil {
+		// Nothing that was not redacted is handed on: without data the
+		// mutation is an unknown outcome.
+		return null
+	}
+	return out
 }
 
 // errorKind is the sentinel for an answer that reports errors with these
@@ -200,7 +286,9 @@ func reasons(texts []string) string {
 // effect and, when it did not, why. Embed it in the type a mutation's
 // payload is decoded into.
 type Payload struct {
-	Success bool            `json:"success"`
+	// Success is nil when the payload does not say: the document did not
+	// ask for it, or the API answered null.
+	Success *bool           `json:"success"`
 	Errors  []MutationError `json:"errors"`
 }
 
@@ -219,9 +307,14 @@ type MutationError struct {
 // the sentinel of the first reason's status, or httperr.ErrInvalid when no
 // reason has a status: the API said that it did not make the change. A reason
 // with a 5xx status is a failure behind the API, which may have come after
-// the change, so it is httperr.ErrUnknownOutcome.
+// the change, so it is httperr.ErrUnknownOutcome. So is a payload that does
+// not say whether the mutation took effect: read as a refusal, a change that
+// was made would be sent again.
 func (p Payload) Err() error {
-	if p.Success {
+	if p.Success == nil {
+		return fmt.Errorf("graphql: %w: the payload does not say whether the mutation took effect", httperr.ErrUnknownOutcome)
+	}
+	if *p.Success {
 		return nil
 	}
 	var kind error
@@ -249,7 +342,9 @@ type Connection[T any] struct {
 		Node *T `json:"node"`
 	} `json:"edges"`
 	PageInfo struct {
-		HasNextPage bool    `json:"hasNextPage"`
+		// HasNextPage is nil when the page does not say: the document did
+		// not ask for it, or the API answered null.
+		HasNextPage *bool   `json:"hasNextPage"`
 		EndCursor   *string `json:"endCursor"`
 	} `json:"pageInfo"`
 }
@@ -259,8 +354,10 @@ type Connection[T any] struct {
 // with their node, and its pageInfo with hasNextPage and endCursor; page
 // picks the connection out of the answer's data. The API cuts a page to a
 // size of its own, whatever the query asks for, and says nothing about it, so
-// only hasNextPage ends the list. A failure is returned with the nodes read
-// before it, so a partial read is never taken for a short list.
+// only a hasNextPage that says false ends the list: a page that does not say
+// is a failure, and so is a cursor the list gave before. A failure is
+// returned with the nodes read before it, so a partial read is never taken
+// for a short list.
 func List[D, T any](ctx context.Context, c *Client, document string, variables map[string]any, page func(*D) *Connection[T]) ([]T, error) {
 	if _, ok := variables["after"]; ok {
 		return nil, fmt.Errorf("graphql: %w: List sets the after variable itself", httperr.ErrRefused)
@@ -272,6 +369,9 @@ func List[D, T any](ctx context.Context, c *Client, document string, variables m
 	var (
 		items []T
 		after *string
+		// followed are the cursors read from, so a list that comes back to
+		// one of them ends instead of being read forever.
+		followed = map[string]bool{}
 	)
 	for {
 		vars["after"] = after
@@ -289,15 +389,22 @@ func List[D, T any](ctx context.Context, c *Client, document string, variables m
 			}
 			items = append(items, *e.Node)
 		}
-		if !conn.PageInfo.HasNextPage {
+		more := conn.PageInfo.HasNextPage
+		if more == nil {
+			// Taken for false, a page of a longer list would pass for all of it.
+			return items, fmt.Errorf("graphql: %w: the list does not say whether it goes on", httperr.ErrBadResponse)
+		}
+		if !*more {
 			return items, nil
 		}
-		// A list that goes on from where this page started, or from nowhere,
-		// would be read forever.
 		next := conn.PageInfo.EndCursor
-		if len(conn.Edges) == 0 || next == nil || *next == "" || (after != nil && *next == *after) {
+		if len(conn.Edges) == 0 || next == nil || *next == "" {
 			return items, fmt.Errorf("graphql: %w: the list says it goes on, but gives no way to its next page", httperr.ErrBadResponse)
 		}
+		if followed[*next] {
+			return items, fmt.Errorf("graphql: %w: the list goes on from a page that was read already", httperr.ErrBadResponse)
+		}
+		followed[*next] = true
 		after = next
 	}
 }

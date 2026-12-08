@@ -183,15 +183,17 @@ func (c *Client) cause(err error) error {
 		return nil
 	}
 	err = cleanCause(err)
-	if msg := c.scrub(err.Error()); msg != err.Error() {
+	if msg := c.Redact(err.Error()); msg != err.Error() {
 		return &scrubbed{msg: msg, err: err}
 	}
 	return err
 }
 
-// scrub removes the client's credentials, what the redactor's patterns find
-// and email addresses from text.
-func (c *Client) scrub(s string) string {
+// Redact removes the client's credentials, what the redactor's patterns find
+// and email addresses from text. An API that answers 200 and reports its
+// errors in the body, as the GraphQL API does, hands its client text that
+// errorBody never sees: that client redacts it with this.
+func (c *Client) Redact(s string) string {
 	return emailRe.ReplaceAllString(c.redactor.String(s), credentials.Redacted)
 }
 
