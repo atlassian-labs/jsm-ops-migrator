@@ -9,6 +9,9 @@ var Domains string
 //go:embed domains/users.md
 var Users string
 
+//go:embed domains/teams.md
+var Teams string
+
 //go:embed domains/user-notifications.md
 var UserNotifications string
 

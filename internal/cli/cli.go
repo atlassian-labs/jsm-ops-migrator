@@ -102,6 +102,7 @@ type hooks struct {
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
 	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error)
+	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 }
 
 // linesOnly is tui.LinesOnly as a command sees it, through the seam tests
@@ -110,7 +111,7 @@ type hooks struct {
 func (h hooks) linesOnly() bool { return h.accessible() || tui.DumbTerminal() }
 
 func defaultHooks() hooks {
-	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose, reviewPlan: tui.ReviewPlan}
+	return hooks{isTerminal: isTerminal, menu: tui.Menu, accessible: tui.Accessible, ask: tui.Ask, choose: tui.Choose, reviewPlan: tui.ReviewPlan, review: tui.ReviewMappings}
 }
 
 func execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, opts Options, b bodies) int {
@@ -340,6 +341,7 @@ type runner struct {
 	interrupts *interrupter
 	started    bool
 	ran        string // the command that ran, as its commandSpec names it
+	ownNext    bool   // that command says its next step itself
 	rendered   bool   // the wrapper already printed the command's error
 	summary    []string
 	failure    []string // the lines of the error that stopped the command
@@ -378,6 +380,9 @@ type commandSpec struct {
 	// absent, when set, is printed instead of an error when the workspace
 	// does not exist, and the command succeeds without running.
 	absent string
+	// ownNext is set for a command that ends by saying what to run next
+	// itself, where the workspace's state would name another step.
+	ownNext bool
 }
 
 var (
@@ -401,6 +406,7 @@ var specReview = commandSpec{name: "review", lock: true}
 func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		r.started, r.ran, r.flags = true, spec.name, cmd.Flags()
+		r.ownNext = spec.ownNext
 		r.interrupts.setGraceful(spec.graceful)
 		// The flags are the root's, set on this command's own copy of the
 		// set: what marks one as given is on the flag, not on the set.
@@ -497,6 +503,7 @@ func (r *runner) wrap(spec commandSpec, body func(context.Context, *Env) error) 
 			ask:              r.hooks.ask,
 			choose:           r.hooks.choose,
 			reviewPlan:       r.hooks.reviewPlan,
+			review:           r.hooks.review,
 			setSummary:       func(lines []string) { r.summary = lines },
 			setNext:          func(args []string) { r.next = args },
 			setReviewed:      func() { r.reviewed = true },

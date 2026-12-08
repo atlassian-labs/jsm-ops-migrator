@@ -15,6 +15,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 | [`plan`](#plan) | Preview changes, then review them in the terminal. |
 | [`plan approve-mappings`](#plan-approve-mappings) | Record an admin's decisions for one plan version. |
 | [`plan review-mappings`](#plan-review-mappings) | Go through the user mappings in the terminal and record the decisions. |
+| [`plan review-teams`](#plan-review-teams) | Choose the Atlassian team for each PagerDuty team, in the terminal or in a CSV. |
 | [`review`](#review) | Read a plan in the terminal instead of opening its review files, and decide its user mappings there. |
 | [`apply`](#apply) | Confirm the plan and execute its approved actions. |
 | [`pause`](#pause) | Ask an active run to stop after its current call. |
@@ -22,7 +23,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 
 ## docs
 
-Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
+Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs teams` for team creation, linking and Operations, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
 
 The binary prints Markdown to standard output, so you can pipe a long guide to a pager. Use `--output json` for an object with `topic` and `markdown` fields. The guides work without credentials, a workspace or a network connection.
 
@@ -165,6 +166,18 @@ The title names the site the plan was made for, by the cloudId the plan holds. T
 
 The command needs a terminal. Without one, read the files under `artifacts/plans/v<N>/` and use `plan approve-mappings`.
 
+## plan review-teams
+
+In a terminal, choose the Atlassian team that takes the place of each PagerDuty team of the latest plan. Do this before you review the user mappings: a choice makes a new plan, and user mappings are approved for each plan.
+
+```sh
+jsm-ops-migrator plan review-teams
+```
+
+The screen lists every PagerDuty team with what the plan proposes. Press Enter on a team to see the organization's teams, those with the same name first, and pick the one to link. You can also accept the proposal, create a new team even though the name is taken, or leave the team out. Saving writes your choices to `team_decisions` in `config.yaml` and builds a new plan that follows them. It changes nothing in Atlassian. In a terminal the new plan ends in its review, as `plan` does. The plan is built with this command's settings, so pass the flags you pass to `plan`, such as `--user-provisioning`, or keep them in `config.yaml`.
+
+Without a terminal, use a CSV. `--export teams.csv` writes the teams with a `decision` column. Set it to `create`, `skip` or an Atlassian team ID, or leave it empty, then save the choices with `--csv teams.csv`, which builds the new plan too. With `--output json` the choices are saved and no plan is built. [How teams migrate](domains/teams.md#decide-a-team-yourself)
+
 ## apply
 
 ```sh
@@ -228,6 +241,8 @@ The following settings can also come from the workspace's `config.yaml` or an en
 | `--jsm-plan` | Operator-stated site tier of `free`, `standard`, `premium` or `enterprise`. |
 | `--user-provisioning` | Omit for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
 | `--include-stakeholders` | Comma-separated PagerDuty stakeholder IDs to consider for standard JSM access. |
+| `--teams` | Omit to migrate teams in a plan that has a user provisioning policy: create or link teams, add members and turn on Operations. Use `review` to only list what would be done. |
+| `--team-decisions` | Comma-separated choices for PagerDuty teams the plan does not settle: `<team ID>=<Atlassian team ID>`, `=create` or `=skip`. `plan review-teams` saves this setting for you. |
 
 ## Exit codes
 

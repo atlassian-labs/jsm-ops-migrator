@@ -64,6 +64,8 @@ type loginSetup struct {
 	// Without one, the operator leaves every review at once.
 	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error)
 	menu       func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
+	// review, when set, stands in for the operator at the team review.
+	review func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 	// now is the commands' clock; zero means loginNow. wait moves it on.
 	now time.Time
 }
@@ -171,6 +173,7 @@ func (s *loginSetup) run(args ...string) result {
 		ask:        s.ask,
 		choose:     s.choose,
 		reviewPlan: reviewPlan,
+		review:     s.review,
 	}
 	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, s.options(), defaultBodies(), h)
 	return result{code, out.String(), errOut.String()}

@@ -27,10 +27,17 @@ const envPrefix = "JSM_OPS_MIGRATOR"
 type Config struct {
 	IncludeStakeholders string `mapstructure:"include_stakeholders" yaml:"include_stakeholders,omitempty"`
 	UserProvisioning    string `mapstructure:"user_provisioning" yaml:"user_provisioning,omitempty"`
-	Site                string `mapstructure:"site" yaml:"site,omitempty"`
-	CloudID             string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
-	OrgID               string `mapstructure:"org_id" yaml:"org_id,omitempty"`
-	PagerDutySubdomain  string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
+	// Teams holds teams back: review makes the plan only show what it
+	// would do for them. Left out, teams are migrated in a plan that
+	// verifies users, as users are once a provisioning policy is chosen.
+	// TeamDecisions holds the operator's choice for a team the plan does
+	// not settle by itself.
+	Teams              string `mapstructure:"teams" yaml:"teams,omitempty"`
+	TeamDecisions      string `mapstructure:"team_decisions" yaml:"team_decisions,omitempty"`
+	Site               string `mapstructure:"site" yaml:"site,omitempty"`
+	CloudID            string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
+	OrgID              string `mapstructure:"org_id" yaml:"org_id,omitempty"`
+	PagerDutySubdomain string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
 	// PagerDutyRegion is where the PagerDuty account is hosted, us or eu. A
 	// key works only in its account's region; login finds it and saves it
 	// with the key.
@@ -46,6 +53,8 @@ type configKey struct{ key, flag, usage string }
 var configKeys = []configKey{
 	{"include_stakeholders", "include-stakeholders", "comma-separated PagerDuty stakeholder IDs to review for standard JSM user access"},
 	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: review only)"},
+	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
+	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
 	{"cloud_id", "cloud-id", "cloudId of the site (overrides the workspace config)"},
 	{"org_id", "org-id", "Atlassian organization ID (overrides the workspace config)"},
@@ -93,6 +102,11 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	case "", "non-scim", "scim":
 	default:
 		return Config{}, errors.New("user-provisioning must be non-scim or scim")
+	}
+	switch c.Teams {
+	case "", "migrate", "review":
+	default:
+		return Config{}, errors.New("the teams setting takes review to hold teams back, or is left out to migrate them")
 	}
 	return c, nil
 }
