@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
@@ -29,8 +31,10 @@ type pdSchedule struct {
 	Zone      string      `json:"time_zone"`
 	Teams     []reference `json:"teams"`
 	Policies  []reference `json:"escalation_policies"`
-	Layers    []reference `json:"schedule_layers"`
+	Layers    []layer     `json:"schedule_layers"`
 	Rotations []reference `json:"rotations"`
+	Final     rendered    `json:"final_schedule"`
+	Overrides rendered    `json:"overrides_subschedule"`
 }
 
 type scheduleAPI struct {
@@ -92,6 +96,7 @@ func (s Step) readCollection(ctx context.Context, w *discover.Writer, api schedu
 	type listedSchedule struct {
 		ID      string `json:"id"`
 		Summary string `json:"summary"`
+		Zone    string `json:"time_zone"`
 	}
 	list, coverage, listErr := pd.List[listedSchedule](ctx, s.PD, pd.ListRequest{Path: api.path, Key: "schedules"})
 	if len(list) == 0 && errors.Is(listErr, httperr.ErrNotInPlan) {
@@ -117,17 +122,13 @@ func (s Step) readCollection(ctx context.Context, w *discover.Writer, api schedu
 			continue
 		}
 		seen[ref.ID] = api.label
-		var detail struct {
-			Schedule pdSchedule `json:"schedule"`
-		}
-		err := s.PD.Get(ctx, api.path+"/"+ref.ID, nil, &detail)
-		var item inventory
-		if err == nil {
-			item, err = detail.Schedule.inventory(ref.ID, api)
-		}
+		item, err := s.readSchedule(ctx, api, ref.ID, ref.Zone, w.StartedAt)
 		if err != nil {
 			// Even an unreadable schedule has an ID other domains may target.
-			item = inventory{Name: messages.Clean(ref.Summary), Model: api.label, Partial: true}
+			if item.Model == "" {
+				item = inventory{Name: messages.Clean(ref.Summary), Model: api.label}
+			}
+			item.Partial = true
 			problems = append(problems, incomplete("reading schedule "+ref.ID, err))
 		}
 		if err := item.store(w, ref.ID); err != nil {
@@ -137,6 +138,74 @@ func (s Step) readCollection(ctx context.Context, w *discover.Writer, api schedu
 	return problems.err()
 }
 
+// Restrictions are projected into the requested zone by PagerDuty. On list
+// responses that omit the zone, obtain it before asking for a rendered window.
+func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string, now time.Time) (inventory, error) {
+	path := api.path + "/" + id
+	get := func(query url.Values) (pdSchedule, error) {
+		var detail struct {
+			Schedule pdSchedule `json:"schedule"`
+		}
+		err := s.PD.Get(ctx, path, query, &detail)
+		return detail.Schedule, err
+	}
+	plain := func() (inventory, error) {
+		detail, err := get(nil)
+		if err != nil {
+			return inventory{}, err
+		}
+		return detail.inventory(id, api)
+	}
+	var item inventory
+	if api.label != "v2" || zone == "" {
+		var err error
+		item, err = plain()
+		if err != nil || api.label != "v2" {
+			return item, err
+		}
+		zone = item.Zone
+	}
+	unverified := func(p preview) (inventory, error) {
+		if item.Model == "" {
+			var err error
+			item, err = plain()
+			if err != nil {
+				return item, err
+			}
+		}
+		item.Preview = &p
+		return item, nil
+	}
+	loc, err := time.LoadLocation(zone)
+	if zone == "" || zone == "Local" || err != nil {
+		return unverified(preview{Problem: "Unknown schedule time zone."})
+	}
+	start := now.In(loc).Truncate(time.Second)
+	if start.Before(now) {
+		start = start.Add(time.Second)
+	}
+	window := period{start.UTC(), start.AddDate(1, 0, 0).UTC()}
+	query := url.Values{"since": {stamp(window.Start)}, "until": {stamp(window.End)}, "overflow": {"true"}, "time_zone": {zone}}
+	bounded, err := get(query)
+	if err != nil {
+		if ctx.Err() != nil {
+			return item, ctx.Err()
+		}
+		return unverified(preview{Window: window, Problem: "PagerDuty could not render the requested window. " + messages.Clean(err.Error())})
+	}
+	item, err = bounded.inventory(id, api)
+	if err != nil {
+		return inventory{}, err
+	}
+	if item.Zone != zone {
+		item.Preview = &preview{Problem: "The schedule time zone changed during discovery. Refresh the PagerDuty read."}
+		return item, nil
+	}
+	p := bounded.convert(window)
+	item.Preview = &p
+	return item, nil
+}
+
 func (p pdSchedule) inventory(id string, api scheduleAPI) (inventory, error) {
 	if p.ID != id || p.Type != api.kind {
 		return inventory{}, errors.New("schedule detail has a different identity or model; refresh discovery")
@@ -144,9 +213,13 @@ func (p pdSchedule) inventory(id string, api scheduleAPI) (inventory, error) {
 	if (api.label == "v2" && p.Layers == nil) || (api.label == "v3" && p.Rotations == nil) {
 		return inventory{}, errors.New("schedule detail is missing its layers or rotations")
 	}
+	layers := make([]reference, len(p.Layers))
+	for i, l := range p.Layers {
+		layers[i] = l.reference
+	}
 	return inventory{
 		Name: messages.Clean(p.Name), Zone: p.Zone, Model: api.label,
-		Owners: p.Teams, Policies: p.Policies, Layers: p.Layers, Rotations: p.Rotations,
+		Owners: p.Teams, Policies: p.Policies, Layers: layers, Rotations: p.Rotations,
 	}, nil
 }
 

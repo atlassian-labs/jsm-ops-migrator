@@ -23,10 +23,11 @@ type Step struct {
 	Ops *ops.Client
 }
 
-func (Step) Name() string { return "schedules" }
+func (Step) Name() string     { return "schedules" }
+func (Step) ReadVersion() int { return 2 }
 
-// inventory keeps only the fields needed to identify schedules and their
-// dependencies. A nil owner list means the source omitted ownership.
+// A nil owner list means the source omitted ownership. The v2 preview
+// retains the proposed rotations and evidence needed for operator review.
 type inventory struct {
 	Model     string
 	Name      string
@@ -37,6 +38,7 @@ type inventory struct {
 	Rotations []reference
 	Enabled   *bool
 	Partial   bool
+	Preview   *preview `json:",omitempty"`
 }
 
 func (s Step) Read(ctx context.Context, side review.Side, w *discover.Writer) error {
@@ -112,7 +114,7 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 }
 
 func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
-	var plan run.Planned
+	plan := run.Planned{SchedulePreviews: []review.SchedulePreview{}}
 	for _, snap := range []*discover.Snapshot{in.PagerDuty, in.JSM} {
 		rows, err := snap.List(ctx, s.Name(), "schedule")
 		if err != nil {
@@ -136,6 +138,14 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 			}
 			item.Summary = strings.TrimSpace(item.Summary) + " (inventory only)"
 			item.Details = schedule.details()
+			if snap.Side() == review.PagerDuty && schedule.Model == "v2" {
+				lines := []string{"Coverage unverified. Schedule details were unavailable."}
+				if schedule.Preview != nil {
+					lines = schedule.Preview.details(schedule.Zone)
+				}
+				plan.SchedulePreviews = append(plan.SchedulePreviews, review.SchedulePreview{ID: row.ID, Details: lines})
+				item.Details = append(item.Details, "See "+review.SchedulePreviewFile+" in the artifacts directory for the latest coverage check.")
+			}
 			plan.Items = append(plan.Items, item)
 		}
 	}
