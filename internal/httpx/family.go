@@ -30,8 +30,9 @@ const (
 	// with /admin), called with the org API key.
 	Admin Family = "admin"
 	// Site is a site's own APIs, the Teams REST API under
-	// /gateway/api/public/teams and the Jira REST API under /rest/api/3,
-	// called with the Atlassian account email and API token.
+	// /gateway/api/public/teams, the GraphQL API under /gateway/api/graphql
+	// and the Jira REST API under /rest/api/3, called with the Atlassian
+	// account email and API token.
 	Site Family = "site"
 	// SiteAnonymous is a site called without a credential, for
 	// /_edge/tenant_info.

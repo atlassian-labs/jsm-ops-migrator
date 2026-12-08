@@ -100,6 +100,13 @@ func (c *Client) backoff(f Family, attempt int, res result) time.Duration {
 	return c.exponential(attempt)
 }
 
+// retryAfterTimestamps are the forms of a Retry-After that is neither seconds
+// nor an HTTP date. The Atlassian GraphQL API answers a 429 with a timestamp,
+// and its documentation shows one cut to the minute, 2021-05-10T11:00Z. Read
+// as nothing, it would leave a rate-limited change to exponential backoff,
+// which gives up long before a per-minute budget is back.
+var retryAfterTimestamps = []string{time.RFC3339, "2006-01-02T15:04Z07:00"}
+
 func retryAfter(v string, now time.Time) (time.Duration, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -110,6 +117,11 @@ func retryAfter(v string, now time.Time) (time.Duration, bool) {
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		return max(t.Sub(now), 0), true
+	}
+	for _, layout := range retryAfterTimestamps {
+		if t, err := time.Parse(layout, v); err == nil {
+			return max(t.Sub(now), 0), true
+		}
 	}
 	return 0, false
 }
