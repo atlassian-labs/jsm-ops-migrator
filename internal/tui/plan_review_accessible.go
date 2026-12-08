@@ -158,7 +158,7 @@ func decideByLine(ctx context.Context, ask lineQuestions, out io.Writer, color b
 			if u.Saved.Decision != "" {
 				saved = u.words(u.Saved)
 			}
-			lines = append(lines, fmt.Sprintf("%s, %s. %s. Saved decision: %s", u.Email, u.Source, proposal(u), saved))
+			lines = append(lines, fmt.Sprintf("%s, %s. %s. Saved decision: %s", u.Email, u.Source, proposal(u, r.Users.words().Target), saved))
 		}
 		return lines, nil
 	}
