@@ -1,0 +1,345 @@
+package schedules
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+type layerUser struct {
+	User reference `json:"user"`
+}
+type layer struct {
+	reference
+	rendered
+	Start        time.Time     `json:"start"`
+	End          time.Time     `json:"end"`
+	Anchor       time.Time     `json:"rotation_virtual_start"`
+	Turn         int           `json:"rotation_turn_length_seconds"`
+	Users        []layerUser   `json:"users"`
+	Restrictions []restriction `json:"restrictions"`
+}
+
+// Participants remain in PagerDuty identity space until the apply planner
+// resolves them. SuppressUntil is a rotation-scoped noone override starting
+// at the preview's start; moving StartDate instead would restart the cycle.
+type rotation struct {
+	Name, Layer, Type      string
+	Length                 int
+	StartDate              time.Time
+	EndDate, SuppressUntil *time.Time
+	Participants           []string
+	Restrictions           restrictions
+}
+
+type preview struct {
+	Window    period
+	Rotations []rotation
+	Overrides []entry // Whole-schedule assignments within the verification window.
+	Notes     []string
+	Problem   string
+}
+
+func (p preview) details(zone string) []string {
+	var lines []string
+	if !p.Window.Start.IsZero() {
+		lines = append(lines, fmt.Sprintf("Layer-based (v2) preview from %s to %s (UTC, end exclusive).", stamp(p.Window.Start), stamp(p.Window.End)))
+	}
+	if p.Problem != "" {
+		lines = append(lines, "Coverage unverified. "+p.Problem)
+	} else {
+		lines = append(lines, "The modeled JSM rotations match PagerDuty's base and final responders throughout this window.")
+	}
+	lines = append(lines, p.Notes...)
+	for _, o := range p.Overrides {
+		lines = append(lines, fmt.Sprintf("Whole-schedule override from %s to %s: %s.", stamp(o.Start), stamp(o.End), o.User.ID))
+	}
+	for _, r := range p.Rotations {
+		s := fmt.Sprintf("%s uses %s × %d anchored at %s (UTC). Proposed participant order (PagerDuty IDs): %s.", r.Name, r.Type, r.Length, stamp(r.StartDate), strings.Join(r.Participants, ", "))
+		if r.EndDate != nil {
+			s += " Ends " + stamp(*r.EndDate) + "."
+		}
+		if r.SuppressUntil != nil {
+			s += " Needs a no-one override on this rotation from preview start until " + stamp(*r.SuppressUntil) + "."
+		}
+		if len(r.Restrictions.Windows) == 0 {
+			s += " All week."
+		} else {
+			s += " On-call windows in " + zone + " local time:"
+		}
+		for _, w := range r.Restrictions.Windows {
+			edge := func(n int) string {
+				if r.Restrictions.Daily {
+					return slotClock(n)
+				}
+				day := (time.Monday + time.Weekday(n/slotsPerDay)) % 7
+				return day.String() + " " + slotClock(n)
+			}
+			s += " " + edge(w.From) + "–" + edge(w.To) + "."
+		}
+		lines = append(lines, s)
+	}
+	return lines
+}
+
+func (p pdSchedule) convert(window period) preview {
+	result := preview{Window: window}
+	loc, err := time.LoadLocation(p.Zone)
+	if p.Zone == "" || p.Zone == "Local" || err != nil {
+		result.Problem = "Unknown schedule time zone."
+		return result
+	}
+	final, err := p.Final.timeline(window)
+	if err != nil {
+		result.Problem = "PagerDuty final schedule: " + err.Error()
+		return result
+	}
+	overrides, err := p.Overrides.timeline(window)
+	if err != nil {
+		result.Problem = "PagerDuty override layer: " + err.Error()
+		return result
+	}
+	var lanes []timeline
+	for _, l := range p.Layers {
+		if !l.End.IsZero() && !l.End.After(window.Start) {
+			continue
+		}
+		lane, err := l.timeline(window)
+		if err != nil {
+			result.Problem = "PagerDuty layer " + l.ID + ": " + err.Error()
+			return result
+		}
+		lanes = append(lanes, lane)
+	}
+	base := combine(window, lanes, false)
+	replayed := combine(window, []timeline{overrides, base}, false)
+	if result.Problem = difference("PagerDuty layer replay", window, final, replayed); result.Problem != "" {
+		return result
+	}
+	result.Overrides = make([]entry, 0, len(overrides))
+	for _, o := range overrides {
+		result.Overrides = append(result.Overrides, entry{o.Start, o.End, reference{o.who}})
+	}
+
+	result.Rotations, result.Notes, err = planRotations(p.Layers, window, loc)
+	if err != nil {
+		result.Problem = err.Error()
+		return result
+	}
+	result.Problem = result.verify(loc, base, final)
+	return result
+}
+
+type prepared struct {
+	start, end time.Time
+	rotation   rotation
+	mask       week
+}
+
+func prepare(l layer, window period) (prepared, []string, error) {
+	var p prepared
+	if !validID(l.ID) || l.Anchor.IsZero() || l.Start.IsZero() || (!l.End.IsZero() && !l.End.After(l.Start)) {
+		return p, nil, fmt.Errorf("invalid layer identity, dates or hand-off anchor")
+	}
+	r := rotation{Layer: l.ID, StartDate: roundDate(l.Anchor)}
+	if l.Turn <= 0 || l.Turn%3600 != 0 {
+		return p, nil, fmt.Errorf("unsupported turn length of %d seconds", l.Turn)
+	}
+	switch {
+	case l.Turn%604800 == 0:
+		r.Type, r.Length = "weekly", l.Turn/604800
+	case l.Turn%86400 == 0:
+		r.Type, r.Length = "daily", l.Turn/86400
+	default:
+		r.Type, r.Length = "hourly", l.Turn/3600
+	}
+	if len(l.Users) == 0 || len(l.Users) > 300 {
+		return p, nil, fmt.Errorf("layer needs 1 to 300 participants")
+	}
+	for _, u := range l.Users {
+		if !validID(u.User.ID) {
+			return p, nil, fmt.Errorf("missing or invalid participant")
+		}
+		r.Participants = append(r.Participants, u.User.ID)
+	}
+
+	mask, notes, err := coverage(l.Restrictions)
+	if err != nil {
+		return p, notes, err
+	}
+	for _, edge := range []struct {
+		name string
+		t    time.Time
+	}{{"anchor", l.Anchor}, {"start", l.Start}, {"end", l.End}} {
+		if !edge.t.Before(window.Start) && edge.t.Before(window.End) && !edge.t.Equal(roundDate(edge.t)) {
+			notes = append(notes, fmt.Sprintf("Rounded %s from %s to %s.", edge.name, stamp(edge.t), stamp(roundDate(edge.t))))
+		}
+	}
+	return prepared{roundDate(l.Start), roundDate(l.End), r, mask}, notes, nil
+}
+
+type segmentMask struct {
+	start, end time.Time
+	mask       week
+}
+
+func planRotations(layers []layer, window period, loc *time.Location) ([]rotation, []string, error) {
+	from := window.Start
+	var active []prepared
+	var notes []string
+	points := []time.Time{from}
+	for _, l := range layers {
+		if !l.End.IsZero() && !l.End.After(from) {
+			continue
+		}
+		p, n, err := prepare(l, window)
+		for _, note := range n {
+			notes = append(notes, "Layer "+l.ID+": "+note)
+		}
+		if err != nil {
+			return nil, notes, fmt.Errorf("layer %s: %w", l.ID, err)
+		}
+		active = append(active, p)
+		for _, t := range []time.Time{p.start, p.end} {
+			if t.After(from) {
+				points = append(points, t)
+			}
+		}
+	}
+	points = ordered(points)
+	segments := make([][]segmentMask, len(active))
+	for j, at := range points {
+		var end time.Time // An open-ended last segment keeps recurring beyond the preview.
+		if j+1 < len(points) {
+			end = points[j+1]
+		}
+		var claimed week
+		for i, p := range active {
+			if at.Before(p.start) || (!p.end.IsZero() && !at.Before(p.end)) {
+				continue
+			}
+			var effective week
+			for k, covered := range p.mask {
+				effective[k] = covered && !claimed[k]
+				claimed[k] = claimed[k] || covered
+			}
+			if effective == (week{}) {
+				continue
+			}
+			previous := segments[i]
+			if n := len(previous); n > 0 && previous[n-1].end.Equal(at) && previous[n-1].mask == effective {
+				previous[n-1].end = end
+			} else {
+				segments[i] = append(previous, segmentMask{at, end, effective})
+			}
+		}
+	}
+	var out []rotation
+	participantCount := 0
+	for i, spans := range segments {
+		for _, span := range spans {
+			chunks, err := span.mask.chunks()
+			if err != nil {
+				return nil, notes, fmt.Errorf("layer %s: %w", active[i].rotation.Layer, err)
+			}
+			for _, chunk := range chunks {
+				r := active[i].rotation
+				r.Name = fmt.Sprintf("Rotation %d (%s)", len(out)+1, r.Layer)
+				r.Restrictions = chunk
+				r.Participants, err = r.participantsForWindows(loc)
+				if err != nil {
+					return nil, notes, err
+				}
+				if !span.end.IsZero() {
+					r.EndDate = &span.end
+				}
+				if span.start.After(from) && span.start.After(r.StartDate) {
+					r.SuppressUntil = &span.start
+				}
+				participantCount += len(r.Participants)
+				if len(out) >= 500 || participantCount > 1000 {
+					return nil, notes, fmt.Errorf("conversion exceeds the JSM schedule limit of 500 rotations or 1000 participants")
+				}
+				out = append(out, r)
+			}
+		}
+	}
+	return out, notes, nil
+}
+
+func civil(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+}
+
+// All JSM hand-offs follow the schedule's local clock. Visit both occurrences
+// of a repeated local hour and count turns from the original rotation anchor.
+func (r rotation) render(loc *time.Location, window period) timeline {
+	start, end := window.Start, window.End
+	if r.StartDate.After(start) {
+		start = r.StartDate
+	}
+	if r.SuppressUntil != nil && r.SuppressUntil.After(start) {
+		start = *r.SuppressUntil
+	}
+	if r.EndDate != nil && r.EndDate.Before(end) {
+		end = *r.EndDate
+	}
+	turn := int64(r.turnSeconds())
+	anchor := civil(r.StartDate.In(loc)).Unix()
+	cycle := r.turnCycle(loc)
+	var out timeline
+	for t := start; t.Before(end); {
+		local := t.In(loc)
+		elapsed := civil(local).Unix() - anchor
+		// Floor division also covers an anchor in the first occurrence of a folded hour.
+		n, rem := elapsed/turn, elapsed%turn
+		if rem < 0 {
+			n--
+			rem += turn
+		}
+		next := end
+		untilGrid := slot - time.Duration(local.Minute()%30)*time.Minute - time.Duration(local.Second())*time.Second - time.Duration(local.Nanosecond())
+		if edge := t.Add(untilGrid); edge.Before(next) {
+			next = edge
+		}
+		// Only construct a timestamp if the turn ends before the next grid edge.
+		if turn-rem <= 1800 {
+			if handoff := time.Unix(t.Unix()+turn-rem, 0); handoff.Before(next) {
+				next = handoff
+			}
+		}
+		if _, change := local.ZoneBounds(); change.After(t) && change.Before(next) {
+			next = change
+		}
+		if r.Restrictions.active(local) {
+			size := int64(len(r.Participants))
+			index := (cycle.participantTurn(n)%size + size) % size
+			out.add(period{t, next}, r.Participants[index])
+		}
+		t = next
+	}
+	return out
+}
+
+func (p preview) verify(loc *time.Location, base, final timeline) string {
+	window := p.Window
+	overrides, err := (rendered{p.Overrides}).timeline(window)
+	if err != nil {
+		return "Converted overrides: " + err.Error()
+	}
+	var lanes []timeline
+	for _, r := range p.Rotations {
+		lanes = append(lanes, r.render(loc, window))
+	}
+	got := combine(window, lanes, true)
+	baseDiff := difference("Converted base", window, base, got)
+	unionWithOverrides := combine(window, []timeline{overrides, got}, false)
+	finalDiff := difference("Converted final", window, final, unionWithOverrides)
+	var problems []string
+	for _, diff := range []string{baseDiff, finalDiff} {
+		if diff != "" {
+			problems = append(problems, diff)
+		}
+	}
+	return strings.Join(problems, " ")
+}

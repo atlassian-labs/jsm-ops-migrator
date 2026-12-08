@@ -66,6 +66,22 @@ func TestInventoryPreservesPrecedenceAndKeepsSourceAndTargetDistinct(t *testing.
 		map[string]any{"id": "P1", "name": "Support", "teamId": "T1", "enabled": false, "timezone": "Etc/UTC", "rotations": []any{reference{ID: "R1"}}},
 	})
 	pdSnap, jsmSnap := read(t, step, review.PagerDuty), read(t, step, review.JSM)
+	var bounded int
+	for _, r := range source.Requests() {
+		if r.Path == "/schedules/P1" && r.Query.Has("since") {
+			bounded++
+			start, err := time.Parse(time.RFC3339, r.Query.Get("since"))
+			if err != nil || r.Query.Get("time_zone") != "Europe/London" || r.Query.Get("overflow") != "true" || !r.Query.Has("until") || !start.Before(at(r.Query.Get("until"))) {
+				t.Fatalf("render request: %v", r.Query)
+			}
+		}
+		if r.Path == "/v3/schedules/P2" && len(r.Query) != 0 {
+			t.Fatalf("unexpected v3 render request: %v", r.Query)
+		}
+	}
+	if bounded != 1 {
+		t.Fatalf("got %d bounded v2 reads", bounded)
+	}
 	if !pdSnap.Complete() || !jsmSnap.Complete() {
 		t.Fatalf("reads: %v, %v", pdSnap.Problems(), jsmSnap.Problems())
 	}

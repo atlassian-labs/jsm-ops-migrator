@@ -1,0 +1,130 @@
+{
+  "schedule": {
+    "id": "P1",
+    "type": "schedule",
+    "name": "Support",
+    "time_zone": "America/New_York",
+    "teams": [],
+    "schedule_layers": [
+      {
+        "id": "Sunday",
+        "start": "2027-03-08T05:23:17Z",
+        "end": "2027-03-16T04:00:00Z",
+        "rotation_virtual_start": "2027-03-08T05:00:00Z",
+        "rotation_turn_length_seconds": 86400,
+        "users": [
+          {
+            "user": {"id": "C"}
+          }
+        ],
+        "restrictions": [
+          {
+            "type": "weekly_restriction",
+            "start_day_of_week": 7,
+            "start_time_of_day": "10:00:00",
+            "duration_seconds": 7200
+          }
+        ],
+        "rendered_schedule_entries": [
+          {
+            "start": "2027-03-14T14:00:00Z",
+            "end": "2027-03-14T16:00:00Z",
+            "user": {"id": "C"}
+          }
+        ]
+      },
+      {
+        "id": "Primary",
+        "start": "2027-03-08T05:23:17Z",
+        "end": "2027-03-16T04:00:00Z",
+        "rotation_virtual_start": "2027-03-08T05:00:00Z",
+        "rotation_turn_length_seconds": 604800,
+        "users": [
+          {
+            "user": {"id": "A"}
+          },
+          {
+            "user": {"id": "B"}
+          }
+        ],
+        "restrictions": [
+          {
+            "type": "daily_restriction",
+            "start_time_of_day": "09:00:00",
+            "duration_seconds": 28800
+          }
+        ],
+        "rendered_schedule_entries": [
+          {
+            "start": "2027-03-12T14:00:00Z",
+            "end": "2027-03-12T22:00:00Z",
+            "user": {"id": "A"}
+          },
+          {
+            "start": "2027-03-13T14:00:00Z",
+            "end": "2027-03-13T22:00:00Z",
+            "user": {"id": "A"}
+          },
+          {
+            "start": "2027-03-14T13:00:00Z",
+            "end": "2027-03-14T21:00:00Z",
+            "user": {"id": "A"}
+          },
+          {
+            "start": "2027-03-15T13:00:00Z",
+            "end": "2027-03-15T21:00:00Z",
+            "user": {"id": "B"}
+          }
+        ]
+      }
+    ],
+    "overrides_subschedule": {
+      "rendered_schedule_entries": [
+        {
+          "start": "2027-03-14T15:30:00Z",
+          "end": "2027-03-14T16:30:00Z",
+          "user": {"id": "D"}
+        }
+      ]
+    },
+    "final_schedule": {
+      "rendered_schedule_entries": [
+        {
+          "start": "2027-03-12T14:00:00Z",
+          "end": "2027-03-12T22:00:00Z",
+          "user": {"id": "A"}
+        },
+        {
+          "start": "2027-03-13T14:00:00Z",
+          "end": "2027-03-13T22:00:00Z",
+          "user": {"id": "A"}
+        },
+        {
+          "start": "2027-03-14T13:00:00Z",
+          "end": "2027-03-14T14:00:00Z",
+          "user": {"id": "A"}
+        },
+        {
+          "start": "2027-03-14T14:00:00Z",
+          "end": "2027-03-14T15:30:00Z",
+          "user": {"id": "C"}
+        },
+        {
+          "start": "2027-03-14T15:30:00Z",
+          "end": "2027-03-14T16:30:00Z",
+          "user": {"id": "D"}
+        },
+        {
+          "start": "2027-03-14T16:30:00Z",
+          "end": "2027-03-14T21:00:00Z",
+          "user": {"id": "A"}
+        },
+        {
+          "start": "2027-03-15T13:00:00Z",
+          "end": "2027-03-15T21:00:00Z",
+          "user": {"id": "B"}
+        }
+      ]
+    }
+  }
+}
