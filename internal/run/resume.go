@@ -65,8 +65,11 @@ func (e *Engine) CheckResumeSteps(r *Resumable) error {
 // unresolved creates in plan order and defers their dependents until the
 // outcome is known. An operator who confirmed the absence of several
 // creates can supply their keys in skipCreates to leave them for a new plan
-// after fresh lookup misses. An update can be sent again after a lookup miss
-// once the attempt is old enough, up to maxAttempts in all.
+// after fresh lookup misses. A create whose fresh lookup answers
+// LookupUnattributed is left the same way, with the objects that match it:
+// nobody can confirm the absence of what the site has. An update can be sent
+// again after a lookup miss once the attempt is old enough, up to maxAttempts
+// in all.
 //
 // A run marked running is one whose command ended without marking it, such
 // as in a crash: the caller holds the workspace lock, so no other command is
