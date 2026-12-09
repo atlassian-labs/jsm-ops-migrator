@@ -11,7 +11,8 @@
 // A run stops between two items when the operator asks it to, and resume
 // continues it from the journal. Journaled creates are lookup-only. Their
 // dependents wait for reconciliation while independent items continue. An
-// operator can skip several verified-absent creates in one resume. Updates
+// operator can skip several verified-absent creates in one resume, and
+// creates whose lookup found objects it cannot attribute to them. Updates
 // can still be retried after a lookup miss once the attempt is ten minutes
 // old, up to three attempts.
 package run
