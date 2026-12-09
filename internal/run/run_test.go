@@ -1243,3 +1243,113 @@ func TestAPlanVersionKeepsWhatItWasMadeWith(t *testing.T) {
 		t.Errorf("the column of v1: %v, %q", err, column)
 	}
 }
+
+// A step that would change or remove an object a link names must know that a
+// run made it: a map links an object someone else made, which is to stay as
+// it is.
+func TestAMappingSaysWhetherItsItemMadeACall(t *testing.T) {
+	w := newWorkspace(t)
+	s := newStep("teams", &remote{objects: map[string]int{}})
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: "teams/T1", Action: review.Create, Summary: "Create team T1", PagerDuty: pdRef("T1")},
+			{Key: "teams/T2", Action: review.Map, Summary: "Map team T2", PagerDuty: pdRef("T2"), JSM: &review.Ref{Type: "team", ID: "jsm-there"}},
+			{Key: "teams/T3", Action: review.Create, Summary: "Create team T3", PagerDuty: pdRef("T3")},
+			{Key: "teams/T4", Action: review.Update, Summary: "Update team T4", PagerDuty: pdRef("T4"), JSM: &review.Ref{Type: "team", ID: "jsm-teams/T4"}},
+			{Key: "teams/check", Action: review.Verify, Summary: "Check the account of P1", PagerDuty: pdRef("P1")},
+		}}, nil
+	}
+	// The answer to the create of T3 is lost, and a lookup names what it made.
+	s.errs["teams/T3"] = fmt.Errorf("POST /v1/teams: %w: %w", httperr.ErrUnknownOutcome, httperr.ErrUnavailable)
+	s.found["teams/T3"] = run.Lookup{Outcome: run.LookupFound, JSM: &review.Ref{Type: "team", ID: "jsm-found"}}
+	e := w.engine(s)
+	if r := w.apply(e, w.plan(e).Version); r.Record.State != review.Completed {
+		t.Fatalf("the run is %s", r.Record.State)
+	}
+
+	// called is what the links a plan is given say, each under the key of the
+	// item that made it and the object it is to.
+	called := map[string]bool{}
+	watched := func(plan func(run.PlanInput) (run.Planned, error)) func(run.PlanInput) (run.Planned, error) {
+		return func(in run.PlanInput) (run.Planned, error) {
+			clear(called)
+			for l := range in.Mappings.All() {
+				called[l.Item+" to "+l.JSM.Type+" "+l.JSM.ID] = l.Called
+			}
+			return plan(in)
+		}
+	}
+	// A create counts, and so does one that a lookup completed, and an
+	// update. A map makes no call, and a verify only reads.
+	want := map[string]bool{
+		"teams/T1 to team jsm-teams/T1":       true,
+		"teams/T2 to team jsm-there":          false,
+		"teams/T3 to team jsm-found":          true,
+		"teams/T4 to team jsm-teams/T4":       true,
+		"teams/check to team jsm-teams/check": false,
+	}
+	s.plan = watched(teamsPlan("T1", "T2"))
+	again := w.plan(e).Version
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("the links say that their items made a call: %v, want %v", called, want)
+	}
+
+	// The next run links both with a map. What the first run made is still
+	// what a run made.
+	for _, it := range again.Plan.Items {
+		if it.Action != review.Map {
+			t.Fatalf("the next plan has %s as %s", it.Key, it.Action)
+		}
+	}
+	if r := w.apply(e, again); r.Record.State != review.Completed {
+		t.Fatalf("the second run is %s", r.Record.State)
+	}
+	w.plan(e)
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("after a run that only mapped: %v, want %v", called, want)
+	}
+
+	// The team the first run made is gone, and the third run links T1 to a
+	// team someone else made, with a map under the same key. No call made
+	// that team, whatever the key made before: taken for the run's own, it
+	// would be changed or removed as only the run's own may be.
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: "teams/T1", Action: review.Map, Summary: "Map team T1", PagerDuty: pdRef("T1"), JSM: &review.Ref{Type: "team", ID: "jsm-someone-elses"}},
+		}}, nil
+	}
+	if r := w.apply(e, w.plan(e).Version); r.Record.State != review.Completed {
+		t.Fatalf("the third run is %s", r.Record.State)
+	}
+	delete(want, "teams/T1 to team jsm-teams/T1")
+	want["teams/T1 to team jsm-someone-elses"] = false
+	s.plan = watched(s.plan)
+	w.plan(e)
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("after a map moved the link of T1 to another object: %v, want %v", called, want)
+	}
+
+	// The key counts as much as the object. The fourth run links T3 to the
+	// team that the create of teams/T3 ended with, with a map under another
+	// key: no call of that item made the team, and what another item's call
+	// made is not its to change or remove. It also links T4, under the key
+	// of its update, to an object of another type that has the team's ID:
+	// that is another object, which no call made.
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: "teams/T3/again", Action: review.Map, Summary: "Map team T3", PagerDuty: pdRef("T3"), JSM: &review.Ref{Type: "team", ID: "jsm-found"}},
+			{Key: "teams/T4", Action: review.Map, Summary: "Map the schedule of T4", PagerDuty: pdRef("T4"), JSM: &review.Ref{Type: "schedule", ID: "jsm-teams/T4"}},
+		}}, nil
+	}
+	if r := w.apply(e, w.plan(e).Version); r.Record.State != review.Completed {
+		t.Fatalf("the fourth run is %s", r.Record.State)
+	}
+	delete(want, "teams/T3 to team jsm-found")
+	want["teams/T3/again to team jsm-found"] = false
+	want["teams/T4 to schedule jsm-teams/T4"] = false
+	s.plan = watched(s.plan)
+	w.plan(e)
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("after maps under another key and to an object of another type: %v, want %v", called, want)
+	}
+}

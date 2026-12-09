@@ -557,6 +557,10 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 	now := x.e.now()
 	notFound := err == nil && found.Outcome == LookupNotFound
 	foundObject := err == nil && found.Outcome == LookupFound
+	// Unknown for everything below but the operator's skip of a create: it
+	// is neither a match, which would link someone else's object, nor a
+	// miss, which would let an update be sent again.
+	unattributed := err == nil && found.Outcome == LookupUnattributed
 	acknowledged := it.Action == review.Create && (foundObject || row.createAcknowledged())
 	canSkip := it.Action == review.Create && row.canSkipCreate()
 	skipRequested := canSkip && x.skipCreates[it.Key]
@@ -576,6 +580,23 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		row.state, row.jsm = review.Failed, nil
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "create_skipped",
 			Text: "The operator verified no object was made in JSM and skipped this create. A new plan can account for the skipped item."}}
+	case unattributed && skipRequested:
+		// The skip passed the checks of a skip after a miss: the create has
+		// no receipt and is old enough. It gets its own code, because nobody
+		// verified that no object was made: the site has objects like it.
+		row.state, row.jsm = review.Failed, nil
+		text := "The operator skipped this create. A lookup found objects in JSM that match it and could not tell whether " +
+			"the create made one of them, so no object was linked and the create was not sent again."
+		if found.Note != "" {
+			text += " " + found.Note
+		}
+		// The latest JSM read is one from before the run, and it is the one
+		// a plan that reads only PagerDuty is built from. Plan blocks the
+		// create in such a plan, and the entry says so ahead of it.
+		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "create_skipped_unattributed",
+			Text: text + " Plan again so that JSM is read again, without --only or with --only jsm: only a plan built from a new " +
+				"JSM read accounts for the objects the site has. Until then, a plan that reuses an earlier JSM read has a " +
+				"blocker for this create."}}
 	case notFound && it.Action == review.Create:
 		row.state, row.jsm = review.Unknown, nil
 		text := "The lookup did not find the JSM object. The create may have succeeded, so resume will only look it up. Check JSM using the recorded request ID if available, then resume again."
@@ -602,9 +623,25 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 			"could not tell. Check it in JSM; the next resume looks it up again.", it.Action)
 		if err != nil {
 			text += fmt.Sprintf(" The lookup failed: %v.", err)
+		} else if found.Note != "" {
+			// The lookup worked, and this is the step's reason for what it
+			// could not tell.
+			text += " " + found.Note
+		}
+		if unattributed && canSkip {
+			// The offer says what was found itself, because a step can leave
+			// the Note out. The skip is decided by its own lookup, and one
+			// that then misses is recorded as the operator's word that
+			// nothing was made, so the operator is told before giving it.
+			text += fmt.Sprintf(" The lookup found objects in JSM that match this create and cannot tell whether the create made one "+
+				"of them. To end the item without a link and leave those objects to a new plan, pass item key %s to "+
+				"'jsm-ops-migrator resume --skip-create' after %s. The skip looks the create up again. If it then finds no matching "+
+				"object, it is recorded as the skip of a create that you verified made no object, so verify that in JSM first.",
+				review.Quote(it.Key), messageTime(believed))
 		}
 		if skipRequested {
-			text += " Skipping requires a lookup that finds no matching object."
+			text += " Skipping requires a lookup that finds no matching object, or one that finds matching objects and cannot " +
+				"tell whether the create made one of them."
 		}
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "outcome_unknown", Text: text}}
 	}
@@ -637,6 +674,8 @@ func (x *executor) unnamed(ctx context.Context, step Step, it review.Item, deps 
 	text := "The create succeeded without a JSM object ID. Check JSM and resume to look up the object."
 	if err != nil {
 		text += fmt.Sprintf(" The lookup failed: %v.", err)
+	} else if found.Note != "" {
+		text += " " + found.Note
 	}
 	row.msgs = append(row.msgs, messages.Message{Class: messages.ManualTask, Code: "object_unidentified", Text: text})
 }
@@ -669,6 +708,8 @@ func (x *executor) failed(ctx context.Context, step Step, it review.Item, deps R
 	}
 	if lookErr != nil {
 		text += fmt.Sprintf(" The lookup failed too: %v.", lookErr)
+	} else if found.Note != "" {
+		text += " " + found.Note
 	}
 	row.msgs = append(row.msgs, messages.Message{Class: messages.ManualTask, Code: "outcome_unknown", Text: text})
 	return acknowledged
