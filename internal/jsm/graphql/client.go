@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -49,7 +50,9 @@ func (c *Client) Query(ctx context.Context, document string, variables map[strin
 // did is httperr.ErrUnknownOutcome; it is never sent again here. So is one
 // whose answer reports an error and still shows that the mutation ran. An
 // answer only says that the API took the operation: the mutation's payload
-// says whether it took effect (Payload).
+// says whether it took effect (Payload). So an answer that cannot be read
+// is an unknown outcome without its 2xx status: with no payload to read,
+// the status is no receipt of the mutation. The request ID stays.
 func (c *Client) Mutate(ctx context.Context, document string, variables map[string]any, data any) (Result, error) {
 	return c.do(ctx, "mutation", document, variables, data)
 }
@@ -110,6 +113,20 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 	var ans answer
 	res, err := c.c.Do(ctx, rest.Write{Method: rest.MethodPost, Path: "/graphql", Body: body, Idempotent: !write}, &ans)
 	if err != nil {
+		// For a REST write, a 2xx answer that cannot be read still says
+		// that the write was made, and a caller that keeps a journal takes
+		// the status for a receipt. The API answers 200 to a mutation it
+		// refused too, so here the status says nothing, and it is handed on
+		// neither with the result nor with the error.
+		var answered *httperr.Error
+		if write && errors.As(err, &answered) && answered.Status >= 200 && answered.Status < 300 {
+			noStatus := *answered
+			noStatus.Status = 0
+			// An answer that broke off while it was read comes without a
+			// result, so the ID that finds the call in the API's logs is
+			// taken from the error.
+			res, err = Result{RequestID: answered.RequestID}, &noStatus
+		}
 		return res, fmt.Errorf("graphql: %s: %w", name, err)
 	}
 	if len(ans.Errors) > 0 {
@@ -132,11 +149,11 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 		// A mutation whose payload is null said nothing about what it did.
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(ans.Data, &fields) != nil || len(fields) == 0 {
-			return res, fmt.Errorf("graphql: %s: %w: the answer holds no data", name, httperr.ErrUnknownOutcome)
+			return unread(res, write), fmt.Errorf("graphql: %s: %w: the answer holds no data", name, httperr.ErrUnknownOutcome)
 		}
 		for field, payload := range fields {
 			if bytes.Equal(bytes.TrimSpace(payload), null) {
-				return res, fmt.Errorf("graphql: %s: %w: %s answered no payload", name, httperr.ErrUnknownOutcome, field)
+				return unread(res, write), fmt.Errorf("graphql: %s: %w: %s answered no payload", name, httperr.ErrUnknownOutcome, field)
 			}
 		}
 		ans.Data = c.redactPayloads(ans.Data)
@@ -145,13 +162,24 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 		return res, nil
 	}
 	if len(ans.Data) == 0 || bytes.Equal(bytes.TrimSpace(ans.Data), null) {
-		return res, fmt.Errorf("graphql: %s: %w: the answer holds no data", name, unreadable(write))
+		return unread(res, write), fmt.Errorf("graphql: %s: %w: the answer holds no data", name, unreadable(write))
 	}
 	if err := json.Unmarshal(ans.Data, data); err != nil {
 		// The cause is left out: it can quote the answer.
-		return res, fmt.Errorf("graphql: %s: %w: the answer's data is not what the operation asks for", name, unreadable(write))
+		return unread(res, write), fmt.Errorf("graphql: %s: %w: the answer's data is not what the operation asks for", name, unreadable(write))
 	}
 	return res, nil
+}
+
+// unread is the result that goes with an answer whose data cannot be used.
+// A mutation's is without the status, as after an answer that did not
+// decode at all: the data is what says whether the mutation took effect, so
+// the 200 around it is no receipt.
+func unread(res Result, write bool) Result {
+	if write {
+		res.Status = 0
+	}
+	return res
 }
 
 // redactPayloads is a mutation's data with the reasons its payloads give

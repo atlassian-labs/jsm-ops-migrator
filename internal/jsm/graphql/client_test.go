@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/graphql"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/jsmfake"
@@ -216,6 +219,103 @@ func TestAMutationWithoutAPayloadIsAnUnknownOutcome(t *testing.T) {
 	})
 	if err := c.Query(context.Background(), tiersQuery, map[string]any{"cloudId": "cloud-1"}, new(tiers)); !errors.Is(err, httperr.ErrBadResponse) {
 		t.Fatalf("a query whose data has another shape: %v", err)
+	}
+}
+
+// cutOff answers every request with a 200 whose body ends in an error after
+// its first bytes, as the body of an answer does when the connection breaks.
+type cutOff struct{}
+
+func (cutOff) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := io.MultiReader(strings.NewReader(`{"data":{"createThing":{"succ`), iotest.ErrReader(io.ErrUnexpectedEOF))
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Request-Id": {"req-1"}}, Body: io.NopCloser(body), Request: r}, nil
+}
+
+// The API answers 200 to a mutation it refused too. A caller that journals
+// its calls takes a 2xx status handed on with an unknown outcome for the
+// receipt of a write that was made, as it is for a REST call, and then never
+// lets the operator leave the call to a new plan. So a mutation's answer that
+// cannot be read carries no status, in the error or in the result. It keeps
+// the request ID, which is what finds the call in the API's logs.
+func TestAMutationAnswerThatCannotBeReadIsNoReceipt(t *testing.T) {
+	ctx := context.Background()
+	raw := func(body string) func(*jsmfake.Fake) *graphql.Client {
+		return func(f *jsmfake.Fake) *graphql.Client {
+			f.Fail(http.MethodPost, jsmfake.GraphQLPath, jsmfake.Fault{Status: http.StatusOK, Header: http.Header{"X-Request-Id": {"req-1"}}, Raw: []byte(body)})
+			return graphql.New(f.Client(), site)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		client func(*jsmfake.Fake) *graphql.Client
+		// decoded says that the body was JSON of the answer's shape, so the
+		// error is the client's own and not one of the call.
+		decoded bool
+	}{
+		// The body breaks off before the HTTP layer has an answer to hand
+		// on, so the request ID reaches the result only through the error.
+		{"cut off while it is read", func(f *jsmfake.Fake) *graphql.Client {
+			cfg := f.Config()
+			cfg.Transport = cutOff{}
+			h, err := httpx.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return graphql.New(h, site)
+		}, false},
+		{"ends before its end", raw(`{"data":{"createThing":{"success":true,"thing":{"id":"thi`), false},
+		{"not JSON", raw("<html>Bad gateway</html>"), false},
+		{"another shape", raw(`{"data":{"createThing":{"success":true}},"errors":"none"}`), false},
+		// JSON that decodes and still holds no payload to read.
+		{"null", raw(`null`), true},
+		{"an empty object", raw(`{}`), true},
+		{"no data", raw(`{"data":null}`), true},
+		{"data without a field", raw(`{"data":{}}`), true},
+		{"data that is no object", raw(`{"data":[1,2]}`), true},
+		{"a null payload", raw(`{"data":{"createThing":null}}`), true},
+		{"a payload of another type", raw(`{"data":{"createThing":"made"}}`), true},
+	} {
+		f, _ := fake(t)
+		res, err := tc.client(f).Mutate(ctx, createMutation, nil, new(created))
+		if !errors.Is(err, httperr.ErrUnknownOutcome) {
+			t.Errorf("%s: got %v, want an unknown outcome", tc.name, err)
+			continue
+		}
+		if res.Status != 0 || res.RequestID != "req-1" {
+			t.Errorf("%s: the result is %+v, want request req-1 without a status", tc.name, res)
+		}
+		var answered *httperr.Error
+		if ofCall := errors.As(err, &answered); ofCall == tc.decoded {
+			t.Errorf("%s: got %v, an error of the call: %t, want %t", tc.name, err, ofCall, !tc.decoded)
+			continue
+		}
+		if tc.decoded {
+			continue
+		}
+		if answered.Status != 0 || strings.Contains(err.Error(), ": 200:") {
+			t.Errorf("%s: the status was handed on: %d in the error, %v", tc.name, answered.Status, err)
+		}
+		if answered.RequestID != "req-1" || answered.Path != jsmfake.GraphQLPath {
+			t.Errorf("%s: the error names request %q of %q", tc.name, answered.RequestID, answered.Path)
+		}
+	}
+
+	// Only a 2xx status can pass for a receipt, so only that one is left
+	// out: what the API answered a mutation it failed stays in the error.
+	f, c := fake(t)
+	f.Fail(http.MethodPost, jsmfake.GraphQLPath, jsmfake.Fault{Status: http.StatusInternalServerError})
+	_, err := c.Mutate(ctx, createMutation, nil, new(created))
+	var answered *httperr.Error
+	if !errors.Is(err, httperr.ErrUnknownOutcome) || !errors.As(err, &answered) || answered.Status != http.StatusInternalServerError {
+		t.Errorf("a mutation answered 500: %v", err)
+	}
+
+	// A query made nothing, so its answer is a read that failed, as before.
+	f, c = fake(t)
+	f.Fail(http.MethodPost, jsmfake.GraphQLPath, jsmfake.Fault{Status: http.StatusOK, Raw: []byte("<html>Bad gateway</html>")})
+	err = c.Query(ctx, tiersQuery, map[string]any{"cloudId": "cloud-1"}, new(tiers))
+	if !errors.Is(err, httperr.ErrBadResponse) || !errors.As(err, &answered) || answered.Status != http.StatusOK {
+		t.Errorf("a query whose answer cannot be read: %v", err)
 	}
 }
 

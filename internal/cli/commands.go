@@ -368,7 +368,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 		}),
 	}
 	resume.Flags().StringArrayVar(&r.resume.SkipCreates, "skip-create", nil,
-		"skip an eligible unsent create, or an attempted create verified absent in JSM (item key, repeatable)")
+		"skip an eligible unsent create, or an attempted create that JSM did not acknowledge, once its lookup allows it (item key, repeatable)")
 	resume.Flags().StringArrayVar(&r.resume.SkipVerifies, "skip-verify", nil,
 		"decline a pending readiness check (item key, repeatable)")
 	root.AddCommand(login, plan, review, apply, pause, resume, r.newDocsCommand())

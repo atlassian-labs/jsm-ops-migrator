@@ -95,8 +95,8 @@ const (
 	Failed EntryState = "failed"
 	// Unknown items made a call whose outcome is not known yet.
 	Unknown EntryState = "unknown"
-	// Declined items made no call, because the step decided from the results
-	// of the items it depends on.
+	// Declined items made no call: the step decided so from the results of
+	// the items it depends on, or from what it read in JSM before the call.
 	Declined EntryState = "declined"
 )
 
