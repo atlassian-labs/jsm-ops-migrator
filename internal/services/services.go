@@ -1,9 +1,10 @@
 // Package services migrates PagerDuty services to JSM services. A service
-// keeps its name and its description. PagerDuty gives a service neither a
-// tier nor a kind, so every service becomes a Software Service of Tier 3,
-// for the customer to adjust afterward. Its owner team is the JSM team of
-// its PagerDuty team, which also becomes its responders. The step writes
-// through the site's GraphQL API, the public API that creates services.
+// keeps its description, and its name unless the operator gives it another
+// to be created under. PagerDuty gives a service neither a tier nor a kind,
+// so every service becomes a Software Service of Tier 3, for the customer
+// to adjust afterward. Its owner team is the JSM team of its PagerDuty
+// team, which also becomes its responders. The step writes through the
+// site's GraphQL API, the public API that creates services.
 package services
 
 import (
@@ -31,6 +32,14 @@ type Step struct {
 	// spaces around it, as preflight reads it: it compares the value as it
 	// is. Services are not available on the free plan.
 	JSMPlan string
+	// NotInPlan is the site's own word on its JSM plan: it answered the
+	// pre-flight check of this command that the plan has no services.
+	// Only apply hands the answer on, so that the step refuses a call
+	// without a request of its own. It is false in every other command,
+	// plan and resume among them, whatever the site answered there, and
+	// where the check was not made, as for a plan stated as free, which
+	// the step knows from JSMPlan.
+	NotInPlan bool
 	// Choices are what the operator decided about services.
 	Choices Choices
 }

@@ -122,6 +122,10 @@ func refused(reason string) jsmfake.GraphQLAnswer {
 	return jsmfake.GraphQLAnswer{Data: map[string]any{"success": false, "errors": []any{map[string]any{"message": reason, "extensions": map[string]any{"statusCode": 400}}}}}
 }
 
+// nameTaken is what the site of these tests says to a create under a name
+// one of its services has.
+const nameTaken = "A service with this name already exists."
+
 func lost() jsmfake.GraphQLAnswer {
 	return jsmfake.GraphQLAnswer{Errors: []any{jsmfake.GraphQLError("The service behind the gateway did not answer in time.", 504, "UpstreamTimeout")}}
 }
@@ -160,14 +164,22 @@ func (f *fakes) serveState(state *siteState) {
 	f.site.GraphQL("createDevOpsService", func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
 		raw, _ := json.Marshal(input(r))
 		state.inputs = append(state.inputs, raw)
+		name := input(r)["name"].(string)
 		switch {
 		case state.refuseCreate != "":
 			return refused(state.refuseCreate)
 		case state.dropCreate:
 			return lost()
+		case slices.ContainsFunc(state.services, func(e *siteEntry) bool { return e.name == name }):
+			// Atlassian's guide for creating a service asks for a name that
+			// is unique in the site's schema, so this site takes no second
+			// service of a name it has, exactly as written. That is the
+			// guide's rule and not an answer anyone saw: what a real site
+			// says to such a create was never tried.
+			return refused(nameTaken)
 		}
 		state.made++
-		e := &siteEntry{id: serviceARI(100 + state.made), name: input(r)["name"].(string), owner: state.ownAtCreate}
+		e := &siteEntry{id: serviceARI(100 + state.made), name: name, owner: state.ownAtCreate}
 		state.services = append(state.services, e)
 		switch {
 		case state.loseCreate:
@@ -573,19 +585,24 @@ func TestACreateThatMayHaveBeenLostIsNotSentAgain(t *testing.T) {
 }
 
 func TestALookupLeavesOutTheServicesOfTheSameNameThatWereThere(t *testing.T) {
-	// The operator chose to create a service beside one of the same name,
-	// and the create made nothing. The services the plan's read held are
-	// not what it made, so the lookup says that nothing was made.
+	// Someone made a service of the create's name after the plan, and the
+	// workspace read JSM again before the run, whose create made nothing.
+	// The run compares with that newer read. The service it holds was there
+	// before the run, so it is not what the create made, and the lookup
+	// says that nothing was made.
 	m := newMigration(t)
-	m.site.services = []*siteEntry{{id: serviceARI(1), name: "search"}, {id: serviceARI(2), name: "Search and more"}}
+	m.site.services = []*siteEntry{{id: serviceARI(2), name: "Search and more"}}
 	m.pagerDuty(search)
-	m.f.step.Choices = Choices{Create: map[string]bool{"PSVC2": true}}
-	m.site.dropCreate = true
-
 	v := m.plan()
 	if got := planned(v); !slices.Equal(got, []string{"services/PSVC2 create"}) {
 		t.Fatalf("planned %v", got)
 	}
+	m.site.services = append(m.site.services, &siteEntry{id: serviceARI(1), name: "search"})
+	if newer, err := m.engine.Read(context.Background(), review.JSM); err != nil || !newer.Complete() {
+		t.Fatalf("the JSM read after the plan: %v", err)
+	}
+	m.site.dropCreate = true
+
 	e := entry(t, m.apply(v), "services/PSVC2")
 	if e.State != review.Unknown || strings.Contains(fmt.Sprint(e.Messages), "The lookup failed") {
 		t.Errorf("the create: %+v", e)
@@ -688,5 +705,45 @@ func TestAPlansCallsAreRefusedWhileTheSiteIsStatedAsFree(t *testing.T) {
 		if err := (Step{JSMPlan: plan}).CheckItemConfig(it); err != nil {
 			t.Errorf("stated as %q: %v", plan, err)
 		}
+	}
+}
+
+// A plan with a call for services is not run either once the site answered
+// the command's pre-flight check that its plan has no services, whatever
+// plan is stated: the call could only fail, after the calls before it took
+// effect. The step is told the answer and makes no request to learn it,
+// which a step without a client shows. Its text says what the site
+// answered, then when the plan can be applied, and what a plan made for
+// JSM Free would hold. Only apply tells the step the answer: a run that
+// has started has to end, so a resume sends the call.
+func TestAPlansCallsAreRefusedOnASiteThatAnsweredThatItHasNoServices(t *testing.T) {
+	for _, it := range []review.Item{
+		{Key: "services/PSVC1", Action: review.Create},
+		{Key: "services/owner/PSVC1", Action: review.Create},
+	} {
+		for _, plan := range []string{"", "standard", "premium", "enterprise"} {
+			err := (Step{JSMPlan: plan, NotInPlan: true}).CheckItemConfig(it)
+			if err == nil {
+				t.Errorf("%s, stated as %q: the call is not refused", it.Key, plan)
+				continue
+			}
+			text, at := err.Error(), 0
+			for _, want := range []string{
+				"the site answered that its plan has no services",
+				"apply it once the site has services again",
+				"a plan made with --jsm-plan free lists each service to create by hand",
+			} {
+				i := strings.Index(text[at:], want)
+				if i < 0 {
+					t.Errorf("%s, stated as %q: the refusal does not say %q after %q: %s", it.Key, plan, want, text[:at], text)
+					break
+				}
+				at += i + len(want)
+			}
+		}
+	}
+	// What the operator states is theirs to change, so it is named first.
+	if err := (Step{JSMPlan: "free", NotInPlan: true}).CheckItemConfig(review.Item{}); err == nil || !strings.Contains(err.Error(), "stated as JSM Free now") {
+		t.Errorf("stated as free on a site that answered too: %v", err)
 	}
 }

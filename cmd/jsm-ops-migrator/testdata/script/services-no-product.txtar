@@ -17,7 +17,7 @@ exec jsm-ops-migrator login --site acme --org-id org-1
 # The check shows the site's answer, the read marks that it holds none of
 # the site's services, and the plan plans none of them.
 ! exec jsm-ops-migrator plan
-stdout 'Services API +warning +the site answered that its plan has no services, so a plan cannot place them: if the site is on JSM Free, state it with --jsm-plan free'
+stdout 'Services API +warning +the site answered that its plan has no services, so a plan cannot place them: if the site is on JSM Free, plan with --jsm-plan free'
 stdout 'Read JSM: complete'
 stdout 'services: 2 skip, 3 manual'
 stdout 'blocker +services_not_read +The JSM read holds none of the site.s services: the site answered that its plan does not include what this step reads[.] The site.s plan is stated as "standard" now'

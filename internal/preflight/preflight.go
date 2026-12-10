@@ -140,6 +140,12 @@ type Report struct {
 	// check passed, but no step that looks users up can run with it, so
 	// login does not store it. A key created with scopes can be like this.
 	OrgKeyDenied bool `json:"-"`
+	// ServicesNotInPlan means the site answered the services check that its
+	// plan has no services. The check stays a warning, because a plan can be
+	// made on such a site. A call for services cannot succeed there, so apply
+	// hands the answer to the services step, which refuses the plan's calls
+	// before anything is written.
+	ServicesNotInPlan bool `json:"-"`
 	// Operator is the operator's account, when the org admin check found it.
 	// The confirmation before apply records it.
 	Operator *Account `json:"operator,omitempty"`
@@ -474,9 +480,15 @@ func (r *run) api(api API) (Status, string) {
 	case api == ServicesAPI && errors.Is(err, httperr.ErrNotInPlan):
 		// The site answered, so the check ran. The services step takes the
 		// same answer for a site without services and blocks the plan until
-		// the stated plan agrees, so the way out is named here already.
+		// the stated plan agrees, so the way out is named here already. It
+		// is named as a plan's: apply and resume show this text too, and a
+		// resume that states free stops while its run has a call for
+		// services without a result.
+		// The answer is the site's own word on its plan, which no stated
+		// plan is, so the report keeps it for apply.
+		r.report.ServicesNotInPlan = true
 		return Warning, "the site answered that its plan has no services, so a plan cannot place them: " +
-			"if the site is on JSM Free, state it with --jsm-plan free"
+			"if the site is on JSM Free, plan with --jsm-plan free"
 	case api == ServicesAPI && errors.Is(err, httperr.ErrForbidden):
 		// The API answered, and closes these reads to this credential. Only
 		// the check can say what to do about that: the read that fails next

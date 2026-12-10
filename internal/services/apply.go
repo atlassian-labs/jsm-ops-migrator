@@ -47,18 +47,41 @@ const (
 func identityTeam(jsmTeam string) string { return "ari:cloud:identity::team/" + jsmTeam }
 
 // CheckItemConfig refuses a plan's call for a site whose plan is stated as
-// JSM Free now. Such a plan was made while another plan was stated: one made
-// for JSM Free has no call. The engine asks before a run is started or
-// resumed, so the plan is not used up on calls the stated plan rules out,
-// and before the user mappings of the plan are reviewed, so that nobody
-// reviews a plan that apply then refuses.
-// A run that is unfinished keeps plan from running, so the text names the
-// way that is open to apply and resume alike first, and a new plan only as
-// what it would hold.
+// JSM Free now, and for a site that answered apply's pre-flight check that
+// its plan has no services. Such a plan was made while the site had
+// services, or was stated to: one made for JSM Free has no call.
+//
+// The engine asks before a run is started, about every call of the plan, so
+// the plan is not used up on calls that cannot succeed, and nothing is
+// written before the first of them fails. It asks before a run is resumed,
+// about the calls that run has no result for: a run whose calls for
+// services all have theirs has nothing left that the site's plan could
+// refuse, and has to end before a new plan can be made.
+// And it asks, about every call, before the user mappings of the plan are
+// reviewed, so that nobody reviews a plan that apply then refuses. That
+// review makes no check of the site's services, so only the stated plan
+// stops it.
+//
+// Only the stated plan stops a resume. What is stated can be stated
+// otherwise, so that refusal leaves a way to end the run. The site's answer
+// cannot be changed from here, and no other command ends a run, so resume
+// is not told the answer: it sends the call, and a refusal is recorded as
+// failed with its item. A create that was sent and has no result is not
+// sent again. Its lookup cannot read the services of such a site, so it
+// stays unknown, and its run unfinished, until the site answers again.
+//
+// A run that is unfinished keeps plan from running, so the text about the
+// stated plan names the way that is open to apply and resume alike first,
+// and each text names a new plan only as what it would hold.
 func (s Step) CheckItemConfig(review.Item) error {
-	if s.free() {
+	switch {
+	case s.free():
 		return fmt.Errorf("it has calls for services, and the site's plan is stated as JSM Free now, which has no services; "+
 			"state the plan the site has with %s; a plan made while the site is stated as JSM Free lists each service to create by hand", jsmPlanFlag)
+	case s.NotInPlan:
+		return fmt.Errorf("it has calls for services, and the site answered that its plan has no services; "+
+			"apply it once the site has services again; "+
+			"if the site is on JSM Free, a plan made with %s free lists each service to create by hand", jsmPlanFlag)
 	}
 	return nil
 }
@@ -307,11 +330,18 @@ func (s Step) Lookup(ctx context.Context, it review.Item, deps run.Results, jsmA
 // or deleted when the owner cannot be set. So the lookup says that nothing
 // was made when the site has no such service, and otherwise that it cannot
 // attribute the services it names. The engine then lets the operator leave
-// the create to a new plan, which reads the site again and offers to link
-// what it finds.
+// the create to a new plan, which reads the site again and says what it can
+// do with what it finds.
+//
+// The create's name is the one the service was created under, which is not
+// its PagerDuty name where the operator gave it one: the item's payload
+// carries it.
 //
 // A service of that name that the run's read already held is not what the
-// create made: the operator chose to create another beside it.
+// create made: it was there before the run. The plan creates no service
+// under a name its own read holds, so the read that holds one is a newer
+// one that the run compares with, or the plan is one of a build that
+// created a second service of a name on the operator's word.
 func (s Step) lookupService(ctx context.Context, it review.Item, jsmAtPlan *discover.Snapshot) (run.Lookup, error) {
 	var c creation
 	if err := json.Unmarshal(it.Payload, &c); err != nil || c.Name == "" {
@@ -339,7 +369,7 @@ func (s Step) lookupService(ctx context.Context, it review.Item, jsmAtPlan *disc
 	if len(since) == 0 {
 		return run.Lookup{Outcome: run.LookupNotFound}, nil
 	}
-	return run.Lookup{Outcome: run.LookupUnattributed, Note: unattributed(since)}, nil
+	return run.Lookup{Outcome: run.LookupUnattributed, Note: unattributed(since, c.Chosen)}, nil
 }
 
 // unattributed is why a lookup cannot say whether a create took effect: the
@@ -347,7 +377,12 @@ func (s Step) lookupService(ctx context.Context, it review.Item, jsmAtPlan *disc
 // hold, and the name is all that ties them to the create. The engine prints
 // it with the item and adds how the item can be ended, so it says what there
 // is to check in JSM and what a new plan does, in both cases.
-func unattributed(services []string) string {
+//
+// chosen reports that the operator named the service in --create-services.
+// A new plan links no such service by a name, and creates none under a name
+// the site has, so what the run made of it is kept only at the price of
+// another name for the next create.
+func unattributed(services []string, chosen bool) string {
 	var named []string
 	for _, id := range services {
 		if plainID(id) {
@@ -358,14 +393,25 @@ func unattributed(services []string) string {
 	if len(named) == len(services) && len(named) <= maxListed {
 		list = " (" + strings.Join(named, ", ") + ")"
 	}
+	const notLinked = "The service is in " + createFlag + ", and a plan links no such service by a name. "
 	if len(services) == 1 {
-		return fmt.Sprintf("The site has a JSM service%s of this name that the JSM read this run compares with did not hold, and the name does not say "+
-			"whether this create made it or someone else did. If this run made it, keep it, and a new plan offers to link it by its name; "+
-			"or delete it in JSM, and a new plan creates the service again. If someone else made it, leave it as it is.", list)
+		found := fmt.Sprintf("The site has a JSM service%s of this name that the JSM read this run compares with did not hold, and the name does not say "+
+			"whether this create made it or someone else did. ", list)
+		if chosen {
+			return found + notLinked + "If this run made it, delete it in JSM, and a new plan creates the service again. " +
+				"If someone else made it, leave it as it is: a new plan then asks for another name for the service."
+		}
+		return found + "If this run made it, keep it, and a new plan offers to link it by its name; " +
+			"or delete it in JSM, and a new plan creates the service again. If someone else made it, leave it as it is."
 	}
-	return fmt.Sprintf("The site has %d JSM services%s of this name that the JSM read this run compares with did not hold, and the name does not say "+
-		"whether this create made one of them. Keep what this run made, and a new plan decides what to link; "+
-		"or delete it in JSM, and a new plan creates the service again. Leave what someone else made as it is.", len(services), list)
+	found := fmt.Sprintf("The site has %d JSM services%s of this name that the JSM read this run compares with did not hold, and the name does not say "+
+		"whether this create made one of them. ", len(services), list)
+	if chosen {
+		return found + notLinked + "Delete what this run made in JSM, and a new plan creates the service again. " +
+			"Leave what someone else made as it is: while the site has a service of this name, a new plan asks for another name for the service."
+	}
+	return found + "Keep what this run made, and a new plan decides what to link; " +
+		"or delete it in JSM, and a new plan creates the service again. Leave what someone else made as it is."
 }
 
 func (s Step) lookupOwner(ctx context.Context, it review.Item, deps run.Results) (run.Lookup, error) {

@@ -150,11 +150,20 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 
 	// Kept with the version: a new plan asked for from its review repeats
 	// these settings of this one, and not what the workspace is set to by
-	// then. The choices about services and teams are not among them: the
-	// form does not hold them, so that plan takes them as any plan does.
+	// then. The choices about services are among them although the form
+	// has no field for them: a service excluded with a flag would
+	// otherwise be planned again by an untouched form. The choices about
+	// teams are not: that plan takes them as any plan does.
 	e.Settings = &engine.PlanSettings{
 		UserProvisioning: env.Config.UserProvisioning, IncludeStakeholders: stakeholderIDs(env.Config.IncludeStakeholders),
 		Only: f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
+	}
+	// Only a plan of the migration keeps them: building its steps reads
+	// them, and fails at a setting the steps cannot take as a choice. No
+	// step of a contact plan reads them, so such a plan would keep, and
+	// its review would show, a setting that nothing checked.
+	if !e.ContactPlan {
+		e.Settings.Services = serviceChoices(env.Config)
 	}
 	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])

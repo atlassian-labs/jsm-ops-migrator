@@ -121,6 +121,12 @@ const stakeholdersMeans = "The PagerDuty IDs of the stakeholders to plan standar
 // planSettingsSaved says which of the settings outlive the plan.
 const planSettingsSaved = "A change to who grants access or to the stakeholders is saved in config.yaml for this workspace, for apply and for the plans after this one."
 
+// serviceChoicesLabel comes before the choices about services that the new
+// plan is made with. They are no setting of the form, and the label says
+// so: an operator who reads them among the settings would look for the
+// field that changes them.
+const serviceChoicesLabel = "Service choices, which the form cannot change"
+
 // chosen is the value of a field that is chosen, as plan takes it.
 func (o PlanOptions) chosen(field int) string {
 	switch field {
@@ -290,6 +296,12 @@ func (m planModel) renderOptions() frame {
 	lines = append(lines, "")
 	lines = append(lines, strings.Split(wrap(means, width), "\n")...)
 	lines = append(lines, "")
+	if m.plan.ServiceChoices != "" {
+		// Before the notes: a terminal too low for the form loses its end
+		// first, and what the plan is made with matters more than what the
+		// form saves.
+		lines = append(lines, strings.Split(wrap(serviceChoicesLabel+": "+m.plan.ServiceChoices+".", width), "\n")...)
+	}
 	lines = append(lines, wrappedLines(t, Muted, planSettingsSaved, width)...)
 	if m.plan.OptionsNote != "" {
 		lines = append(lines, wrappedLines(t, Caution, m.plan.OptionsNote, width)...)
@@ -321,6 +333,9 @@ func optionsByLine(ctx context.Context, ask lineQuestions, r PlanReview) (PlanOp
 			}
 		}
 		lines[field] = fmt.Sprintf("%s: %s", label, value)
+	}
+	if r.ServiceChoices != "" {
+		lines = append(lines, serviceChoicesLabel+": "+r.ServiceChoices)
 	}
 	which, err := ask.choose(ctx, "Plan again with these settings? "+strings.Join(lines, ". ")+".", []Option{
 		{Key: "same", Label: "Plan with these settings"}, {Key: "other", Label: "Change the settings first"}, {Key: "back", Label: "Back"},

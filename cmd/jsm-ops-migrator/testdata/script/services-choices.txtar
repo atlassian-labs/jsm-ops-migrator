@@ -39,21 +39,25 @@ env JSM_OPS_MIGRATOR_EXCLUDE_SERVICES=
 ! exec jsm-ops-migrator plan --defer-services PSVC5 --exclude-services PSVC5
 stderr 'ervice "PSVC5" is in both --exclude-services and --defer-services'
 
-# --create-services makes a second service beside the one of the same name.
-exec jsm-ops-migrator plan --defer-services PSVC5 --create-services PSVC4
-grep '`services/PSVC4` create: Create the JSM service "Reports"' $W/plans/v4/plan.md
-cp $W/plans/v4/mapping.csv reviewed.csv
+# --create-services creates a service that the plan would link by its name,
+# under the name the choice gives it: the plan creates none under a name the
+# site has.
+! exec jsm-ops-migrator plan --defer-services PSVC5 --create-services PSVC4
+stdout 'blocker +services/PSVC4/create_name_in_use +The site already has a service named "reports", which is this service.s name'
+exec jsm-ops-migrator plan --defer-services PSVC5 --create-services 'PSVC4=Reports EU'
+grep '`services/PSVC4` create: Create the JSM service "Reports" under the name "Reports EU", as a Software Service of Tier 3' $W/plans/v5/plan.md
+cp $W/plans/v5/mapping.csv reviewed.csv
 review-all reviewed.csv defer
 exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
-replace-text $W/plans/v4/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
-exec jsm-ops-migrator apply --version 4
+replace-text $W/plans/v5/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+exec jsm-ops-migrator apply --version 5
 grep '"id":"ari:cloud:graph::service/cloud-1/reports","name":"reports"' site.json
-grep '"id":"ari:cloud:graph::service/cloud-1/reports-2","name":"Reports"' site.json
+grep '"id":"ari:cloud:graph::service/cloud-1/reports-eu","name":"Reports EU"' site.json
 
-# The next plan finds the service by the link the run recorded, not by the
-# name the two services share, and needs the choice no longer.
+# The next plan finds the service by the link the run recorded, whatever
+# its name, and needs the choice no longer.
 exec jsm-ops-migrator plan --defer-services PSVC5
-grep '`services/PSVC4` map .JSM .service ari:cloud:graph::service/cloud-1/reports-2..: "Reports" is already migrated' $W/plans/v5/plan.md
+grep '`services/PSVC4` map .JSM .service ari:cloud:graph::service/cloud-1/reports-eu..: "Reports" is already migrated' $W/plans/v6/plan.md
 
 ! stdout 'canary'
 ! stderr 'canary'

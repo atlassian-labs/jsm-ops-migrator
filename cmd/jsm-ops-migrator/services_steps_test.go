@@ -17,7 +17,7 @@ func TestTheServicesStepIsBuiltFromTheSettings(t *testing.T) {
 	built, err := steps(nil, cli.Config{
 		CloudID: "cloud-1", JSMPlan: "free",
 		ServiceOwners: "S1=T1", ExcludeServices: "S2", DeferServices: "S3", CreateServices: "S4",
-	})
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestTheServicesStepIsBuiltFromTheSettings(t *testing.T) {
 // it first, so the step gets it in the form the check reads it in.
 func TestTheServicesStepGetsTheStatedPlanInTheChecksForm(t *testing.T) {
 	for stated, want := range map[string]string{" Free ": "free", "PREMIUM": "premium", "   ": "", "": ""} {
-		built, err := steps(nil, cli.Config{JSMPlan: stated})
+		built, err := steps(nil, cli.Config{JSMPlan: stated}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestAServiceChoiceThatCannotBeReadBuildsNoSteps(t *testing.T) {
 		{CreateServices: "S 1"},
 		{TeamDecisions: "T2"},
 	} {
-		built, err := steps(nil, cfg)
+		built, err := steps(nil, cfg, false)
 		if code, ok := messages.ExitCodeOf(err); err == nil || built != nil || !ok || code != messages.ExitValidationFailed {
 			t.Errorf("%+v: got %d steps, %v, exit code %d", cfg, len(built), err, code)
 		}
