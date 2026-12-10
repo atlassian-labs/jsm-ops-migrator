@@ -15,7 +15,8 @@ import (
 type migratedService map[string]any
 
 // serviceARI is the ID the fake site gives a service of this name, so the
-// site of a later command can list what an earlier apply created.
+// site of a later command can list what an earlier apply created. Names that
+// differ only by case, or by a space for a hyphen, get one ID.
 func serviceARI(name string) string {
 	return "ari:cloud:graph::service/cloud-1/" + strings.ToLower(strings.ReplaceAll(name, " ", "-"))
 }
@@ -33,8 +34,9 @@ const (
 	servicesEnv = "TEST_SERVICES"
 	// servicesExtraEnv adds fixtures to the five every script gets, by
 	// name, separated by commas: "owned" is a service of the team the
-	// teams fixtures migrate, and "phone" two services whose texts hold a
-	// phone number in national format.
+	// teams fixtures migrate, "phone" two services whose texts hold a
+	// phone number in national format, and "twins" two services of one
+	// name.
 	servicesExtraEnv = "TEST_SERVICES_EXTRA"
 	// servicesSiteEnv names a file that keeps the site's services between
 	// two processes, so a plan finds what an apply before it created,
@@ -42,8 +44,8 @@ const (
 	servicesSiteEnv = "TEST_SERVICES_SITE"
 	// servicesFaultEnv makes the site fail one kind of call: "lose-create"
 	// makes the service and loses the answer, "refuse-owner" refuses the
-	// owner, and "not-in-plan" answers every read that the site's plan
-	// does not include it.
+	// owner, and "not-in-plan" answers every call for services that the
+	// site's plan does not include them.
 	servicesFaultEnv = "TEST_SERVICES_FAULT"
 )
 
@@ -126,7 +128,7 @@ func configureServicesFake(account *pdfake.Fake, site *jsmfake.Fake, forPreview 
 		// The account defines one custom field, which one service has a
 		// value for.
 		account.Answer("/services/custom_fields", map[string]any{"fields": []any{map[string]string{"id": "PF1", "name": "environment"}}})
-		for _, id := range []string{"PSVC1", "PSVC2", "PSVC3", "PSVC4", "PSVC5", "PSVC6", "PSVC7", "PSVC8"} {
+		for _, id := range []string{"PSVC1", "PSVC2", "PSVC3", "PSVC4", "PSVC5", "PSVC6", "PSVC7", "PSVC8", "PSVC11", "PSVC12"} {
 			var values []any
 			if id == "PSVC1" {
 				values = []any{map[string]any{"id": "PF1", "name": "environment", "display_name": "Runtime Environment", "value": "production"}}
@@ -158,6 +160,14 @@ func configureServicesFake(account *pdfake.Fake, site *jsmfake.Fake, forPreview 
 				migratedService{"id": "PSVC8", "name": "Hotline " + number, "status": "active", "incident_urgency_rule": high},
 			)
 		}
+		if slices.Contains(extra, "twins") {
+			// PSVC9 and PSVC10 stay IDs that no fixture has, for the scripts
+			// that name a service PagerDuty does not list.
+			fixtures = append(fixtures,
+				migratedService{"id": "PSVC11", "name": "Ledger", "status": "active", "incident_urgency_rule": high},
+				migratedService{"id": "PSVC12", "name": "Ledger", "status": "active", "incident_urgency_rule": high},
+			)
+		}
 		seed = []siteService{{ID: serviceARI("reports"), Name: "reports"}}
 	}
 	account.List("/services", "services", fixtures, pdfake.Filter(func(q url.Values, item any) bool {
@@ -176,6 +186,10 @@ func configureServicesFake(account *pdfake.Fake, site *jsmfake.Fake, forPreview 
 		opsTeams = []any{map[string]any{"id": opsTeamARI("uuid-platform"), "url": opsTeamLink("uuid-platform")}}
 		links[opsTeamARI("uuid-platform")] = opsTeamLink("uuid-platform")
 	}
+	// What a real site without services answers to a write was never seen.
+	// The fake gives every call the answer its reads give: a create that
+	// succeeded on a site that says it has no services would show a run
+	// that no such site could have.
 	notInPlan := jsmfake.GraphQLAnswer{Errors: []any{jsmfake.GraphQLError("The site's plan does not include this product.", 402, "PaymentRequired")}}
 	otherSite := jsmfake.GraphQLAnswer{Errors: []any{jsmfake.GraphQLError("The cloudId is not this site's.", 404, "NotFound")}}
 	input := func(r jsmfake.GraphQLRequest) map[string]any {
@@ -209,6 +223,9 @@ func configureServicesFake(account *pdfake.Fake, site *jsmfake.Fake, forPreview 
 		return jsmfake.GraphQLAnswer{Data: map[string]any{"allOpsgenieTeams": site.Connection(r, opsTeams)}}
 	})
 	site.GraphQL("devOpsService", func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		if fault == "not-in-plan" {
+			return notInPlan
+		}
 		if i := state.find(r.Variables["id"]); i >= 0 {
 			return jsmfake.GraphQLAnswer{Data: listed(state.Services[i], links)}
 		}
@@ -222,13 +239,26 @@ func configureServicesFake(account *pdfake.Fake, site *jsmfake.Fake, forPreview 
 		switch {
 		case in["cloudId"] != "cloud-1":
 			return refusedMutation("The cloudId is not this site's.")
+		case fault == "not-in-plan":
+			return notInPlan
 		case name == "" || tier["level"] != float64(3) || kind["key"] != "SOFTWARE_SERVICES":
 			return refusedMutation("The service needs a name, a tier and a type.")
+		case slices.ContainsFunc(state.Services, func(e siteService) bool { return e.Name == name }):
+			// Atlassian's guide for creating a service asks for a name that
+			// is unique in the site's schema, so this site takes no second
+			// service of a name it has, exactly as written. That is the
+			// guide's rule and not an answer anyone saw: what a real site
+			// says to such a create was never tried, so the refusal has the
+			// shape of this fake's other refusals and words of its own.
+			return refusedMutation("A service with this name already exists.")
 		}
-		// A second service of one name gets an ID of its own.
 		id := serviceARI(name)
-		for n := 2; state.find(id) >= 0; n++ {
-			id = serviceARI(name) + "-" + string(rune('0'+n))
+		if state.find(id) >= 0 {
+			// The guide does not say whether two names that differ only by
+			// case are one name, and the plan sends no such create: it takes
+			// them for one. A script that gets here asks this fake for an
+			// answer it must not make up.
+			panic("the fake site has a service whose name differs from " + name + " only by case or by a space for a hyphen, and no answer for a create beside it")
 		}
 		state.Services = append(state.Services, siteService{ID: id, Name: name})
 		state.save()
@@ -244,6 +274,8 @@ func configureServicesFake(account *pdfake.Fake, site *jsmfake.Fake, forPreview 
 		switch {
 		case in["cloudId"] != "cloud-1":
 			return refusedMutation("The cloudId is not this site's.")
+		case fault == "not-in-plan":
+			return notInPlan
 		case fault == "refuse-owner":
 			return refusedMutation("The team cannot own a service.")
 		case i < 0:
@@ -258,6 +290,9 @@ func configureServicesFake(account *pdfake.Fake, site *jsmfake.Fake, forPreview 
 		return jsmfake.GraphQLAnswer{Data: map[string]any{"success": true, "errors": nil}}
 	})
 	site.GraphQL("deleteDevOpsService", func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		if fault == "not-in-plan" {
+			return notInPlan
+		}
 		i := state.find(input(r)["id"])
 		if i < 0 {
 			return refusedMutation("The service does not exist.")

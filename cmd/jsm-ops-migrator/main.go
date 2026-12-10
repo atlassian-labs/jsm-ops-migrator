@@ -112,11 +112,11 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 		if err != nil {
 			return nil, err
 		}
-		return steps(h, env.Config)
+		return steps(h, env.Config, env.ServicesNotInPlan)
 	}
 	// Without settings nothing can be wrong with them, and there is no
 	// choice of the operator's to misread.
-	named, _ := steps(nil, cli.Config{})
+	named, _ := steps(nil, cli.Config{}, false)
 	opts.StepFormats = engine.ReadFormats(named)
 	opts.ContactStepFormats = engine.ReadFormats([]engine.Step{&contacts.Step{}})
 }
@@ -127,7 +127,13 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 // Services come after the teams, whose links name each service's owner team.
 // A setting that holds the operator's choices and cannot be read is an error:
 // a typing mistake must not pass for a decision.
-func steps(h *httpx.Client, cfg cli.Config) ([]engine.Step, error) {
+//
+// servicesNotInPlan is what apply's pre-flight check learned from the site
+// about its plan. Every other command passes false, resume too, whatever
+// its own check learned (cli.Env.ServicesNotInPlan). It is no setting, so
+// it comes beside them, and the services step gets it without a call of
+// its own.
+func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.Step, error) {
 	stakeholders := map[string]bool{}
 	for _, id := range strings.Split(cfg.IncludeStakeholders, ",") {
 		if id = strings.TrimSpace(id); id != "" {
@@ -168,7 +174,7 @@ func steps(h *httpx.Client, cfg cli.Config) ([]engine.Step, error) {
 			// The step compares the plan as it is. A command that runs no
 			// check of it, such as plan approve-mappings, hands the setting
 			// on as it was typed, so it is put in the check's form here.
-			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), Choices: choices,
+			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
 		},
 	}, nil
 }

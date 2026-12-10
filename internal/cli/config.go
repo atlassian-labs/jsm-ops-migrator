@@ -47,7 +47,7 @@ type Config struct {
 	JSMPlan string `mapstructure:"jsm_plan" yaml:"jsm_plan,omitempty"`
 	// The operator's choices about services, which the plan cannot make:
 	// the owner team of a service that has several, and the services to
-	// leave out or to create beside one of the same name.
+	// leave out or to create as services of their own, under which name.
 	ServiceOwners   string `mapstructure:"service_owners" yaml:"service_owners,omitempty"`
 	ExcludeServices string `mapstructure:"exclude_services" yaml:"exclude_services,omitempty"`
 	DeferServices   string `mapstructure:"defer_services" yaml:"defer_services,omitempty"`
@@ -71,7 +71,7 @@ var configKeys = []configKey{
 	{"service_owners", "service-owners", "comma-separated SERVICE=TEAM pairs of PagerDuty IDs: the owner team of each service that has several teams"},
 	{"exclude_services", "exclude-services", "comma-separated PagerDuty service IDs that are not migrated"},
 	{"defer_services", "defer-services", "comma-separated PagerDuty service IDs to leave for a later plan"},
-	{"create_services", "create-services", "comma-separated PagerDuty service IDs to create although the site has a service with the same name"},
+	{"create_services", "create-services", "comma-separated PagerDuty service IDs, each alone or as ID=NAME: services to create and not to link by their name, under NAME"},
 }
 
 // loadConfig resolves the settings: the file, then the environment, then the

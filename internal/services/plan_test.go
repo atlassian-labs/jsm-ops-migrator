@@ -341,10 +341,13 @@ func TestAServiceTheSiteHasIsLinkedNotCreatedAgain(t *testing.T) {
 		t.Errorf("a link to a service that is gone: %v", got)
 	}
 
+	// A service the operator names to create is not linked by its name. It
+	// is not created under a name the site has either: that takes a name of
+	// its own (TestNoServiceIsCreatedUnderANameTheSiteHas).
 	create := Step{Choices: Choices{Create: map[string]bool{"PSVC1": true, "PSVC3": true}}}
 	p = planOf(t, create, sources, tg, earlier)
 	for _, key := range []string{"services/PSVC1", "services/PSVC3"} {
-		if it := item(t, p, key); it.Action != review.Create || it.JSM != nil || len(raised(p, key)) != 0 {
+		if it := item(t, p, key); it.Action != review.Manual || it.JSM != nil || !slices.Equal(raised(p, key), []string{"blocker create_name_in_use"}) {
 			t.Errorf("%s with %s: %s, %v", key, createFlag, it.Action, raised(p, key))
 		}
 	}
@@ -778,7 +781,8 @@ func TestAnOwnerChoiceThatIsNoTeamOfTheServiceBlocksWhateverThePlanDoesWithTheSe
 		{"with the cut name of another PagerDuty service", Step{}, append(named(long), active("PSVC2", long[:maxName])), has(), teams, review.Manual, "manual_task cut_name_not_unique", false},
 		{"with the cut name of a JSM service", Step{}, named(long), has(long[:maxName]), teams, review.Manual, "blocker cut_name_in_use", false},
 		{"to create", Step{}, plain, has(), teams, review.Manual, "", false},
-		{"to create beside a JSM service of its name", Step{Choices: Choices{Create: only}}, plain, has("Checkout API"), teams, review.Manual, "", false},
+		{"named to create, with the name of a JSM service", Step{Choices: Choices{Create: only}}, plain, has("Checkout API"), teams, review.Manual, "blocker create_name_in_use", false},
+		{"to create under a name of its own", Step{Choices: Choices{Create: only, CreateAs: map[string]string{"PSVC1": "Checkout v2"}}}, plain, has("Checkout API"), teams, review.Manual, "", false},
 		{"whose linked service is gone", Step{}, plain, has(), linked{serviceRef("PSVC1"): serviceARI(9)}, review.Manual, "information linked_service_gone", false},
 		{"without a team", Step{}, with(func(svc *sourceService) { svc.Teams = nil }), has(), teams, review.Manual, "", false},
 	} {
@@ -847,17 +851,14 @@ func TestALinkByNameNeedsTheWholeNameAndAServiceNoOtherStandsFor(t *testing.T) {
 		t.Errorf("the service the link was made for: %+v, %v", it.JSM, raised(p, it.Key))
 	}
 
-	// Creating a second service of the name is the operator's to choose.
+	// A service the operator names to create is not linked. Under a name the
+	// site has, whole or cut to fit, it is not created either.
 	create := Step{Choices: Choices{Create: map[string]bool{"PSVC1": true, "PSVC3": true}}}
 	p = planOf(t, create, sources, tg, earlier)
-	for key, name := range map[string]string{"services/PSVC1": long[:maxName], "services/PSVC3": "Payments"} {
-		it := item(t, p, key)
-		if it.Action != review.Create || string(it.Payload) != fmt.Sprintf(`{"name":%q}`, name) {
-			t.Errorf("%s with %s: %s %s", key, createFlag, it.Action, it.Payload)
+	for _, key := range []string{"services/PSVC1", "services/PSVC3"} {
+		if it := item(t, p, key); it.Action != review.Manual || !slices.Equal(raised(p, key), []string{"blocker create_name_in_use"}) {
+			t.Errorf("%s with %s: %s with %v", key, createFlag, it.Action, raised(p, key))
 		}
-	}
-	if got := raised(p, "services/PSVC1"); !slices.Equal(got, []string{"information name_truncated"}) {
-		t.Errorf("a create under a cut name: %v", got)
 	}
 
 	// A service that stands for no other is linked, beside one that does.
@@ -971,9 +972,10 @@ func TestANameCutToFitGivesWayToTheServiceThatHasItWhole(t *testing.T) {
 				t.Errorf("%s: the task lacks %q: %s", tc.name, want, text)
 			}
 		}
-		// Creating it under the cut name is what the other's name forbids.
-		if strings.Contains(text, createFlag) {
-			t.Errorf("%s: the task offers %s: %s", tc.name, createFlag, text)
+		// Creating it under the cut name is what the other's name forbids,
+		// so the one create the task offers is under a name of its own.
+		if strings.Count(text, createFlag) != 1 || !strings.Contains(text, createFlag+" PSVC1=NAME") {
+			t.Errorf("%s: the task offers %s otherwise than with a name: %s", tc.name, createFlag, text)
 		}
 	}
 

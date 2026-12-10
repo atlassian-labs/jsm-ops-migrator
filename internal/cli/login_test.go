@@ -59,6 +59,10 @@ type loginSetup struct {
 	// onChoose runs when a choice is asked for, before it is answered, and
 	// onSteps when the steps are built, before the pre-flight checks.
 	onChoose, onSteps func()
+	// refuse, when set, says why the steps cannot be built with the
+	// settings of a command, as the binary's steps say it of a choice they
+	// cannot read.
+	refuse func(Config) error
 	// reviewPlan, when set, stands in for the operator at the plan review,
 	// and menu for the operator at the menu.
 	// Without one, the operator leaves every review at once.
@@ -134,6 +138,11 @@ func (s *loginSetup) options() Options {
 			s.env = env
 			if s.onSteps != nil {
 				s.onSteps()
+			}
+			if s.refuse != nil {
+				if err := s.refuse(env.Config); err != nil {
+					return nil, err
+				}
 			}
 			return s.steps, nil
 		}

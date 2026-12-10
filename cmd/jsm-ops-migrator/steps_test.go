@@ -45,7 +45,7 @@ func TestTeamsAreMigratedInAPlanThatVerifiesUsers(t *testing.T) {
 		{"scim", "migrate", true, true},
 		{"", "migrate", true, false},
 	} {
-		built, err := steps(nil, cli.Config{UserProvisioning: c.provisioning, Teams: c.setting})
+		built, err := steps(nil, cli.Config{UserProvisioning: c.provisioning, Teams: c.setting}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
