@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 )
 
@@ -159,7 +158,7 @@ func decideByLine(ctx context.Context, ask lineQuestions, out io.Writer, color b
 			if u.Saved.Decision != "" {
 				saved = u.words(u.Saved)
 			}
-			lines = append(lines, fmt.Sprintf("%s, %s. %s. Saved decision: %s", u.Email, u.Source, proposal(u), saved))
+			lines = append(lines, fmt.Sprintf("%s, %s. %s. Saved decision: %s", u.Email, u.Source, proposal(u, r.Users.words().Target), saved))
 		}
 		return lines, nil
 	}
@@ -266,11 +265,7 @@ func planItemLines(r PlanReview) []string {
 		if it.Since != "" {
 			lines = append(lines, fmt.Sprintf("   %s since v%d", capitalized(it.Since), r.Since))
 		}
-		details := it.Details
-		if it.Full != nil {
-			details = it.Full
-		}
-		for _, d := range append(slices.Clone(details), m.userLines(it, false)...) {
+		for _, d := range append(it.detailLines(true), m.userLines(it, false)...) {
 			lines = append(lines, "   "+d)
 		}
 	}

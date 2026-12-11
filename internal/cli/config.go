@@ -27,10 +27,17 @@ const envPrefix = "JSM_OPS_MIGRATOR"
 type Config struct {
 	IncludeStakeholders string `mapstructure:"include_stakeholders" yaml:"include_stakeholders,omitempty"`
 	UserProvisioning    string `mapstructure:"user_provisioning" yaml:"user_provisioning,omitempty"`
-	Site                string `mapstructure:"site" yaml:"site,omitempty"`
-	CloudID             string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
-	OrgID               string `mapstructure:"org_id" yaml:"org_id,omitempty"`
-	PagerDutySubdomain  string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
+	// Teams holds teams back: review makes the plan only show what it
+	// would do for them. Left out, teams are migrated in a plan that
+	// verifies users, as users are once a provisioning policy is chosen.
+	// TeamDecisions holds the operator's choice for a team the plan does
+	// not settle by itself.
+	Teams              string `mapstructure:"teams" yaml:"teams,omitempty"`
+	TeamDecisions      string `mapstructure:"team_decisions" yaml:"team_decisions,omitempty"`
+	Site               string `mapstructure:"site" yaml:"site,omitempty"`
+	CloudID            string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
+	OrgID              string `mapstructure:"org_id" yaml:"org_id,omitempty"`
+	PagerDutySubdomain string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
 	// PagerDutyRegion is where the PagerDuty account is hosted, us or eu. A
 	// key works only in its account's region; login finds it and saves it
 	// with the key.
@@ -41,6 +48,13 @@ type Config struct {
 	// AccountRoles says whether the plan proposes role assignments (assign)
 	// or only lists who needs a role (report, the default).
 	AccountRoles string `mapstructure:"account_roles" yaml:"account_roles,omitempty"`
+	// The operator's choices about services, which the plan cannot make:
+	// the owner team of a service that has several, and the services to
+	// leave out or to create as services of their own, under which name.
+	ServiceOwners   string `mapstructure:"service_owners" yaml:"service_owners,omitempty"`
+	ExcludeServices string `mapstructure:"exclude_services" yaml:"exclude_services,omitempty"`
+	DeferServices   string `mapstructure:"defer_services" yaml:"defer_services,omitempty"`
+	CreateServices  string `mapstructure:"create_services" yaml:"create_services,omitempty"`
 }
 
 type configKey struct{ key, flag, usage string }
@@ -48,7 +62,9 @@ type configKey struct{ key, flag, usage string }
 // configKeys bind each setting to JSM_OPS_MIGRATOR_<KEY> and to a flag.
 var configKeys = []configKey{
 	{"include_stakeholders", "include-stakeholders", "comma-separated PagerDuty stakeholder IDs to review for standard JSM user access"},
-	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: review only)"},
+	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: users and teams are for review only)"},
+	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
+	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
 	{"cloud_id", "cloud-id", "cloudId of the site (overrides the workspace config)"},
 	{"org_id", "org-id", "Atlassian organization ID (overrides the workspace config)"},
@@ -56,6 +72,10 @@ var configKeys = []configKey{
 	{"pagerduty_region", "pagerduty-region", "where the PagerDuty account is hosted: us or eu (overrides the workspace config; login finds it when not given)"},
 	{"jsm_plan", "jsm-plan", "the site's JSM plan: free, standard, premium or enterprise (overrides the workspace config)"},
 	{"account_roles", "account-roles", "what the plan does about account roles: report who needs the Admin role, or assign it (default: report)"},
+	{"service_owners", "service-owners", "comma-separated SERVICE=TEAM pairs of PagerDuty IDs: the owner team of each service that has several teams"},
+	{"exclude_services", "exclude-services", "comma-separated PagerDuty service IDs that are not migrated"},
+	{"defer_services", "defer-services", "comma-separated PagerDuty service IDs to leave for a later plan"},
+	{"create_services", "create-services", "comma-separated PagerDuty service IDs, each alone or as ID=NAME: services to create and not to link by their name, under NAME"},
 }
 
 // loadConfig resolves the settings: the file, then the environment, then the
@@ -102,6 +122,11 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	case "", accountRolesReport, accountRolesAssign:
 	default:
 		return Config{}, errors.New("account-roles must be report or assign")
+	}
+	switch c.Teams {
+	case "", "migrate", "review":
+	default:
+		return Config{}, errors.New("the teams setting takes review to hold teams back, or is left out to migrate them")
 	}
 	return c, nil
 }

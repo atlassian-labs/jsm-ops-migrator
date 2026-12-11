@@ -168,8 +168,10 @@ func (r *runner) newRootCommand() *cobra.Command {
 			"its user mappings and accept its warnings. See review. The plan's files are under\n" +
 			"artifacts/plans/v<N>/ for everything else: plan.md for actions, risk-queue.md for\n" +
 			"blockers and warnings, and mapping.csv for user decisions without a terminal.\n\n" +
-			"The default user plan is review only. Choose --user-provisioning scim for access\n" +
-			"managed by an identity provider, or non-scim to propose direct invitations.\n" +
+			"By default, users and teams are for review only. Choose --user-provisioning scim for\n" +
+			"access managed by an identity provider, or non-scim to propose direct invitations.\n" +
+			"Services are planned whatever the policy, and apply creates the ones the plan proposes\n" +
+			"to create.\n" +
 			"Use --only to refresh one side when the workspace has a compatible read of the other.",
 		Example: "  jsm-ops-migrator plan\n  jsm-ops-migrator plan --only jsm",
 		Args:    cobra.NoArgs,
@@ -227,7 +229,52 @@ func (r *runner) newRootCommand() *cobra.Command {
 			return runReviewMappings(ctx, env)
 		}),
 	}
-	plan.AddCommand(approve, reviewMappings)
+	var teamsImport, teamsExport string
+	reviewTeams := &cobra.Command{
+		Use:   "review-teams",
+		Short: "Choose the Atlassian team for each PagerDuty team of the latest plan",
+		Long: "Choose the Atlassian team for each PagerDuty team of the latest plan.\n\n" +
+			"The review lists every PagerDuty team with what the plan proposes. For each team you\n" +
+			"can accept the proposal, link the team to an existing Atlassian team from a list, create\n" +
+			"a new team even though the name is taken, or leave the team out. Saving writes the\n" +
+			"choices to team_decisions in config.yaml and builds a new plan that follows them. It\n" +
+			"changes nothing in Atlassian. The plan is built with this command's settings: pass\n" +
+			"the flags you pass to plan, such as --user-provisioning, or keep them in config.yaml.\n\n" +
+			"Without a terminal, write the teams to a CSV with --export, fill in its decision\n" +
+			"column and read it back with --csv. With --output json the choices are saved and no\n" +
+			"plan is built.",
+		Example: "  jsm-ops-migrator plan review-teams\n" +
+			"  jsm-ops-migrator plan review-teams --user-provisioning scim\n" +
+			"  jsm-ops-migrator plan review-teams --export teams.csv\n" +
+			"  jsm-ops-migrator plan review-teams --csv teams.csv",
+		Args: cobra.NoArgs,
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			switch {
+			case cmd.Flags().Changed("csv") && teamsImport == "":
+				return errors.New("--csv requires a file path")
+			case cmd.Flags().Changed("export") && teamsExport == "":
+				return errors.New("--export requires a file path")
+			case teamsImport != "" && teamsExport != "":
+				return errors.New("--csv and --export cannot be used together")
+			}
+			return nil
+		},
+		RunE: r.wrap(specReviewTeams, func(ctx context.Context, env *Env) error {
+			replan, err := runReviewTeams(ctx, env, teamsImport, teamsExport)
+			if err != nil || !replan {
+				return err
+			}
+			if err := r.bodies.plan(ctx, env, PlanFlags{}); err != nil {
+				return err
+			}
+			// The new plan's state names the next step, as after plan.
+			r.ownNext = false
+			return nil
+		}),
+	}
+	reviewTeams.Flags().StringVar(&teamsImport, "csv", "", "reviewed CSV to read the choices from")
+	reviewTeams.Flags().StringVar(&teamsExport, "export", "", "write the teams and their proposals to this CSV, to fill in")
+	plan.AddCommand(approve, reviewMappings, reviewTeams)
 
 	review := &cobra.Command{
 		Use:   "review",
@@ -323,7 +370,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 		}),
 	}
 	resume.Flags().StringArrayVar(&r.resume.SkipCreates, "skip-create", nil,
-		"skip an eligible unsent create, or an attempted create verified absent in JSM (item key, repeatable)")
+		"skip an eligible unsent create, or an attempted create that JSM did not acknowledge, once its lookup allows it (item key, repeatable)")
 	resume.Flags().StringArrayVar(&r.resume.SkipVerifies, "skip-verify", nil,
 		"decline a pending readiness check (item key, repeatable)")
 	root.AddCommand(login, plan, review, apply, pause, resume, r.newDocsCommand())

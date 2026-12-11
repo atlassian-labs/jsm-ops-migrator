@@ -576,11 +576,7 @@ func (m planModel) itemLines(it PlanItem, width int, longest, full bool) []strin
 	}
 	lines := strings.Split(m.theme.Strong(wrap(head, width)), "\n")
 	lines = append(lines, strings.Split(wrap(it.Summary, width), "\n")...)
-	details := it.Details
-	if full && it.Full != nil {
-		details = it.Full
-	}
-	for _, d := range details {
+	for _, d := range it.detailLines(full) {
 		lines = append(lines, strings.Split(wrap(d, width), "\n")...)
 	}
 	for _, l := range m.userLines(it, longest) {

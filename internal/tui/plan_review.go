@@ -18,6 +18,8 @@ import (
 // for a terminal already: one line each, without control characters.
 type PlanItem struct {
 	Key, Action, Summary string
+	// SummaryDetails expand what the item does, and are searchable with the summary.
+	SummaryDetails []string
 	// Calls says the item's action makes a call.
 	Calls bool
 	// Since says how the item differs from the version before: "new",
@@ -36,6 +38,14 @@ type PlanItem struct {
 	// the user mappings that are saved: apply makes none for a user they
 	// defer or skip.
 	Waits bool
+}
+
+func (it PlanItem) detailLines(full bool) []string {
+	details := it.Details
+	if full && it.Full != nil {
+		details = it.Full
+	}
+	return slices.Concat(it.SummaryDetails, details)
 }
 
 // MessageClass is what a message asks of the operator.
@@ -160,6 +170,12 @@ type PlanReview struct {
 	// sets for every command.
 	Options     PlanOptions
 	OptionsNote string
+	// ServiceChoices names the operator's choices about services that a
+	// new plan is made with, as the flags that set them. The form has no
+	// field for them, so it says them beside its settings: a choice made
+	// for the plan on screen must not reach the new plan unseen. It is
+	// empty where the new plan is given none.
+	ServiceChoices string
 	// NoPlan says why no new plan can be made now, as while a run is
 	// unfinished: plan would refuse, so the form is not offered, and what
 	// it would save is not saved.
@@ -1049,7 +1065,8 @@ func (m planModel) narrowItems() planModel {
 		case m.items.only == callingItems && !m.runs(it), m.items.only == differingItems && it.Since == "":
 			return false
 		}
-		return query == "" || strings.Contains(strings.ToLower(it.Key+" "+it.Action+" "+it.Summary), query)
+		return query == "" || strings.Contains(strings.ToLower(it.Key+" "+it.Action+" "+it.Summary), query) ||
+			slices.ContainsFunc(it.SummaryDetails, func(line string) bool { return strings.Contains(strings.ToLower(line), query) })
 	})
 	return m
 }

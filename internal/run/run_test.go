@@ -1243,3 +1243,181 @@ func TestAPlanVersionKeepsWhatItWasMadeWith(t *testing.T) {
 		t.Errorf("the column of v1: %v, %q", err, column)
 	}
 }
+
+// The choices about services a plan was made with are kept with its
+// settings, sealed as they are. A version that recorded none is told apart
+// from one that recorded them as empty: the first is what a build before
+// the choices were recorded wrote, to the letter, and reads back without
+// them.
+func TestAPlanVersionKeepsTheServiceChoicesItWasMadeWith(t *testing.T) {
+	ctx := context.Background()
+	w := newWorkspace(t)
+	s := newStep("teams", &remote{objects: map[string]int{}})
+	s.plan = teamsPlan("T1", "T2")
+	e := w.engine(s)
+	record := func(version int) string {
+		t.Helper()
+		var column []byte
+		if err := w.st.DB().QueryRowContext(ctx, `SELECT made_with FROM plan_versions WHERE version = ?`, version).Scan(&column); err != nil {
+			t.Fatal(err)
+		}
+		data, err := w.st.Cipher().Open(store.FieldRef{Table: "plan_versions", Item: fmt.Sprintf("v%d", version), Column: "made_with"}, column)
+		if err != nil {
+			t.Fatalf("the record of v%d is not sealed for it: %v", version, err)
+		}
+		return string(data)
+	}
+
+	e.Settings = &run.PlanSettings{UserProvisioning: "scim"}
+	if none := w.plan(e).Version; none.MadeWith == nil || none.MadeWith.Services != nil {
+		t.Fatalf("settings without the choices: %+v", none.MadeWith)
+	}
+	if got, want := record(1), `{"user_provisioning":"scim","include_stakeholders":"","only":"","kind":""}`; got != want {
+		t.Errorf("the record without the choices is %s, want %s", got, want)
+	}
+	if kept, err := e.Version(ctx, 1); err != nil || kept.MadeWith == nil || kept.MadeWith.Services != nil {
+		t.Errorf("v1 read back: %+v, %v", kept.MadeWith, err)
+	}
+
+	// Recorded as empty: the version has choices, and each is empty.
+	e.Settings = &run.PlanSettings{UserProvisioning: "scim", Services: &run.ServiceChoices{}}
+	if empty := w.plan(e); !empty.Unchanged || empty.Version.MadeWith.Services == nil || *empty.Version.MadeWith.Services != (run.ServiceChoices{}) {
+		t.Fatalf("settings with empty choices: %+v", empty.Version.MadeWith)
+	}
+	if kept, err := e.Version(ctx, 1); err != nil || kept.MadeWith.Services == nil || *kept.MadeWith.Services != (run.ServiceChoices{}) {
+		t.Errorf("v1 read back with empty choices: %+v, %v", kept.MadeWith, err)
+	}
+
+	// A new version keeps each of the four as it was given.
+	s.plan = teamsPlan("T1", "T2", "T3")
+	with := run.ServiceChoices{Owners: "PSVC5=PT2", Exclude: "PSVC1", Defer: "PSVC7,PSVC8", Create: "PSVC4"}
+	e.Settings = &run.PlanSettings{Services: &with}
+	if next := w.plan(e); next.Unchanged || next.Version.Version != 2 || next.Version.MadeWith.Services == nil || *next.Version.MadeWith.Services != with {
+		t.Fatalf("a new version: %+v, %+v", next, next.Version.MadeWith)
+	}
+	if kept, err := e.Version(ctx, 2); err != nil || kept.MadeWith.Services == nil || *kept.MadeWith.Services != with {
+		t.Errorf("v2 read back: %+v, %v", kept.MadeWith, err)
+	}
+	if got, want := record(2), `{"user_provisioning":"","include_stakeholders":"","only":"","kind":"",`+
+		`"services":{"owners":"PSVC5=PT2","exclude":"PSVC1","defer":"PSVC7,PSVC8","create":"PSVC4"}}`; got != want {
+		t.Errorf("the record of v2 is %s, want %s", got, want)
+	}
+	// Every choice names a service, so its ID is what to look for: a
+	// shorter text, as a team's ID is, turns up in sealed bytes by chance
+	// often enough to fail a run now and then.
+	var column []byte
+	if err := w.st.DB().QueryRowContext(ctx, `SELECT made_with FROM plan_versions WHERE version = 2`).Scan(&column); err != nil ||
+		len(column) == 0 || bytes.Contains(column, []byte("PSVC")) {
+		t.Errorf("the column of v2 holds the choices in clear: %v, %q", err, column)
+	}
+}
+
+// A step that would change or remove an object a link names must know that a
+// run made it: a map links an object someone else made, which is to stay as
+// it is.
+func TestAMappingSaysWhetherItsItemMadeACall(t *testing.T) {
+	w := newWorkspace(t)
+	s := newStep("teams", &remote{objects: map[string]int{}})
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: "teams/T1", Action: review.Create, Summary: "Create team T1", PagerDuty: pdRef("T1")},
+			{Key: "teams/T2", Action: review.Map, Summary: "Map team T2", PagerDuty: pdRef("T2"), JSM: &review.Ref{Type: "team", ID: "jsm-there"}},
+			{Key: "teams/T3", Action: review.Create, Summary: "Create team T3", PagerDuty: pdRef("T3")},
+			{Key: "teams/T4", Action: review.Update, Summary: "Update team T4", PagerDuty: pdRef("T4"), JSM: &review.Ref{Type: "team", ID: "jsm-teams/T4"}},
+			{Key: "teams/check", Action: review.Verify, Summary: "Check the account of P1", PagerDuty: pdRef("P1")},
+		}}, nil
+	}
+	// The answer to the create of T3 is lost, and a lookup names what it made.
+	s.errs["teams/T3"] = fmt.Errorf("POST /v1/teams: %w: %w", httperr.ErrUnknownOutcome, httperr.ErrUnavailable)
+	s.found["teams/T3"] = run.Lookup{Outcome: run.LookupFound, JSM: &review.Ref{Type: "team", ID: "jsm-found"}}
+	e := w.engine(s)
+	if r := w.apply(e, w.plan(e).Version); r.Record.State != review.Completed {
+		t.Fatalf("the run is %s", r.Record.State)
+	}
+
+	// called is what the links a plan is given say, each under the key of the
+	// item that made it and the object it is to.
+	called := map[string]bool{}
+	watched := func(plan func(run.PlanInput) (run.Planned, error)) func(run.PlanInput) (run.Planned, error) {
+		return func(in run.PlanInput) (run.Planned, error) {
+			clear(called)
+			for l := range in.Mappings.All() {
+				called[l.Item+" to "+l.JSM.Type+" "+l.JSM.ID] = l.Called
+			}
+			return plan(in)
+		}
+	}
+	// A create counts, and so does one that a lookup completed, and an
+	// update. A map makes no call, and a verify only reads.
+	want := map[string]bool{
+		"teams/T1 to team jsm-teams/T1":       true,
+		"teams/T2 to team jsm-there":          false,
+		"teams/T3 to team jsm-found":          true,
+		"teams/T4 to team jsm-teams/T4":       true,
+		"teams/check to team jsm-teams/check": false,
+	}
+	s.plan = watched(teamsPlan("T1", "T2"))
+	again := w.plan(e).Version
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("the links say that their items made a call: %v, want %v", called, want)
+	}
+
+	// The next run links both with a map. What the first run made is still
+	// what a run made.
+	for _, it := range again.Plan.Items {
+		if it.Action != review.Map {
+			t.Fatalf("the next plan has %s as %s", it.Key, it.Action)
+		}
+	}
+	if r := w.apply(e, again); r.Record.State != review.Completed {
+		t.Fatalf("the second run is %s", r.Record.State)
+	}
+	w.plan(e)
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("after a run that only mapped: %v, want %v", called, want)
+	}
+
+	// The team the first run made is gone, and the third run links T1 to a
+	// team someone else made, with a map under the same key. No call made
+	// that team, whatever the key made before: taken for the run's own, it
+	// would be changed or removed as only the run's own may be.
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: "teams/T1", Action: review.Map, Summary: "Map team T1", PagerDuty: pdRef("T1"), JSM: &review.Ref{Type: "team", ID: "jsm-someone-elses"}},
+		}}, nil
+	}
+	if r := w.apply(e, w.plan(e).Version); r.Record.State != review.Completed {
+		t.Fatalf("the third run is %s", r.Record.State)
+	}
+	delete(want, "teams/T1 to team jsm-teams/T1")
+	want["teams/T1 to team jsm-someone-elses"] = false
+	s.plan = watched(s.plan)
+	w.plan(e)
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("after a map moved the link of T1 to another object: %v, want %v", called, want)
+	}
+
+	// The key counts as much as the object. The fourth run links T3 to the
+	// team that the create of teams/T3 ended with, with a map under another
+	// key: no call of that item made the team, and what another item's call
+	// made is not its to change or remove. It also links T4, under the key
+	// of its update, to an object of another type that has the team's ID:
+	// that is another object, which no call made.
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: "teams/T3/again", Action: review.Map, Summary: "Map team T3", PagerDuty: pdRef("T3"), JSM: &review.Ref{Type: "team", ID: "jsm-found"}},
+			{Key: "teams/T4", Action: review.Map, Summary: "Map the schedule of T4", PagerDuty: pdRef("T4"), JSM: &review.Ref{Type: "schedule", ID: "jsm-teams/T4"}},
+		}}, nil
+	}
+	if r := w.apply(e, w.plan(e).Version); r.Record.State != review.Completed {
+		t.Fatalf("the fourth run is %s", r.Record.State)
+	}
+	delete(want, "teams/T3 to team jsm-found")
+	want["teams/T3/again to team jsm-found"] = false
+	want["teams/T4 to schedule jsm-teams/T4"] = false
+	s.plan = watched(s.plan)
+	w.plan(e)
+	if fmt.Sprint(called) != fmt.Sprint(want) {
+		t.Errorf("after maps under another key and to an object of another type: %v, want %v", called, want)
+	}
+}

@@ -1,0 +1,65 @@
+# A run is resumed on a site stated as JSM Free once its calls for services
+# have their results, and not while one of them is left.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_TEAMS=planned
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+exec jsm-ops-migrator plan
+grep '`services/PSVC1` create' $W/plans/v1/plan.md
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
+
+# The run is paused after the invitation, before the service is created.
+env TEST_ACCESS_PHASE=invite
+env TEST_PAUSE_WORKSPACE=$HOME/jsm-ops-migrator
+! exec jsm-ops-migrator apply --version 1
+stdout 'of plan v1: 2 of 19 items done; 17 not taken yet'
+env TEST_PAUSE_WORKSPACE=
+! grep 'Checkout API' site.json
+
+# The create is still to be sent, so the stated plan rules the resume out.
+# Nothing is sent, and the run stays as it was.
+! exec jsm-ops-migrator resume --jsm-plan free
+stdout 'Services API +warning +JSM Free has no services'
+stderr 'It has calls for services, and the site.s plan is stated as JSM Free now, which has no services'
+stderr 'State the plan the site has with --jsm-plan'
+! stdout 'Resuming run'
+! stdout 'canary'
+! stderr 'canary'
+! grep 'Checkout API' site.json
+exec jsm-ops-migrator pause
+stdout 'of plan v1 is paused after 2 of 19 items'
+
+# Stated as the plan it was made for, the run goes on: it creates the
+# service, and then waits for the invited user.
+! exec jsm-ops-migrator resume
+stdout 'of plan v1: 16 of 19 items done; 3 not taken yet'
+grep '"name":"Checkout API"' site.json
+
+# Every call for services has its result now, so the stated plan has
+# nothing left to rule out: the run is finished, and a plan can be made.
+env TEST_ACCESS_PHASE=ready
+exec jsm-ops-migrator resume --jsm-plan free
+stdout 'Services API +warning +JSM Free has no services'
+stdout 'of plan v1: 19 of 19 items done'
+exec jsm-ops-migrator resume --jsm-plan free
+stdout 'Nothing to resume: no run is unfinished'
+exec jsm-ops-migrator plan --jsm-plan free
+stdout 'services: 2 skip, 3 manual'
+
+! stdout 'canary'
+! stderr 'canary'

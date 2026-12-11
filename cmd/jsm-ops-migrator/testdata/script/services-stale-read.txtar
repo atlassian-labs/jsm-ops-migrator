@@ -1,0 +1,42 @@
+# A plan that reads only PagerDuty after a run is built from a JSM read
+# that cannot hold what the run created, and says so instead of creating
+# the service again.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=premium
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+exec jsm-ops-migrator plan
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+exec jsm-ops-migrator apply --version 1
+stdout 'of plan v1: 13 of 13 items done'
+
+! exec jsm-ops-migrator plan --only pagerduty
+stdout 'Using the JSM read of '
+stdout 'blocker +services/PSVC1/jsm_read_older_than_link +An earlier run linked this service to a JSM service after the JSM read this plan uses was made'
+stderr '^Error: Plan v2 has 1 blocker to fix first$'
+grep '`services/PSVC1` manual: "Checkout API" is not planned: the JSM read is older than the run that linked it' $W/plans/v2/plan.md
+grep '`services/PSVC4` map .*: "Reports" is already migrated' $W/plans/v2/plan.md
+! grep '`services/PSVC1` create' $W/plans/v2/plan.md
+
+# Reading JSM again is the way out, and the read it leaves serves the next
+# plan that reads only PagerDuty.
+exec jsm-ops-migrator plan --only jsm
+grep '`services/PSVC1` map .*: "Checkout API" is already migrated' $W/plans/v3/plan.md
+exec jsm-ops-migrator plan --only pagerduty
+stdout 'Plan v3 is unchanged'
+
+! stdout 'canary'
+! stderr 'canary'

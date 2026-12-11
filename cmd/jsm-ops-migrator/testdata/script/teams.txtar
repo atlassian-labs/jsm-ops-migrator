@@ -1,0 +1,90 @@
+# A team is created, filled and given Operations in one run with its users.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env TEST_TEAMS=planned
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# The default plan shows what it would do and writes nothing. A name that an
+# Atlassian team already has waits for the operator.
+exec jsm-ops-migrator plan
+grep '`teams/T1` manual: Review only, nothing is written' $W/plans/v1/plan.md
+grep '`teams/T2` manual: An Atlassian team is already named "Database"' $W/plans/v1/plan.md
+grep 'teams/T2/team_match_undecided.*"uuid-database"' $W/plans/v1/risk-queue.md
+! grep '"action": "create"' $W/plans/v1/plan.json
+
+# Teams can be held back in a plan that verifies users.
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
+exec jsm-ops-migrator plan --teams review
+grep '`teams/T1` manual: Review only, nothing is written' $W/plans/v2/plan.md
+! grep '`teams/T1/members/1`' $W/plans/v2/plan.md
+
+# Left to follow the users, the team's calls come after the users they take
+# accounts from. No setting for teams is needed.
+exec jsm-ops-migrator plan
+grep '`teams/T1` create: Create the Atlassian team "Platform" as invite-only' $W/plans/v3/plan.md
+grep 'After `teams/T1`, `users/P2`, `users/P1`' $W/plans/v3/plan.md
+grep 'After `teams/T1`, `teams/T1/members/1`, `users/P2`' $W/plans/v3/plan.md
+grep '`teams/T2` manual' $W/plans/v3/plan.md
+grep 'operator_membership' $W/plans/v3/risk-queue.md
+cp $W/plans/v3/mapping.csv reviewed.csv
+review-all reviewed.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --version 3 --csv reviewed.csv
+replace-text $W/plans/v3/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
+
+# The team is created at once. Its members and Operations wait for the invited user.
+env TEST_ACCESS_PHASE=invite
+! exec jsm-ops-migrator apply --version 3 --output json
+stdout '"state": "interrupted"'
+stdout '"pending": 3'
+stdout 'invitation_pending'
+
+env TEST_ACCESS_PHASE=ready
+exec jsm-ops-migrator resume --output json
+stdout '"state": "completed"'
+stdout '"done": 14'
+
+# The next plan knows the team the run created by its link, not by its name,
+# and leaves the Operations it now has alone. The operator links the other.
+env TEST_TEAMS=created
+exec jsm-ops-migrator plan --team-decisions T2=uuid-database
+grep '`teams/T1` map .*: Already linked to the Atlassian team "uuid-platform" by an earlier run' $W/plans/v4/plan.md
+! grep 'teams/T1/operations' $W/plans/v4/plan.md
+grep 'teams/T1/team_admins_manual' $W/plans/v4/risk-queue.md
+grep '`teams/T2` map .*: Link to the existing Atlassian team "uuid-database", as the operator chose' $W/plans/v4/plan.md
+grep '`teams/T2/operations` create' $W/plans/v4/plan.md
+! grep 'team_match_undecided' $W/plans/v4/risk-queue.md
+
+# The same choice is made in a file and saved in the workspace, so the plan
+# needs no flag. The export starts every team on what the plan does with it,
+# and a team an earlier run linked on that link. Saving the choices builds
+# the plan that follows them.
+exec jsm-ops-migrator plan
+grep '`teams/T2` manual' $W/plans/v5/plan.md
+exec jsm-ops-migrator plan review-teams --export teams.csv
+stdout 'Wrote the 2 PagerDuty teams of plan v5'
+grep '^T1,Platform,[0-9]+,map,,uuid-platform$' teams.csv
+grep '^T2,Database,[0-9]+,manual,uuid-database,$' teams.csv
+replace-text teams.csv 'manual,uuid-database,' 'manual,uuid-database,uuid-database'
+exec jsm-ops-migrator plan review-teams --csv teams.csv
+stdout 'Saved the choices for the 2 PagerDuty teams of plan v5'
+stdout '1 linked to an existing team'
+stdout 'Building a plan that follows them'
+stdout 'Plan v6: '
+grep 'team_decisions: T2=uuid-database' $WORK/home/jsm-ops-migrator/config.yaml
+grep '`teams/T2` map .*: Link to the existing Atlassian team "uuid-database", as the operator chose' $W/plans/v6/plan.md
+exec jsm-ops-migrator plan review-teams --export again.csv
+grep '^T2,Database,[0-9]+,manual,uuid-database,uuid-database$' again.csv
+! exec jsm-ops-migrator plan review-teams
+stderr 'The review needs a terminal'
+
+! exec jsm-ops-migrator plan --team-decisions T2
+stderr 'team-decisions takes'
+! exec jsm-ops-migrator plan --teams everything
+stderr 'teams setting takes review'

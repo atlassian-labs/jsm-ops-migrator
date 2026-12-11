@@ -83,7 +83,6 @@ var (
 )
 
 var apiChecks = map[ID]API{
-	Services:          ServicesAPI,
 	UserNotifications: UserNotificationsAPI,
 	GlobalEscalations: GlobalEscalationsAPI,
 }
@@ -136,6 +135,17 @@ type Report struct {
 	// Orgs are the organizations the org API key can manage, when it was
 	// checked.
 	Orgs []Org `json:"orgs,omitempty"`
+	// OrgKeyDenied means the Admin API took the org API key for its
+	// organization and then refused it the directory search. The key's own
+	// check passed, but no step that looks users up can run with it, so
+	// login does not store it. A key created with scopes can be like this.
+	OrgKeyDenied bool `json:"-"`
+	// ServicesNotInPlan means the site answered the services check that its
+	// plan has no services. The check stays a warning, because a plan can be
+	// made on such a site. A call for services cannot succeed there, so apply
+	// hands the answer to the services step, which refuses the plan's calls
+	// before anything is written.
+	ServicesNotInPlan bool `json:"-"`
 	// Operator is the operator's account, when the org admin check found it.
 	// The confirmation before apply records it.
 	Operator *Account `json:"operator,omitempty"`
@@ -214,6 +224,8 @@ func (r *run) check(id ID) (Status, string) {
 		return r.jsmPlan()
 	case Clock:
 		return r.clock()
+	case Services:
+		return r.services()
 	}
 	if api, ok := apiChecks[id]; ok {
 		return r.api(api)
@@ -333,21 +345,47 @@ func (r *run) orgKey() (Status, string) {
 		return Missing, missing(credentials.OrgAPIKey)
 	}
 	orgs, err := r.c.Admin.Orgs(r.ctx)
+	// A key that may not list organizations may still read the one that was
+	// set, so a refused list fails the key only when there is none to read.
+	listDenied := errors.Is(err, httperr.ErrForbidden)
 	switch {
 	case errors.Is(err, httperr.ErrUnauthorized):
 		return Failed, "the Admin API rejected the key"
-	case errors.Is(err, httperr.ErrForbidden):
-		return Failed, "the Admin API does not allow this key to list its organizations"
+	case listDenied && r.in.OrgID == "":
+		return Failed, "the Admin API does not allow this key to list its organizations: pass --org-id to check the key against one"
+	case listDenied:
+		orgs = nil
 	case err != nil:
 		return notChecked(err)
 	}
 	r.report.Orgs = orgs
-	if r.in.OrgID == "" {
+	switch {
+	case r.in.OrgID == "" && len(orgs) == 0:
+		// There is nothing to choose from, so login cannot find the
+		// organization either: only the operator can name it.
+		return Missing, "the Admin API accepted the key, but listed no organization for it, as it does for a key with scopes: pass --org-id"
+	case r.in.OrgID == "":
 		return Missing, "the key works, but no organization is set: run 'jsm-ops-migrator login', or pass --org-id"
+	case slices.ContainsFunc(orgs, func(o Org) bool { return o.ID == r.in.OrgID }):
+		return OK, "works for organization " + r.in.OrgID + r.source(credentials.OrgAPIKey)
 	}
-	if !slices.ContainsFunc(orgs, func(o Org) bool { return o.ID == r.in.OrgID }) {
+	// The list is not the last word: the Admin API lists nothing for a key
+	// created with scopes, but lets it read its own organization by ID.
+	org, err := r.c.Admin.Org(r.ctx, r.in.OrgID)
+	switch {
+	case errors.Is(err, httperr.ErrUnauthorized):
+		return Failed, "the Admin API rejected the key"
+	case errors.Is(err, httperr.ErrForbidden), errors.Is(err, httperr.ErrNotFound):
 		return Failed, "the key cannot manage organization " + r.in.OrgID
+	case errors.Is(err, httperr.ErrRefused):
+		// The ID was never sent, so this says nothing about the key. It is
+		// the operator's input that is wrong, and running again cannot
+		// change that, so it is a failure and not a check that could not run.
+		return Failed, r.in.OrgID + " cannot be an organization ID: give the ID after /o/ in the organization's address in https://admin.atlassian.com"
+	case err != nil:
+		return notChecked(err)
 	}
+	r.report.Orgs = append(r.report.Orgs, org)
 	return OK, "works for organization " + r.in.OrgID + r.source(credentials.OrgAPIKey)
 }
 
@@ -366,6 +404,7 @@ func (r *run) orgAdmin() (Status, string) {
 	case errors.Is(err, httperr.ErrNotFound):
 		return Failed, "the Atlassian account is not in organization " + r.in.OrgID
 	case errors.Is(err, httperr.ErrUnauthorized), errors.Is(err, httperr.ErrForbidden):
+		r.report.OrgKeyDenied = true
 		return Failed, "the org API key may not search the organization's users"
 	case err != nil:
 		return notChecked(err)
@@ -413,6 +452,18 @@ func (r *run) clock() (Status, string) {
 	return Failed, fmt.Sprintf("%s %s the site's clock; JSM rejects override starts more than 10 minutes in the past, so set it right first", off, direction)
 }
 
+// services checks the API the services step reads and writes through. A
+// site on the free plan has no services, whatever the API answers, so the
+// stated plan decides first. The check also runs before apply and resume,
+// whose plan was made with the JSM plan stated then, so its words are
+// about a plan made for a Free site and not about the one on hand.
+func (r *run) services() (Status, string) {
+	if r.in.JSMPlan == "free" {
+		return Warning, "JSM Free has no services: a plan made for it creates none and lists each PagerDuty service to create by hand"
+	}
+	return r.api(ServicesAPI)
+}
+
 func (r *run) api(api API) (Status, string) {
 	switch {
 	case len(r.in.Credentials.Missing(credentials.AtlassianEmail, credentials.AtlassianToken)) > 0:
@@ -424,8 +475,27 @@ func (r *run) api(api API) (Status, string) {
 		// token the site did not accept is not sent again.
 		return NotChecked, "needs a working Atlassian email and API token"
 	}
-	ok, err := r.c.Atlassian.HasAPI(r.ctx, r.cloudID(), api)
+	ok, err := r.c.Atlassian.HasAPI(r.ctx, r.cloudID(), r.in.Site, api)
 	switch {
+	case api == ServicesAPI && errors.Is(err, httperr.ErrNotInPlan):
+		// The site answered, so the check ran. The services step takes the
+		// same answer for a site without services and blocks the plan until
+		// the stated plan agrees, so the way out is named here already. It
+		// is named as a plan's: apply and resume show this text too, and a
+		// resume that states free stops while its run has a call for
+		// services without a result.
+		// The answer is the site's own word on its plan, which no stated
+		// plan is, so the report keeps it for apply.
+		r.report.ServicesNotInPlan = true
+		return Warning, "the site answered that its plan has no services, so a plan cannot place them: " +
+			"if the site is on JSM Free, plan with --jsm-plan free"
+	case api == ServicesAPI && errors.Is(err, httperr.ErrForbidden):
+		// The API answered, and closes these reads to this credential. Only
+		// the check can say what to do about that: the read that fails next
+		// names the call, not the way out.
+		_, detail := notChecked(err)
+		return Warning, strings.TrimSuffix(detail, ".") +
+			"; a plan cannot read the site's services with this credential: if the API token has scopes, use one without"
 	case err != nil:
 		return notChecked(err)
 	case ok:

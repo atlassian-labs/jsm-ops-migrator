@@ -43,10 +43,17 @@ type Step interface {
 
 	// Lookup says whether the call of an item whose outcome is unknown took
 	// effect, and what it made: a call JSM did not answer, or a create that
-	// answered without naming its object. jsmAtPlan is the JSM snapshot the
-	// plan was built from: an
-	// object that matches the item but is not in it was made by this run,
-	// which matters where JSM allows two objects with the same name.
+	// answered without naming its object. jsmAtPlan is the JSM read the
+	// run compares with: the one the plan was built from, or a newer
+	// complete one that the workspace had when the run started. It tells an
+	// object that was there before the run from one made since, where JSM
+	// allows two objects with the same name. An object that matches the
+	// item but is not in it may be what this run made, or what someone
+	// else made since. The step decides whether that is enough to say that
+	// the call took effect, and answers LookupUnattributed with a Note
+	// where it is not: the object it names is recorded as the one the
+	// item's call ended with
+	// (Mapping.Called).
 	Lookup(ctx context.Context, it review.Item, deps Results, jsmAtPlan *discover.Snapshot) (Lookup, error)
 }
 
@@ -60,6 +67,15 @@ type PlanInput struct {
 }
 
 // Planned is what a step planned.
+// TeamReviewer is a step whose plan takes the operator's choice of Atlassian
+// team for a PagerDuty team. The team review asks it for the teams to choose
+// for.
+type TeamReviewer interface {
+	// TeamSubjects are the PagerDuty teams of in, each with what a plan from
+	// in proposes for it and the Atlassian teams it can be linked to.
+	TeamSubjects(ctx context.Context, in PlanInput) ([]review.TeamSubject, error)
+}
+
 type Planned struct {
 	// Items start with the step's name: "<step>/<id>", built from PagerDuty
 	// IDs, so the same object has the same key in every plan version. An
@@ -74,8 +90,11 @@ type Planned struct {
 type Outcome struct {
 	// Pending leaves a read-only verification for a later resume.
 	Pending bool
-	// Declined means the step made no call, because of what an item it
-	// depends on gave. The zero Outcome is a call that was made.
+	// Declined means the step made no call: because of what an item it
+	// depends on gave, because of what it read in JSM before the call, or
+	// because the run was stopped before the call was sent. Its Messages
+	// say which, where it is not the first. The zero Outcome is a call that
+	// was made.
 	Declined bool
 	// JSM is the object the call created or changed. It is saved in the
 	// mapping with the item's PagerDuty object, so a create of an item with
@@ -113,12 +132,35 @@ const (
 	// LookupNotFound means the effect of the call was absent from the lookup.
 	// An absent object is insufficient evidence to resend a create.
 	LookupNotFound
+	// LookupUnattributed means objects in JSM match the item and nothing
+	// says whether the call made one of them: an object like the one the
+	// call makes can be someone else's. It is LookupUnknown to the engine,
+	// so nothing is linked and nothing is sent again, with one difference:
+	// the operator may skip a create that JSM did not acknowledge, which
+	// ends the item as failed and leaves the objects to a new plan. As
+	// LookupUnknown the item could end only once someone changed objects
+	// that may not be the run's, and as LookupNotFound the run record would
+	// say that the operator verified that no object was made. The new plan
+	// has to be built from a new JSM read, as the item's entry tells the
+	// operator: the skip saves no link, so nothing tells a step that plans
+	// from an earlier read that the site has those objects. The engine
+	// blocks the create in a plan built from the JSM read the run compared
+	// with, or from an earlier one (jsm_read_older_than_skip).
+	LookupUnattributed
 )
 
 // Lookup is what Step.Lookup found.
 type Lookup struct {
 	Outcome LookupOutcome
 	JSM     *review.Ref
+	// Note is why a lookup that worked cannot tell, and what the operator
+	// can do about it in JSM, in full sentences. The engine adds it to the
+	// item's entry as the step's reason; returned as an error, the same
+	// reason is reported as a lookup that failed. It goes with LookupUnknown
+	// and LookupUnattributed. It leaves the skip to the engine, which offers
+	// it only where it is open: the step cannot know whether JSM
+	// acknowledged the create.
+	Note string
 }
 
 // Mapping links one PagerDuty object to the JSM object a run migrated it to.
@@ -126,6 +168,38 @@ type Mapping struct {
 	PagerDuty, JSM review.Ref
 	// Item is the key of the item that made the link.
 	Item string
+	// Called reports that an item with this key, a create or an update,
+	// ended done with this JSM object in an earlier run: its step answered
+	// for the call, having sent it or found its effect in place, or a Lookup
+	// named the object where the call's answer was lost or named none. So a
+	// create that a lookup completed counts, and Called is only as sure as
+	// that step's Lookup. A verify never counts, and neither does a map,
+	// which makes no call: a link that only they have made is to an object
+	// the runs found and left as it was. Called holds for the key and the
+	// object together: once a later item links the PagerDuty object to
+	// another JSM object, what the key made before does not count for that
+	// one, and an object that a run made does not count under the key of
+	// another item. A step that would change or remove an object asks this
+	// first.
+	Called bool
+	// NewerThanJSMRead is the ID of a JSM read that the link is newer than:
+	// the read that the run which wrote the link last compares its lookups
+	// with (RunInfo.JSMRead), from its start to its end, however often it
+	// is resumed. That is the read the run's plan was built from or, for a
+	// plan with calls, the latest complete JSM read of the same steps and
+	// read formats that the workspace had when the run started, which can
+	// be newer. A JSM read with an ID up to and including this one was made
+	// before that run started, so it shows nothing the run did and cannot
+	// hold an object the run made. A step that misses the link's object in
+	// such a read has not learned that the object is gone, and must not
+	// plan to make it again. The comparison holds in this direction only: a
+	// higher ID does not say that the read was made after the run ended. A
+	// read made with another set of steps, such as those of plan
+	// --contacts, between the run's read and its start has a higher ID and
+	// is still from before the run. It is 0, which no read has, when the
+	// run or its read is not known. Such a link says nothing about any
+	// read, so a step compares only when the field is not 0.
+	NewerThanJSMRead int64
 }
 
 // Mappings are the links earlier runs made.

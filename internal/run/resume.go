@@ -53,20 +53,60 @@ func (e *Engine) CheckResume(ctx context.Context) (*Resumable, error) {
 	return &Resumable{Run: *r, Version: v, Confirmation: c}, nil
 }
 
-// CheckResumeSteps checks the build can make every call of the run's plan.
-func (e *Engine) CheckResumeSteps(r *Resumable) error {
+// CheckResumeSteps checks the build can make every call of the run's plan,
+// and asks each step whether the settings of this command allow the calls
+// the resume still has work for (CheckItemConfig).
+//
+// The journal says which those are, by the latest state of each item, as
+// the run takes it (executor.run):
+//
+//   - no entry: the call was never sent, and the resume sends it.
+//   - sending or unknown: the call was sent, or was about to be, and has
+//     no result. The resume has the step look it up, or make a readiness
+//     check again, and sends an update again after a miss. A create is
+//     never sent again, but what the step's lookup finds becomes its
+//     result, and the step makes that lookup under these settings, so it
+//     is asked about such a create too.
+//   - done, failed or declined: the item has its result. The resume
+//     carries it and calls the step for neither a call nor a lookup.
+//
+// The settings of this command have nothing to rule out for an item of the
+// last kind. A step asked about one would keep a run from ending that has
+// nothing left to send to it, such as one that only waits for another
+// step, and a new plan waits for the run to end.
+func (e *Engine) CheckResumeSteps(ctx context.Context, r *Resumable) error {
 	if err := e.checkSteps(); err != nil {
 		return err
 	}
-	return e.checkKnownSteps(r.Version, "resume it with the jsm-ops-migrator that started it")
+	const then = "resume it with the jsm-ops-migrator that started it"
+	j, err := e.readJournal(ctx, r.Run.ID)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		// The command was stopped during the read, which says nothing
+		// about the journal.
+		return err
+	case err != nil:
+		// A journal that cannot be read names no call that has its result,
+		// so the step is asked about every call, as before a run. The error
+		// is left to the resume, which reports it with the run: returned
+		// from here, it would end the command before the run is named.
+		return e.checkKnownSteps(r.Version, then, nil)
+	}
+	return e.checkKnownSteps(r.Version, then, func(key string) bool {
+		latest, seen := j.latest[key]
+		return seen && settled(latest.state)
+	})
 }
 
 // Resume continues the unfinished run on its own plan version. It looks up
 // unresolved creates in plan order and defers their dependents until the
 // outcome is known. An operator who confirmed the absence of several
 // creates can supply their keys in skipCreates to leave them for a new plan
-// after fresh lookup misses. An update can be sent again after a lookup miss
-// once the attempt is old enough, up to maxAttempts in all.
+// after fresh lookup misses. A create whose fresh lookup answers
+// LookupUnattributed is left the same way, with the objects that match it:
+// nobody can confirm the absence of what the site has. An update can be sent
+// again after a lookup miss once the attempt is old enough, up to maxAttempts
+// in all.
 //
 // A run marked running is one whose command ended without marking it, such
 // as in a crash: the caller holds the workspace lock, so no other command is
@@ -87,7 +127,7 @@ func (e *Engine) ResumeWithSkips(ctx context.Context, skipCreates, skipVerifies 
 	if err != nil {
 		return RunResult{}, err
 	}
-	if err := e.CheckResumeSteps(r); err != nil {
+	if err := e.CheckResumeSteps(ctx, r); err != nil {
 		return RunResult{}, err
 	}
 	// The run's calls go to the accounts its plan read, whoever resumes it.

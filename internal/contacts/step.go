@@ -118,6 +118,8 @@ func (s *Step) loadInitialRules(ctx context.Context, u identity) error {
 }
 
 // The contact IDs and fingerprints used to reconcile writes are compatible with v5.
+// Keep v5 so pending plans remain applicable. Older reads omit deliveryStep.Method;
+// review can still label known contacts by ID and use a generic label for the rest.
 // Planning from a v5 read without rule states requires a JSM refresh for recorded guards.
 func (*Step) ReadVersion() int { return 5 }
 

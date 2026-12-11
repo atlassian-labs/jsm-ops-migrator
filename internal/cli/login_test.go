@@ -59,11 +59,17 @@ type loginSetup struct {
 	// onChoose runs when a choice is asked for, before it is answered, and
 	// onSteps when the steps are built, before the pre-flight checks.
 	onChoose, onSteps func()
+	// refuse, when set, says why the steps cannot be built with the
+	// settings of a command, as the binary's steps say it of a choice they
+	// cannot read.
+	refuse func(Config) error
 	// reviewPlan, when set, stands in for the operator at the plan review,
 	// and menu for the operator at the menu.
 	// Without one, the operator leaves every review at once.
 	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error)
 	menu       func(ctx context.Context, in io.Reader, out io.Writer, color bool, title string, status []tui.Line, items []tui.MenuItem, selected string) (string, error)
+	// review, when set, stands in for the operator at the team review.
+	review func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 	// now is the commands' clock; zero means loginNow. wait moves it on.
 	now time.Time
 }
@@ -133,6 +139,11 @@ func (s *loginSetup) options() Options {
 			if s.onSteps != nil {
 				s.onSteps()
 			}
+			if s.refuse != nil {
+				if err := s.refuse(env.Config); err != nil {
+					return nil, err
+				}
+			}
 			return s.steps, nil
 		}
 	}
@@ -171,6 +182,7 @@ func (s *loginSetup) run(args ...string) result {
 		ask:        s.ask,
 		choose:     s.choose,
 		reviewPlan: reviewPlan,
+		review:     s.review,
 	}
 	code := executeWith(context.Background(), args, strings.NewReader(s.stdin), &out, &errOut, s.options(), defaultBodies(), h)
 	return result{code, out.String(), errOut.String()}
@@ -342,6 +354,77 @@ func TestLoginDoesNotStoreAnUncheckedCredential(t *testing.T) {
 		t.Errorf("stored PagerDuty key %q, want the checked one kept", got)
 	}
 	noLeaks(t, s.dir, r)
+}
+
+// An org API key created with scopes can read its organization and still be
+// refused the directory search every later step needs. Such a key cannot run
+// the migration, so login fails, and during a rotation the key that works
+// stays in the vault.
+func TestLoginKeepsTheWorkingOrgKeyWhenTheNewOneCannotSearchTheDirectory(t *testing.T) {
+	denied := fmt.Errorf("POST /admin/v2/orgs/org-1/directories/-/users/search: 403: %w", httperr.ErrForbidden)
+
+	s := newLoginSetup(t)
+	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
+	if r := s.run("login", "--site", "acme", "--org-id", "org-1"); r.code != ExitOK {
+		t.Fatalf("first login: exit %d, stderr %q", r.code, r.stderr)
+	}
+	t.Setenv(credentials.OrgAPIKey.EnvVar(), "org-canary-with-scopes-0123")
+	s.apis.ScopedOrgs, s.apis.Orgs, s.apis.FindErr = s.apis.Orgs, nil, denied
+	r := s.run("login", "--site", "acme", "--org-id", "org-1")
+	if r.code != ExitError || !strings.Contains(r.stderr, "Error: 1 check failed: Org admin") {
+		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+	}
+	if !s.stored().OrgAPIKey.Equal(credentials.NewSecret("org-canary-0123456789")) {
+		t.Error("the org API key that worked was replaced by one that cannot search the directory")
+	}
+	if !strings.Contains(r.stdout, "Not stored, because the check failed: org API key.") {
+		t.Errorf("stdout %s", r.stdout)
+	}
+	if c := s.config(); c.OrgID != "org-1" {
+		t.Errorf("config %+v, want the organization kept", c)
+	}
+	noLeaks(t, s.dir, r)
+
+	// With no key stored before, there is none to keep, and this one is not
+	// stored either.
+	s = newLoginSetup(t)
+	s.apis.ScopedOrgs, s.apis.Orgs, s.apis.FindErr = s.apis.Orgs, nil, denied
+	r = s.run("login", "--site", "acme", "--org-id", "org-1")
+	if r.code != ExitError {
+		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+	}
+	if got := s.stored(); got.Has(credentials.OrgAPIKey) || !got.Has(credentials.PagerDutyKey) {
+		t.Errorf("stored %v missing; want only the org API key left out", got.Missing())
+	}
+	noLeaks(t, s.dir, r)
+}
+
+// An organization ID becomes part of the path of every Admin API call, so one
+// that cannot be an ID is refused before anything is sent, stored or saved:
+// the organization saved before stays.
+func TestLoginRefusesAnOrganizationIDThatCannotBeOne(t *testing.T) {
+	s := newLoginSetup(t)
+	setCredentialsInEnv(t, credentials.Set{}, credentials.Kinds...)
+	if r := s.run("login", "--site", "acme", "--org-id", "org-1"); r.code != ExitOK {
+		t.Fatalf("first login: exit %d, stderr %q", r.code, r.stderr)
+	}
+	calls := len(s.apis.Calls())
+	for _, id := range []string{"org-1/users", "..", "org 1", "org-1?expand=users", "org-1%2Fusers"} {
+		r := s.run("login", "--site", "acme", "--org-id", id)
+		if r.code == ExitOK || !strings.Contains(r.stderr, "Error: --org-id: ") {
+			t.Errorf("%q: exit %d, stderr %q", id, r.code, r.stderr)
+		}
+		noLeaks(t, s.dir, r)
+	}
+	if n := len(s.apis.Calls()) - calls; n != 0 {
+		t.Errorf("%d calls made for organization IDs that cannot be one", n)
+	}
+	if c := s.config(); c.OrgID != "org-1" || c.Site != "acme.atlassian.net" {
+		t.Errorf("config %+v, want the saved organization and site kept", c)
+	}
+	if got := s.stored().Missing(); len(got) != 0 {
+		t.Errorf("stored credentials lost: %v", got)
+	}
 }
 
 // Like a credential, the site and organization are saved only when their

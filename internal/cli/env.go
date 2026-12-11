@@ -53,6 +53,12 @@ type Env struct {
 	RequestInterrupt func()
 	// Now is the clock.
 	Now func() time.Time
+	// ServicesNotInPlan is the site's answer to this command's pre-flight
+	// check that its plan has no services. apply notes it before it builds
+	// the steps, so the services step can refuse a call without asking the
+	// site itself. resume does not: its run has started and has to end. It
+	// is no setting: nobody states it, and it is never saved.
+	ServicesNotInPlan bool
 
 	// given are the settings set for this run with a flag or an environment
 	// variable.
@@ -82,6 +88,7 @@ type Env struct {
 	ask        func(ctx context.Context, in io.Reader, out io.Writer, color bool, heading string, qs []tui.Question) ([]string, error)
 	choose     func(ctx context.Context, in io.Reader, out io.Writer, color bool, title, description string, options []tui.Option, selected string) (string, error)
 	reviewPlan func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.PlanReview) (tui.PlanOutcome, error)
+	review     func(ctx context.Context, in io.Reader, out io.Writer, color bool, r tui.Review) ([]tui.ReviewChoice, bool, error)
 	setSummary func([]string)
 	setNext    func([]string)
 	// setReviewed tells the runner the command showed the review.
@@ -183,6 +190,20 @@ func (e *Env) ReviewPlan(ctx context.Context, r tui.PlanReview) (tui.PlanOutcome
 		e.setReviewed()
 	}
 	return e.reviewPlan(ctx, e.Stdin, e.promptOut, e.Color, r)
+}
+
+// Review opens a list of decisions in the terminal, which is how the teams
+// of a plan are chosen, and returns the choices the operator saved, or false
+// when the operator left without saving. Callers check Interactive first.
+// It covers the screen as ReviewPlan does.
+func (e *Env) Review(ctx context.Context, r tui.Review) ([]tui.ReviewChoice, bool, error) {
+	if !e.Interactive || e.review == nil {
+		return nil, false, errors.New("cannot review: not running in a terminal")
+	}
+	if !e.linesOnly {
+		defer e.screen.Cover()()
+	}
+	return e.review(ctx, e.Stdin, e.promptOut, e.Color, r)
 }
 
 // runNext has a command run once this one has ended, as if the operator

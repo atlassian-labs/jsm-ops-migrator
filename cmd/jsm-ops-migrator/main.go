@@ -20,12 +20,17 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/admin"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/graphql"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/jira"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	teamsapi "github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/teams"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/pd"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/preflight"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/services"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/teams"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/users"
 )
 
@@ -108,22 +113,50 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 		if err != nil {
 			return nil, err
 		}
-		return steps(h, env.Config), nil
+		return steps(h, env.Config, env.ServicesNotInPlan)
 	}
-	opts.StepFormats = engine.ReadFormats(steps(nil, cli.Config{}))
+	// Without settings nothing can be wrong with them, and there is no
+	// choice of the operator's to misread.
+	named, _ := steps(nil, cli.Config{}, false)
+	opts.StepFormats = engine.ReadFormats(named)
 	opts.ContactStepFormats = engine.ReadFormats([]engine.Step{&contacts.Step{}})
 }
 
 // steps are the migration's steps, which make their calls through h. Their
 // names and the formats they read in need no client. Users come first: the
-// account roles step plans from the PagerDuty users that step reads.
-func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
+// account roles step plans from the PagerDuty users that step reads, and the
+// teams step takes each member's account from the result of its users item.
+// Services come after the teams, whose links name each service's owner team.
+// A setting that holds the operator's choices and cannot be read is an error:
+// a typing mistake must not pass for a decision.
+//
+// servicesNotInPlan is what apply's pre-flight check learned from the site
+// about its plan. Every other command passes false, resume too, whatever
+// its own check learned (cli.Env.ServicesNotInPlan). It is no setting, so
+// it comes beside them, and the services step gets it without a call of
+// its own.
+func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.Step, error) {
 	stakeholders := map[string]bool{}
 	for _, id := range strings.Split(cfg.IncludeStakeholders, ",") {
 		if id = strings.TrimSpace(id); id != "" {
 			stakeholders[id] = true
 		}
 	}
+	decisions, err := teams.ParseDecisions(cfg.TeamDecisions)
+	if err != nil {
+		return nil, err
+	}
+	choices, err := services.ParseChoices(cfg.ServiceOwners, cfg.ExcludeServices, cfg.DeferServices, cfg.CreateServices)
+	if err != nil {
+		// The setting is what is wrong, as with a team decision that cannot
+		// be read, so the command ends as it does for that one.
+		return nil, messages.ValidationFailed(err)
+	}
+	// Teams follow the users: a plan that verifies users migrates teams too,
+	// unless the operator holds them back. Asked for by name, they are
+	// migrated or the plan says why it cannot.
+	usersVerified := cfg.UserProvisioning != ""
+	migrateTeams := cfg.Teams == "migrate" || (cfg.Teams == "" && usersVerified)
 	operations := ops.New(h, cfg.CloudID)
 	return []engine.Step{
 		users.Step{
@@ -132,5 +165,19 @@ func steps(h *httpx.Client, cfg cli.Config) []engine.Step {
 			Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
 		},
 		accountroles.Step{Ops: operations, Assign: cfg.AssignAccountRoles()},
-	}
+		teams.Step{
+			PD: pd.New(h), Teams: teamsapi.New(h, cfg.Site, cfg.OrgID, cfg.CloudID), Ops: operations,
+			Operator: func(ctx context.Context) (string, error) {
+				return jira.CurrentAccountID(ctx, h, cfg.CloudID, cfg.Site)
+			},
+			Migrate: migrateTeams, UsersVerified: usersVerified, Decisions: decisions,
+		},
+		services.Step{
+			PD: pd.New(h), Graph: graphql.New(h, cfg.Site), CloudID: cfg.CloudID,
+			// The step compares the plan as it is. A command that runs no
+			// check of it, such as plan approve-mappings, hands the setting
+			// on as it was typed, so it is put in the check's form here.
+			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
+		},
+	}, nil
 }

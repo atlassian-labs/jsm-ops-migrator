@@ -2,8 +2,9 @@
 // tenant_info, and the pre-flight checks' calls to JSM Operations and the
 // Admin API. Client implements preflight.Atlassian and preflight.Admin. The
 // clients for every other call are its subpackages: ops (JSM Operations),
-// teams (the Teams REST API), admin (the Admin API) and jira (the Jira REST
-// API), through which the migration's steps call the paths they define.
+// teams (the Teams REST API), admin (the Admin API), jira (the Jira REST API)
+// and graphql (the GraphQL API), through which the migration's steps call the
+// paths they define and send the documents they write.
 package jsm
 
 import (
@@ -16,6 +17,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/admin"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/graphql"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/internal/rest"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/jira"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
@@ -75,19 +77,71 @@ func (c *Client) CurrentAccountID(ctx context.Context, cloudID, site string) (st
 	return jira.CurrentAccountID(ctx, c.h, cloudID, site)
 }
 
-// HasAPI reports whether the site has one of the public APIs that are still
-// being built. None of them is public yet, so HasAPI makes no call and reports
-// each as missing; when one ships, its check goes here.
-func (c *Client) HasAPI(_ context.Context, _ string, api preflight.API) (bool, error) {
+// The reads the services step makes through the site's GraphQL API, cut to
+// one item each: enough to learn whether the credential may make them. The
+// API closes some of its fields to some kinds of credential, so each probe
+// selects every field the step's own document selects (servicesQuery and
+// opsTeamsQuery in internal/services): a probe that asked for less would
+// pass where the step's read is refused.
+const (
+	servicesProbe = `query ServicesProbe($cloudId: String!) {
+	devOpsServices(cloudId: $cloudId, first: 1) {
+		edges { node { id name opsgenieTeamRelationship { opsgenieTeam { id url } } } }
+		pageInfo { hasNextPage endCursor }
+	}
+}`
+	opsTeamsProbe = `query OpsgenieTeamsProbe($cloudId: ID!) {
+	opsgenie {
+		allOpsgenieTeams(cloudId: $cloudId, first: 1) {
+			edges { node { id url } }
+			pageInfo { hasNextPage endCursor }
+		}
+	}
+}`
+)
+
+// probed is what the two probes answer: the lists the step reads. A list
+// the site answers null for is no list the step can read.
+type probed struct {
+	Services *json.RawMessage `json:"devOpsServices"`
+	Opsgenie *struct {
+		Teams *json.RawMessage `json:"allOpsgenieTeams"`
+	} `json:"opsgenie"`
+}
+
+// HasAPI reports whether the site has one of the public APIs the steps need.
+// For services it makes the two reads above on site, and an error says which
+// one the API refused. The other two APIs are still being built and none is
+// public yet, so HasAPI makes no call for them and reports each as missing;
+// when one ships, its check goes here.
+func (c *Client) HasAPI(ctx context.Context, cloudID, site string, api preflight.API) (bool, error) {
 	switch api {
-	case preflight.ServicesAPI, preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI:
+	case preflight.ServicesAPI:
+		g := graphql.New(c.h, site)
+		for _, probe := range []struct {
+			name, document string
+			listed         func(probed) bool
+		}{
+			{"ServicesProbe", servicesProbe, func(d probed) bool { return d.Services != nil }},
+			{"OpsgenieTeamsProbe", opsTeamsProbe, func(d probed) bool { return d.Opsgenie != nil && d.Opsgenie.Teams != nil }},
+		} {
+			var data probed
+			if err := g.Query(ctx, probe.document, map[string]any{"cloudId": cloudID}, &data); err != nil {
+				return false, err
+			}
+			if !probe.listed(data) {
+				return false, fmt.Errorf("graphql: %s: %w: the answer holds no list", probe.name, httperr.ErrBadResponse)
+			}
+		}
+		return true, nil
+	case preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI:
 		return false, nil
 	}
 	return false, fmt.Errorf("jsm: %w: unknown API %q", httperr.ErrRefused, api)
 }
 
 // Orgs lists the organizations the org API key can manage (GET
-// /admin/v1/orgs).
+// /admin/v1/orgs). The list is empty for a key created with scopes.
 func (c *Client) Orgs(ctx context.Context) ([]preflight.Org, error) {
 	type org struct {
 		ID         string `json:"id"`
@@ -104,6 +158,32 @@ func (c *Client) Orgs(ctx context.Context) ([]preflight.Org, error) {
 		out[i] = preflight.Org{ID: o.ID, Name: o.Attributes.Name}
 	}
 	return out, nil
+}
+
+// Org reads one organization by its ID (GET /admin/v1/orgs/<orgId>). A key
+// created with scopes can read its organization this way, although Orgs
+// lists nothing for it. An answer that names another organization is not
+// taken as this one.
+func (c *Client) Org(ctx context.Context, orgID string) (preflight.Org, error) {
+	path, err := rest.Segment("/v1/orgs", "organization ID", orgID)
+	if err != nil {
+		return preflight.Org{}, err
+	}
+	var answer struct {
+		Data struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				Name string `json:"name"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := admin.New(c.h).Get(ctx, path, nil, &answer); err != nil {
+		return preflight.Org{}, err
+	}
+	if answer.Data.ID != orgID {
+		return preflight.Org{}, fmt.Errorf("jsm: organization: %w: the answer is not for the organization asked for", httperr.ErrBadResponse)
+	}
+	return preflight.Org{ID: answer.Data.ID, Name: answer.Data.Attributes.Name}, nil
 }
 
 // FindUser looks up the account with email in the organization's directories

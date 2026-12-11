@@ -89,6 +89,7 @@ func runApply(ctx context.Context, env *Env, f ApplyFlags) error {
 		return out.emit(env, err)
 	}
 	env.Config.CloudID = report.CloudID
+	env.ServicesNotInPlan = report.ServicesNotInPlan
 	if e.Steps, err = env.stepsFor(ctx, creds.set, st, PlanFlags{Contacts: contacts}); err != nil {
 		return out.emit(env, err)
 	}
@@ -183,8 +184,16 @@ func confirmedVersion(ctx context.Context, e *engine.Engine, latest *engine.Plan
 
 // writeNeeds are the checks apply and resume write on: the API token makes every call,
 // and the others identify the accounts the plan was made for and the
-// operator the confirmation names. The checks of the plan, the clock and the
-// APIs still being built keep their warnings: no call depends on them alone.
+// operator the confirmation names. The checks of the plan, the clock, the
+// services API and the APIs still being built keep their warnings: a service
+// call the API refuses is recorded with its item, and no other call depends
+// on them. One warning of the services check stops apply all the same, and
+// not from here: the site's answer that its plan has no services. A call for
+// services cannot succeed on that answer, and the calls before it would take
+// effect first, so apply hands it to the services step
+// (Env.ServicesNotInPlan), which refuses a plan that has a call for
+// services. resume does not hand it on: no other command ends a run, so
+// its run goes on and records the refused call with its item.
 var writeNeeds = []preflight.ID{preflight.PagerDutyKey, preflight.Site, preflight.AtlassianToken, preflight.OrgKey, preflight.OrgAdmin}
 
 // writePreflightError also rejects required checks that could not run.

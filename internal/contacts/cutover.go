@@ -28,21 +28,13 @@ type ruleView struct {
 type deliveryStep struct {
 	Target  string
 	Minutes int
+	Method  string `json:",omitempty"`
 }
 
 func (v ruleView) deliverySummary(dst targetInventory) string {
 	var steps []string
 	for _, step := range v.Steps {
-		// Older snapshots can contain a push contact ID. Show only IDs
-		// present in the inventory of supported email, SMS and voice contacts.
-		label := "operator-added JSM contact"
-		for _, contacts := range dst.Existing {
-			if slices.ContainsFunc(contacts, func(c existingContact) bool { return c.ID == step.Target }) {
-				label = step.Target
-				break
-			}
-		}
-		steps = append(steps, fmt.Sprintf("%s after %d min", label, step.Minutes))
+		steps = append(steps, fmt.Sprintf("%s after %d min", step.label(dst), step.Minutes))
 	}
 	summary := "Current steps: none."
 	if len(steps) != 0 {
@@ -82,7 +74,9 @@ func summarizeRule(r opsRule, primary string, contacts []opsContact) ruleView {
 		d := deliveryStep{}
 		switch step.Contact.Method {
 		case "email", "sms", "voice":
-			d.Target = matched
+			d.Target, d.Method = matched, step.Contact.Method
+		case "push":
+			d.Method = "push" // Device IDs and destinations stay out of the snapshot.
 		}
 		if step.SendAfter != nil {
 			d.Minutes = *step.SendAfter
@@ -117,7 +111,7 @@ func (op ruleWrite) matchesDelivery(v ruleView) bool {
 		return false
 	}
 	for i, s := range op.Steps {
-		if v.Steps[i] != (deliveryStep{s.Target, s.Minutes}) {
+		if v.Steps[i].Target != s.Target || v.Steps[i].Minutes != s.Minutes {
 			return false
 		}
 	}
@@ -200,7 +194,7 @@ func (s *Step) planRules(u identity, src sourceInventory, dst targetInventory, m
 			continue
 		}
 		if op.Change == "free-handoff" {
-			rows[i] = review.Item{Key: row.Key, Action: review.Manual, Summary: "Preview only. " + row.Summary}
+			rows[i] = review.Item{Key: row.Key, Action: review.Manual, Summary: "Preview only. " + row.Summary, Details: row.Details}
 			continue
 		}
 		if recorded && exists {
@@ -217,16 +211,22 @@ func (s *Step) planRules(u identity, src sourceInventory, dst targetInventory, m
 				continue
 			}
 			op.Change, op.Target, op.Content = "restage", ref.ID, v.Content
-			summary := "Replace the disabled rule's delivery steps and keep its name and conditions. " + v.deliverySummary(dst) +
-				" Proposed delivery: " + strings.TrimPrefix(row.Summary, "Create disabled rule ")
+			summary := "Replace delivery on the disabled rule. Keep its current JSM name, conditions and rule order."
 			rows[i], err = editItem(row.Key, *row.PagerDuty, op, prior, summary)
 			if err != nil {
 				return nil, err
 			}
+			rows[i].Details = v.stepChanges(op.Steps, dst)
+			rows[i].Details = append(rows[i].Details, v.deliverySummary(dst), "Proposed steps: "+row.Summary)
 		} else {
+			summary := fmt.Sprintf("Create disabled rule %s (%s).", op.Name, op.Event)
+			if op.Order != nil {
+				summary += fmt.Sprintf(" Order %d.", *op.Order)
+			}
+			rows[i].Summary = summary + " Steps: " + row.Summary
 			rows[i].DependsOn = slices.Clone(prior)
 			if recorded {
-				rows[i].Summary = "Re-create the missing staged rule. " + row.Summary
+				rows[i].Summary = "Re-create the missing staged rule. " + rows[i].Summary
 			}
 		}
 		prior = append(prior, row.Key)
@@ -298,11 +298,11 @@ func planActivation(u identity, dst targetInventory, rows []review.Item, mapped 
 		if op.Change == "free-handoff" {
 			v = dst.Rules[op.Target]
 			if v.Enabled == nil || !op.contactsReady(&dst) || !v.Default && (!recorded || ref.ID != op.Target) {
-				result = append(result, review.Item{Key: row.Key, Action: review.Manual, Summary: "Review the " + op.Name + " default and verify its proposed contacts before activation."})
+				result = append(result, review.Item{Key: row.Key, Action: review.Manual, Summary: "Review the " + op.Name + " default and verify its proposed contacts before activation.", Details: row.Details})
 				continue
 			}
 			if *v.Enabled && op.matchesDelivery(v) {
-				result = append(result, review.Item{Key: row.Key, Action: review.Skip, Summary: op.Name + " already has the reviewed delivery settings."})
+				result = append(result, review.Item{Key: row.Key, Action: review.Skip, Summary: op.Name + " already has the reviewed delivery settings.", Details: row.Details})
 				continue
 			}
 			summary = row.Summary
@@ -333,6 +333,7 @@ func planActivation(u identity, dst targetInventory, rows []review.Item, mapped 
 		if err != nil {
 			return nil, err
 		}
+		item.Details = row.Details
 		result = append(result, item)
 		prior[op.Event] = append(prior[op.Event], item.Key)
 	}

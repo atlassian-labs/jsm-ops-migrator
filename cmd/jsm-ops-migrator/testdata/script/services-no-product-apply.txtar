@@ -1,0 +1,66 @@
+# A site that answers, at apply's pre-flight check, that its plan has no
+# services: a plan with a call for services is not applied, and nothing is
+# written. The plan stays to apply once the site has services again.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=premium
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+exec jsm-ops-migrator plan
+stdout 'Services API +ok +available'
+grep '`services/PSVC1` create' $W/plans/v1/plan.md
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+
+# The stated plan is still the paid one: only the site says otherwise.
+env TEST_SERVICES_FAULT=not-in-plan
+! exec jsm-ops-migrator apply --version 1
+stdout 'JSM plan +ok +premium, as stated'
+stdout 'Services API +warning +the site answered that its plan has no services'
+stderr 'It has calls for services, and the site answered that its plan has no services'
+stderr 'Apply it once the site has services again'
+stderr 'If the site is on JSM Free, a plan made with --jsm-plan free lists each service to create by hand'
+! stdout 'items done'
+! stdout 'canary'
+! stderr 'canary'
+! exists $W/runs
+! exists $W/plans/v1/confirmation.md
+! grep 'Checkout API' site.json
+
+# Nothing was used up: the same plan is applied once the site answers
+# again.
+env TEST_SERVICES_FAULT=
+exec jsm-ops-migrator apply --version 1
+stdout 'Services API +ok +available'
+stdout 'of plan v1: 13 of 13 items done'
+exists $W/runs
+exists $W/plans/v1/confirmation.md
+grep '"name":"Checkout API"' site.json
+
+# A plan that has no call for services is applied whatever the site
+# answers about them.
+exec jsm-ops-migrator plan
+stdout 'Plan v2: 0 calls[.]'
+stdout 'services: 2 map, 3 skip'
+cp $W/plans/v2/mapping.csv reviewed2.csv
+review-all reviewed2.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed2.csv
+replace-text $W/plans/v2/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+env TEST_SERVICES_FAULT=not-in-plan
+exec jsm-ops-migrator apply --version 2
+stdout 'Services API +warning +the site answered that its plan has no services'
+stdout 'of plan v2: 13 of 13 items done'
+
+! stdout 'canary'
+! stderr 'canary'

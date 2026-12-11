@@ -62,7 +62,11 @@ A site under `.jira-dev.com` is an Atlassian staging site, so its JSM
 Operations and Admin calls go to `api.stg.atlassian.com`.
 The contacts preview reads contacts and notification rules on behalf of each
 mapped user and reports any access failures. General preflight still reports
-the availability placeholders for services, user notifications and global escalations.
+the availability placeholders for user notifications and global escalations.
+For services it makes the two reads the services step needs through the
+site's GraphQL API, and on a site stated as JSM Free it says that JSM Free
+has no services. A plan of the contacts runs no services step, so the check
+is not made for one.
 
 ## Rules
 
@@ -74,8 +78,9 @@ the availability placeholders for services, user notifications and global escala
    retries, limits and redaction. Code that reads PagerDuty data defines its
    own paths and types and reads them with `pd.Client.Get` and `pd.List`.
    Code that calls the Atlassian APIs does the same through `jsm/ops`,
-   `jsm/teams`, `jsm/admin` and `jsm/jira`, which add each API's path prefix,
-   paging and, for the Teams API, the siteId.
+   `jsm/teams`, `jsm/admin`, `jsm/jira` and `jsm/graphql`, which add each
+   API's path prefix, paging and, for the Teams API, the siteId. For the
+   GraphQL API it writes the documents it sends.
 3. **Secrets.** Credentials are `credentials.Secret` values, which print as
    `[redacted]`. They live only in the OS keychain, environment variables or
    the encrypted credentials file, and are never taken as flag values.

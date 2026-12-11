@@ -32,6 +32,11 @@ type FakeAPIs struct {
 	APIErr  error
 	Orgs    []preflight.Org
 	OrgsErr error
+	// ScopedOrgs are organizations the key can read by ID but that its list
+	// leaves out, as the Admin API does for a key created with scopes.
+	ScopedOrgs []preflight.Org
+	// OrgErr makes the read of one organization by ID fail.
+	OrgErr error
 	// Members maps an organization to the emails of its accounts.
 	Members map[string][]string
 	FindErr error
@@ -122,7 +127,7 @@ func (c fakeClients) CheckAccess(_ context.Context, cloudID string) error {
 	return c.f.AccessErr
 }
 
-func (c fakeClients) HasAPI(_ context.Context, cloudID string, api preflight.API) (bool, error) {
+func (c fakeClients) HasAPI(_ context.Context, cloudID, _ string, api preflight.API) (bool, error) {
 	c.f.record("api " + string(api) + " " + cloudID)
 	if !c.atlassianOK() {
 		return false, fmt.Errorf("401: %w", httperr.ErrUnauthorized)
@@ -142,6 +147,22 @@ func (c fakeClients) Orgs(context.Context) ([]preflight.Org, error) {
 		return nil, c.f.OrgsErr
 	}
 	return c.f.Orgs, nil
+}
+
+func (c fakeClients) Org(_ context.Context, orgID string) (preflight.Org, error) {
+	c.f.record("admin org " + orgID)
+	if !accepted(c.f.OrgAPIKey, c.creds.OrgAPIKey.Reveal()) {
+		return preflight.Org{}, fmt.Errorf("GET /admin/v1/orgs/%s: 401: %w", orgID, httperr.ErrUnauthorized)
+	}
+	if c.f.OrgErr != nil {
+		return preflight.Org{}, c.f.OrgErr
+	}
+	for _, o := range append(append([]preflight.Org(nil), c.f.Orgs...), c.f.ScopedOrgs...) {
+		if o.ID == orgID {
+			return o, nil
+		}
+	}
+	return preflight.Org{}, fmt.Errorf("GET /admin/v1/orgs/%s: 404: %w", orgID, httperr.ErrNotFound)
 }
 
 func (c fakeClients) FindUser(_ context.Context, orgID string, email credentials.Sensitive) (preflight.Account, error) {

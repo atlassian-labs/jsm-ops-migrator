@@ -135,7 +135,7 @@ func (e *Engine) planRead(ctx context.Context, v *PlanVersion) (*discover.Snapsh
 	if err := e.checkSteps(); err != nil {
 		return nil, err
 	}
-	if err := e.checkKnownSteps(v, "run plan again"); err != nil {
+	if err := e.checkKnownSteps(v, "run plan again", nil); err != nil {
 		return nil, err
 	}
 	original, err := discover.Open(ctx, e.Store, v.JSMRead)
@@ -148,7 +148,14 @@ func (e *Engine) planRead(ctx context.Context, v *PlanVersion) (*discover.Snapsh
 	return original, nil
 }
 
-func (e *Engine) checkKnownSteps(v *PlanVersion, then string) error {
+// checkKnownSteps refuses a plan with a call of a step this build does not
+// have, and one with a call that its step refuses under the settings of
+// this command (CheckItemConfig). hasResult names the items of a run that
+// is resumed for which the step is not called again, so that the settings
+// have no say about them; it is nil where no journal names them, for a plan
+// that has no run and for a run whose journal cannot be read, and the step
+// is then asked about every call.
+func (e *Engine) checkKnownSteps(v *PlanVersion, then string, hasResult func(key string) bool) error {
 	for _, it := range v.Plan.Items {
 		if !it.Action.Calls() {
 			continue
@@ -156,6 +163,9 @@ func (e *Engine) checkKnownSteps(v *PlanVersion, then string) error {
 		step := e.step(it.Step())
 		if step == nil {
 			return fmt.Errorf("%w: %s; %s", ErrUnknownStep, review.Quote(it.Step()), then)
+		}
+		if hasResult != nil && hasResult(it.Key) {
+			continue
 		}
 		if checker, ok := step.(interface{ CheckItemConfig(review.Item) error }); ok {
 			if err := checker.CheckItemConfig(it); err != nil {

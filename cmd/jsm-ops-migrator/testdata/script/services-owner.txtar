@@ -1,0 +1,104 @@
+# A service whose PagerDuty team the teams step migrates gets that team as
+# its owner: in the plan after the run that migrated the team.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_TEAMS=planned
+env TEST_SERVICES=1
+env TEST_SERVICES_EXTRA=owned
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# The plan that creates the team leaves the team's service out.
+exec jsm-ops-migrator plan
+grep '`teams/T1` create: Create the Atlassian team "Platform"' $W/plans/v1/plan.md
+grep '`teams/T1/operations` create' $W/plans/v1/plan.md
+grep '`services/PSVC6` skip: "Gateway" is left out for now: its owner team is not migrated yet' $W/plans/v1/plan.md
+grep 'services/PSVC6/owner_team_not_migrated' $W/plans/v1/risk-queue.md
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
+env TEST_ACCESS_PHASE=invite
+! exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "interrupted"'
+env TEST_ACCESS_PHASE=ready
+exec jsm-ops-migrator resume --output json
+stdout '"state": "completed"'
+
+# A plan that reads only PagerDuty now is built from the JSM read made
+# before that run, which cannot say whether the team has Operations by now.
+# The plan asks for a new JSM read, not for Operations the team has.
+env TEST_TEAMS=created
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=
+! exec jsm-ops-migrator plan --only pagerduty
+stdout 'Using the JSM read of '
+grep '`services/PSVC6` skip: "Gateway" is left out for now: the JSM read is older than the run that linked its owner team' $W/plans/v2/plan.md
+grep 'services/PSVC6/owner_team_read_older_than_link.: The service.s owner, team "Platform" .T1., is JSM team "uuid-platform", which an earlier run linked after the JSM read this plan uses was made' $W/plans/v2/risk-queue.md
+grep 'Run plan again without --only, or with --only jsm, so that JSM is read again' $W/plans/v2/risk-queue.md
+! grep 'owner_team_without_operations' $W/plans/v2/risk-queue.md
+
+# The next plan that reads JSM finds the team by its link and with
+# Operations, so it creates the service with the team as its responders and
+# then as its owner.
+exec jsm-ops-migrator plan
+grep '`services/PSVC6` create: Create the JSM service "Gateway" as a Software Service of Tier 3, with team "Platform" .T1. as its responders' $W/plans/v3/plan.md
+grep '`services/owner/PSVC6` create: Make team "Platform" .T1. the owner team of the JSM service "Gateway"' $W/plans/v3/plan.md
+grep 'After `services/PSVC6`' $W/plans/v3/plan.md
+! grep 'services/PSVC6/owner_team' $W/plans/v3/risk-queue.md
+cp $W/plans/v3/mapping.csv reviewed2.csv
+review-all reviewed2.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed2.csv
+replace-text $W/plans/v3/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
+# The site refuses the owner, so the run deletes the service it just made:
+# a service is not left half made.
+env TEST_SERVICES_FAULT=refuse-owner
+! exec jsm-ops-migrator apply --version 3
+stdout 'of plan v3: 16 of 17 items done; 1 failed'
+stdout 'warning +services/owner/PSVC6/call_failed +The create call failed'
+stdout 'information +services/owner/PSVC6/rolled_back +The owner team could not be set, so the JSM service was deleted[.] A new plan plans it again[.]'
+! grep 'Gateway' site.json
+env TEST_SERVICES_FAULT=
+
+# The link the run recorded is to a service the site no longer has, and the
+# plan says so where it plans the service again.
+exec jsm-ops-migrator plan
+grep '`services/PSVC6` create: Create the JSM service "Gateway"' $W/plans/v4/plan.md
+grep '`services/owner/PSVC6` create' $W/plans/v4/plan.md
+grep 'services/PSVC6/linked_service_gone' $W/plans/v4/risk-queue.md
+cp $W/plans/v4/mapping.csv reviewed3.csv
+review-all reviewed3.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed3.csv
+replace-text $W/plans/v4/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
+exec jsm-ops-migrator apply --version 4
+stdout 'of plan v4: 17 of 17 items done'
+grep '"name":"Gateway","owner":"ari:cloud:opsgenie:cloud-1:team/ops-uuid-platform"' site.json
+
+# The plan after that has no call left for the service.
+exec jsm-ops-migrator plan
+grep '`services/PSVC6` map .*: "Gateway" is already migrated' $W/plans/v5/plan.md
+! grep 'services/owner/PSVC6' $W/plans/v5/plan.md
+
+# Someone removes the owner in JSM. The service is one a run created, so the
+# next plan sets its owner again, after a look at the service as it is now.
+replace-text site.json ',"owner":"ari:cloud:opsgenie:cloud-1:team/ops-uuid-platform"' ''
+exec jsm-ops-migrator plan
+grep '`services/owner/PSVC6` create: Make team "Platform" .T1. the owner team of the JSM service "Gateway", which an earlier run created and which has no owner team now' $W/plans/v6/plan.md
+cp $W/plans/v6/mapping.csv reviewed4.csv
+review-all reviewed4.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed4.csv
+replace-text $W/plans/v6/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
+exec jsm-ops-migrator apply --version 6
+stdout 'of plan v6: 17 of 17 items done'
+grep '"name":"Gateway","owner":"ari:cloud:opsgenie:cloud-1:team/ops-uuid-platform"' site.json
+
+! stdout 'canary'
+! stderr 'canary'

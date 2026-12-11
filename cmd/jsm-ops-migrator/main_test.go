@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rogpeppe/go-internal/testscript"
 
@@ -38,6 +39,12 @@ const (
 	pagerDutyRegionEnv = "JSM_OPS_MIGRATOR_TEST_PAGERDUTY_REGION"
 )
 
+// scopedOrgKeyEnv, set to "1", makes the fake organization answer the org API
+// key as one created with scopes: its list of organizations is empty, and
+// org-1 is still read by its ID. Set to "list-denied", the list is refused
+// with a 403 instead.
+const scopedOrgKeyEnv = "JSM_OPS_MIGRATOR_TEST_SCOPED_ORG_KEY"
+
 // The scripts in testdata/script run the real binary: run is registered as
 // the jsm-ops-migrator command, so each script starts it as a separate process.
 func TestMain(m *testing.M) {
@@ -54,6 +61,10 @@ func TestMain(m *testing.M) {
 		os.Exit(run(kc, base))
 	}})
 }
+
+// siteClock is the fake site's clock, for a test that runs the commands in
+// its own process with a clock of its own; nil means time.Now.
+var siteClock func() time.Time
 
 // healthyAPIs is the clients factory for fakeAPIsEnv=healthy: the binary's
 // real clients, reaching a fake PagerDuty account and a fake Atlassian site
@@ -92,8 +103,9 @@ func healthyAPIs() httpx.Config {
 	site := jsmfake.New(stderrT{}, jsmfake.Account{
 		Site: "acme.atlassian.net", CloudID: "cloud-1", OrgID: "org-1",
 		Email: "operator@example.com", Token: "atl-canary-0123456789", OrgKey: "org-canary-0123456789",
+		Now: siteClock,
 	})
-	site.Answer(http.MethodGet, site.OpsPath("/v1/teams"), http.StatusOK, []any{})
+	configureTeamsFake(account, site)
 	roles := []string{"atlassian/org-admin"}
 	if os.Getenv("JSM_OPS_MIGRATOR_TEST_NON_ADMIN") == "1" {
 		roles = nil
@@ -103,8 +115,16 @@ func healthyAPIs() httpx.Config {
 		caller = "different-account"
 	}
 	site.Answer(http.MethodGet, "/ex/jira/cloud-1"+site.JiraPath("/myself"), http.StatusOK, map[string]string{"accountId": caller})
-	site.List(http.MethodGet, site.AdminPath("/v1/orgs"), "data",
-		[]any{map[string]any{"id": "org-1", "type": "orgs", "attributes": map[string]any{"name": "Acme"}}})
+	org := map[string]any{"id": "org-1", "type": "orgs", "attributes": map[string]any{"name": "Acme"}}
+	listed := []any{org}
+	if os.Getenv(scopedOrgKeyEnv) == "1" {
+		listed = []any{}
+	}
+	site.List(http.MethodGet, site.AdminPath("/v1/orgs"), "data", listed)
+	if os.Getenv(scopedOrgKeyEnv) == "list-denied" {
+		site.Answer(http.MethodGet, site.AdminPath("/v1/orgs"), http.StatusForbidden, map[string]any{"code": 403, "message": "Forbidden"})
+	}
+	site.Answer(http.MethodGet, site.AdminPath("/v1/orgs/org-1"), http.StatusOK, map[string]any{"data": org})
 	otherSiteID := "other-site"
 	if os.Getenv("TEST_ACCESS_PHASE") == "changed" {
 		otherSiteID = "replacement-account"
@@ -129,6 +149,7 @@ func healthyAPIs() httpx.Config {
 	}
 
 	configureAccessFake(site)
+	var previewServices []any
 	if os.Getenv("TEST_CONTACT_PREVIEW") == "1" {
 		// Only P2 was approved in the identity run. Reading any other user's
 		// contact settings gets a 404 from the fake.
@@ -141,7 +162,7 @@ func healthyAPIs() httpx.Config {
 		for _, resource := range []string{"notification_rules", "oncall_handoff_notification_rules", "status_update_notification_rules"} {
 			account.Answer("/users/P2/"+resource, map[string]any{resource: []any{}})
 		}
-		account.List("/services", "services", []any{map[string]any{"id": "S1", "incident_urgency_rule": map[string]string{"type": "constant", "urgency": "low"}}})
+		previewServices = []any{map[string]any{"id": "S1", "incident_urgency_rule": map[string]string{"type": "constant", "urgency": "low"}}}
 		site.Answer(http.MethodGet, site.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": []any{}})
 		if os.Getenv("TEST_NOTIFICATION_RULES") == "1" {
 			account.Answer("/users/P2/notification_rules", map[string]any{"notification_rules": []any{
@@ -170,6 +191,7 @@ func healthyAPIs() httpx.Config {
 				map[string]any{"id": "JSMCS", "method": "sms", "to": "1-" + digits, "status": map[string]bool{"enabled": true}}}})
 		}
 	}
+	configureServicesFake(account, site, previewServices)
 	base := account.Config("")
 	base.Transport = byHost{pagerDuty: account.Transport(), atlassian: site.Transport()}
 	return base

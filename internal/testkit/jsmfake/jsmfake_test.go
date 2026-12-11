@@ -122,3 +122,145 @@ func TestAnotherHostFailsTheTest(t *testing.T) {
 		t.Fatalf("status %d, reports %q", resp.StatusCode, rec.errs)
 	}
 }
+
+// graphQL sends one document to the fake's GraphQL API and returns the
+// answer's data and errors.
+func graphQL(t *testing.T, f *jsmfake.Fake, doc string, vars map[string]any) (data map[string]any, errs []any) {
+	t.Helper()
+	var answer struct {
+		Data   map[string]any `json:"data"`
+		Errors []any          `json:"errors"`
+	}
+	_, err := f.Client().DoJSON(context.Background(), httpx.Request{
+		Family: httpx.Site, Site: "acme.atlassian.net", Method: httpx.MethodPost, Path: jsmfake.GraphQLPath,
+		Body: map[string]any{"query": doc, "variables": vars}, Idempotent: true,
+	}, &answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer.Data, answer.Errors
+}
+
+func TestTheGraphQLAPIAnswersByRootField(t *testing.T) {
+	f := jsmfake.New(t, account())
+	var got []jsmfake.GraphQLRequest
+	answer := func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		got = append(got, r)
+		return jsmfake.GraphQLAnswer{Data: map[string]any{"id": r.Field}}
+	}
+	f.GraphQL("devOpsService", answer)
+	f.GraphQL("createDevOpsService", answer)
+
+	data, errs := graphQL(t, f, `query One($id: ID!, $skip: Boolean = false) @someDirective(reason: "a ) in a string") {
+		renamed: devOpsService(id: $id) @include(if: true) { id properties(keys: ["a}b"]) }
+	}`, map[string]any{"id": "service-1"})
+	// The answer is keyed by the alias, and found by the field's own name.
+	if errs != nil || fmt.Sprint(data) != "map[renamed:map[id:devOpsService]]" {
+		t.Errorf("a query: %v, %v", data, errs)
+	}
+	data, errs = graphQL(t, f, `mutation Create($input: CreateDevOpsServiceInput!) { createDevOpsService(input: $input) { success } }`, nil)
+	if errs != nil || fmt.Sprint(data) != "map[createDevOpsService:map[id:createDevOpsService]]" {
+		t.Errorf("a mutation: %v, %v", data, errs)
+	}
+	if len(got) != 2 || got[0].Name != "One" || got[0].Mutation || got[0].Variables["id"] != "service-1" ||
+		got[1].Name != "Create" || !got[1].Mutation {
+		t.Errorf("the answers were asked %+v", got)
+	}
+
+	// The gateway reports a field it does not have among the errors of a 200.
+	data, errs = graphQL(t, f, `query Other { devOpsServices(cloudId: "cloud-1") { nodes { id } } }`, nil)
+	if data != nil || len(errs) != 1 || !strings.Contains(fmt.Sprint(errs[0]), "devOpsServices") {
+		t.Errorf("a field no test registered: %v, %v", data, errs)
+	}
+}
+
+func TestAnOperationWithoutANameGetsTheGatewaysWarning(t *testing.T) {
+	f := jsmfake.New(t, account())
+	f.GraphQL("devOpsService", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: map[string]any{"id": "service-1"}}
+	})
+	for _, doc := range []string{`{ devOpsService(id: "service-1") { id } }`, `query { devOpsService(id: "service-1") { id } }`} {
+		data, errs := graphQL(t, f, doc, nil)
+		if data == nil || len(errs) != 1 || !strings.Contains(fmt.Sprint(errs[0]), "BadOperationNameException") {
+			t.Errorf("%s: %v, %v", doc, data, errs)
+		}
+	}
+}
+
+func TestADocumentTheGraphQLFakeCannotReadFailsTheTest(t *testing.T) {
+	for _, doc := range []string{
+		`query Two { devOpsService(id: "a") { id } devOpsServices(cloudId: "c") { nodes { id } } }`,
+		`query Open { devOpsService(id: "a") { id }`,
+		`subscription Watch { devOpsService(id: "a") { id } }`,
+		`query Nothing { }`,
+	} {
+		rec := &recorder{}
+		f := jsmfake.New(rec, account())
+		f.GraphQL("devOpsService", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer { return jsmfake.GraphQLAnswer{} })
+		if _, errs := graphQL(t, f, doc, nil); len(errs) != 1 || len(rec.errs) != 1 {
+			t.Errorf("%s: answered %v and reported %q", doc, errs, rec.errs)
+		}
+	}
+}
+
+func TestAConnectionPagesByCursorAndCutsThePageToItsOwnSize(t *testing.T) {
+	rec := &recorder{}
+	f := jsmfake.New(rec, account())
+	items := make([]any, 130)
+	for i := range items {
+		items[i] = map[string]any{"id": fmt.Sprintf("team-%03d", i)}
+	}
+	page := func(vars map[string]any) (ids []string, hasNext bool, end any, total float64) {
+		raw, err := json.Marshal(f.Connection(jsmfake.GraphQLRequest{Field: "teams", Variables: vars}, items))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var conn struct {
+			TotalCount float64
+			PageInfo   struct {
+				HasNextPage bool
+				EndCursor   any
+			}
+			Edges []struct {
+				Cursor string
+				Node   struct{ ID string }
+			}
+			Nodes []struct{ ID string }
+		}
+		if err := json.Unmarshal(raw, &conn); err != nil {
+			t.Fatal(err)
+		}
+		for i, e := range conn.Edges {
+			if conn.Nodes[i].ID != e.Node.ID {
+				t.Errorf("node %d is %s, but its edge holds %s", i, conn.Nodes[i].ID, e.Node.ID)
+			}
+			ids = append(ids, e.Node.ID)
+		}
+		if n := len(conn.Edges); n > 0 && conn.Edges[n-1].Cursor != conn.PageInfo.EndCursor {
+			t.Errorf("the last edge's cursor is %s, the end cursor %v", conn.Edges[n-1].Cursor, conn.PageInfo.EndCursor)
+		}
+		return ids, conn.PageInfo.HasNextPage, conn.PageInfo.EndCursor, conn.TotalCount
+	}
+
+	ids, hasNext, end, total := page(map[string]any{})
+	if len(ids) != 10 || !hasNext || total != 130 {
+		t.Errorf("without a size: %d items, more %v, total %v", len(ids), hasNext, total)
+	}
+	ids, hasNext, end, _ = page(map[string]any{"first": float64(500), "after": end})
+	if len(ids) != 100 || ids[0] != "team-010" || !hasNext {
+		t.Errorf("a page of 500: %d items from %s, more %v", len(ids), ids[0], hasNext)
+	}
+	ids, hasNext, end, _ = page(map[string]any{"first": float64(100), "after": end})
+	if len(ids) != 20 || ids[19] != "team-129" || hasNext {
+		t.Errorf("the last page: %d items, more %v", len(ids), hasNext)
+	}
+	if ids, hasNext, end, _ = page(map[string]any{"first": float64(100), "after": end}); len(ids) != 0 || hasNext || end != nil {
+		t.Errorf("past the end: %d items, more %v, end cursor %v", len(ids), hasNext, end)
+	}
+	if len(rec.errs) != 0 {
+		t.Fatalf("the fake reported %q", rec.errs)
+	}
+	if ids, _, _, _ = page(map[string]any{"after": "not-a-cursor"}); len(ids) != 0 || len(rec.errs) != 1 {
+		t.Errorf("a cursor of another list: %d items, reported %q", len(ids), rec.errs)
+	}
+}
