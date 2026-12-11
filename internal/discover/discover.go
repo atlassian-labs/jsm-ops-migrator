@@ -65,6 +65,8 @@ type objectKey struct{ kind, id string }
 // Writer collects what one step reads from one side. Nothing is saved until
 // the step's Read returns.
 type Writer struct {
+	// StartedAt is shared by all readers in this snapshot.
+	StartedAt time.Time
 	// PagerDuty is the source snapshot available for a JSM read that needs
 	// source identifiers, such as exact email searches.
 	PagerDuty *Snapshot
@@ -315,6 +317,7 @@ func ReadWatched(ctx context.Context, st *store.Store, side review.Side, account
 	}
 	for i, r := range readers {
 		w := newWriter(r.Name())
+		w.StartedAt = s.at
 		w.PagerDuty = source
 		at := Progress{Side: side, Step: r.Name(), Index: i + 1, Steps: len(readers)}
 		if watch != nil {

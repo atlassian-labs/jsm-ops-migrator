@@ -29,6 +29,34 @@ func text(s string) string { return markdownEscaper.Replace(messages.Clean(s)) }
 
 func code(s string) string { return "`" + messages.OneLine(s) + "`" }
 
+const SchedulePreviewFile = "schedule-preview.md"
+
+// SchedulePreview is evidence from the latest source read, independent of
+// the immutable plan a mapping approval signs.
+type SchedulePreview struct {
+	ID      string
+	Details []string
+}
+
+func RenderSchedulePreviews(read Read, rows []SchedulePreview) []byte {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Layer-based schedule previews\n\nPagerDuty discovery started at %s.\n\n", stamp(read.At))
+	if !read.Complete {
+		b.WriteString("The PagerDuty read was incomplete. See the plan's risk queue.\n\n")
+	}
+	if len(rows) == 0 {
+		b.WriteString("No layer-based schedules were available to preview.\n")
+	}
+	for _, row := range rows {
+		fmt.Fprintf(&b, "## %s\n\n", code(row.ID))
+		for _, line := range row.Details {
+			fmt.Fprintf(&b, "- %s\n", text(line))
+		}
+		b.WriteString("\n")
+	}
+	return []byte(b.String())
+}
+
 func count(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
