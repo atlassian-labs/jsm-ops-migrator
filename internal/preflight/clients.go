@@ -41,9 +41,10 @@ type Atlassian interface {
 	CheckAccess(ctx context.Context, cloudID string) error
 	// CurrentAccountID identifies the authenticated Jira user for a named approval.
 	CurrentAccountID(ctx context.Context, cloudID, site string) (string, error)
-	// HasAPI reports whether the site has one of the public APIs that are
-	// still being built.
-	HasAPI(ctx context.Context, cloudID string, api API) (bool, error)
+	// HasAPI reports whether the site has one of the public APIs the steps
+	// need and the CLI cannot take for granted. site is the site's host,
+	// for an API that is called on the site itself.
+	HasAPI(ctx context.Context, cloudID, site string, api API) (bool, error)
 }
 
 // Admin is the Atlassian Admin API, called with the org API key.
@@ -84,12 +85,15 @@ type Account struct {
 	ActiveOrgAdmin bool   `json:"active_org_admin,omitempty"`
 }
 
-// API names one of the public JSM APIs that are still being built. The
-// steps that need one decide what to do when a site does not have it.
+// API names one of the public APIs a step needs and a site may not offer:
+// the ones that are still being built, and the one for services, which only
+// some API tokens may call. The steps that need one decide what to do when
+// a site does not have it.
 type API string
 
 const (
-	// ServicesAPI creates services.
+	// ServicesAPI reads and creates services, through the site's GraphQL
+	// API.
 	ServicesAPI API = "services"
 	// UserNotificationsAPI lets an admin set other users' contacts and
 	// notification rules.
@@ -124,9 +128,11 @@ func (p placeholder) AccountHost(context.Context) (string, error)        { retur
 func (p placeholder) Abilities(context.Context) ([]string, error)        { return nil, p.err() }
 func (p placeholder) TenantInfo(context.Context, string) (Tenant, error) { return Tenant{}, p.err() }
 func (p placeholder) CheckAccess(context.Context, string) error          { return p.err() }
-func (p placeholder) HasAPI(context.Context, string, API) (bool, error)  { return false, p.err() }
-func (p placeholder) Orgs(context.Context) ([]Org, error)                { return nil, p.err() }
-func (p placeholder) Org(context.Context, string) (Org, error)           { return Org{}, p.err() }
+func (p placeholder) HasAPI(context.Context, string, string, API) (bool, error) {
+	return false, p.err()
+}
+func (p placeholder) Orgs(context.Context) ([]Org, error)      { return nil, p.err() }
+func (p placeholder) Org(context.Context, string) (Org, error) { return Org{}, p.err() }
 func (p placeholder) FindUser(context.Context, string, credentials.Sensitive) (Account, error) {
 	return Account{}, p.err()
 }

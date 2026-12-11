@@ -1244,6 +1244,74 @@ func TestAPlanVersionKeepsWhatItWasMadeWith(t *testing.T) {
 	}
 }
 
+// The choices about services a plan was made with are kept with its
+// settings, sealed as they are. A version that recorded none is told apart
+// from one that recorded them as empty: the first is what a build before
+// the choices were recorded wrote, to the letter, and reads back without
+// them.
+func TestAPlanVersionKeepsTheServiceChoicesItWasMadeWith(t *testing.T) {
+	ctx := context.Background()
+	w := newWorkspace(t)
+	s := newStep("teams", &remote{objects: map[string]int{}})
+	s.plan = teamsPlan("T1", "T2")
+	e := w.engine(s)
+	record := func(version int) string {
+		t.Helper()
+		var column []byte
+		if err := w.st.DB().QueryRowContext(ctx, `SELECT made_with FROM plan_versions WHERE version = ?`, version).Scan(&column); err != nil {
+			t.Fatal(err)
+		}
+		data, err := w.st.Cipher().Open(store.FieldRef{Table: "plan_versions", Item: fmt.Sprintf("v%d", version), Column: "made_with"}, column)
+		if err != nil {
+			t.Fatalf("the record of v%d is not sealed for it: %v", version, err)
+		}
+		return string(data)
+	}
+
+	e.Settings = &run.PlanSettings{UserProvisioning: "scim"}
+	if none := w.plan(e).Version; none.MadeWith == nil || none.MadeWith.Services != nil {
+		t.Fatalf("settings without the choices: %+v", none.MadeWith)
+	}
+	if got, want := record(1), `{"user_provisioning":"scim","include_stakeholders":"","only":"","kind":""}`; got != want {
+		t.Errorf("the record without the choices is %s, want %s", got, want)
+	}
+	if kept, err := e.Version(ctx, 1); err != nil || kept.MadeWith == nil || kept.MadeWith.Services != nil {
+		t.Errorf("v1 read back: %+v, %v", kept.MadeWith, err)
+	}
+
+	// Recorded as empty: the version has choices, and each is empty.
+	e.Settings = &run.PlanSettings{UserProvisioning: "scim", Services: &run.ServiceChoices{}}
+	if empty := w.plan(e); !empty.Unchanged || empty.Version.MadeWith.Services == nil || *empty.Version.MadeWith.Services != (run.ServiceChoices{}) {
+		t.Fatalf("settings with empty choices: %+v", empty.Version.MadeWith)
+	}
+	if kept, err := e.Version(ctx, 1); err != nil || kept.MadeWith.Services == nil || *kept.MadeWith.Services != (run.ServiceChoices{}) {
+		t.Errorf("v1 read back with empty choices: %+v, %v", kept.MadeWith, err)
+	}
+
+	// A new version keeps each of the four as it was given.
+	s.plan = teamsPlan("T1", "T2", "T3")
+	with := run.ServiceChoices{Owners: "PSVC5=PT2", Exclude: "PSVC1", Defer: "PSVC7,PSVC8", Create: "PSVC4"}
+	e.Settings = &run.PlanSettings{Services: &with}
+	if next := w.plan(e); next.Unchanged || next.Version.Version != 2 || next.Version.MadeWith.Services == nil || *next.Version.MadeWith.Services != with {
+		t.Fatalf("a new version: %+v, %+v", next, next.Version.MadeWith)
+	}
+	if kept, err := e.Version(ctx, 2); err != nil || kept.MadeWith.Services == nil || *kept.MadeWith.Services != with {
+		t.Errorf("v2 read back: %+v, %v", kept.MadeWith, err)
+	}
+	if got, want := record(2), `{"user_provisioning":"","include_stakeholders":"","only":"","kind":"",`+
+		`"services":{"owners":"PSVC5=PT2","exclude":"PSVC1","defer":"PSVC7,PSVC8","create":"PSVC4"}}`; got != want {
+		t.Errorf("the record of v2 is %s, want %s", got, want)
+	}
+	// Every choice names a service, so its ID is what to look for: a
+	// shorter text, as a team's ID is, turns up in sealed bytes by chance
+	// often enough to fail a run now and then.
+	var column []byte
+	if err := w.st.DB().QueryRowContext(ctx, `SELECT made_with FROM plan_versions WHERE version = 2`).Scan(&column); err != nil ||
+		len(column) == 0 || bytes.Contains(column, []byte("PSVC")) {
+		t.Errorf("the column of v2 holds the choices in clear: %v, %q", err, column)
+	}
+}
+
 // A step that would change or remove an object a link names must know that a
 // run made it: a map links an object someone else made, which is to stay as
 // it is.

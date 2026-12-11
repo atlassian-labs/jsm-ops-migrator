@@ -112,6 +112,16 @@ type reviewSession struct {
 	// form is what the form for a new plan started from: what this run
 	// would plan with, from config.yaml, the environment and the flags.
 	form tui.PlanOptions
+	// choices are the operator's choices about services that a plan made
+	// from the form is given, which the form has no field for: the ones
+	// the plan on screen recorded, with a flag of this run before them.
+	// They are nil for a version that recorded none, and the new plan then
+	// takes them as any plan does.
+	choices *engine.ServiceChoices
+	// built says the steps of a migration were built with the settings of
+	// this run, so every choice among them is one the services step can
+	// read.
+	built bool
 }
 
 // failure is why a save from the screen did not record what the operator
@@ -235,9 +245,19 @@ func stakeholderIDs(list string) string {
 // comes before the record. A version made before plans recorded it has no
 // such record: the form then starts from the settings of this run, and
 // says so.
-func (s *reviewSession) planOptions() (tui.PlanOptions, string) {
+//
+// The choices about services are repeated by the same rule, and kept in the
+// session: the form has no field for them, and the plan made from it is
+// given them all the same. A version that recorded its settings without
+// them, as a contact plan does and a build from before they were recorded
+// did, leaves them to the new plan. What the form says of them goes by
+// what config.yaml holds by now, so a file that cannot be read is an
+// error: a form without that note would pass for the form of a workspace
+// that sets nothing else.
+func (s *reviewSession) planOptions() (tui.PlanOptions, string, error) {
 	var notes []string
 	var o tui.PlanOptions
+	s.choices = nil
 	if made := s.v.MadeWith; made != nil {
 		o = tui.PlanOptions{Provisioning: made.UserProvisioning, Stakeholders: stakeholderIDs(made.IncludeStakeholders), Only: made.Only, Kind: made.Kind}
 		// A flag of this run is what the operator says now, for this run:
@@ -249,6 +269,23 @@ func (s *reviewSession) planOptions() (tui.PlanOptions, string) {
 		}
 		if s.env.flagged["include_stakeholders"] {
 			o.Stakeholders = stakeholderIDs(s.env.Config.IncludeStakeholders)
+		}
+		if made.Services != nil {
+			workspace, err := workspaceChoices(s.env.Workspace)
+			if err != nil {
+				return o, "", err
+			}
+			var elsewhere []string
+			s.choices, elsewhere = repeatedChoices(*made.Services, serviceChoices(s.env.Config), workspace, s.env.flagged)
+			if len(elsewhere) > 0 {
+				verb, values := "is", "another value"
+				if len(elsewhere) > 1 {
+					verb, values = "are", "other values"
+				}
+				notes = append(notes, fmt.Sprintf("%s %s set in config.yaml or the environment to %s than %s was made with: "+
+					"the plan made here repeats what %s was made with, and '%s' uses what is set there.",
+					joinWords(elsewhere), verb, values, planName(s.v), planName(s.v), s.env.command("plan")))
+			}
 		}
 	} else {
 		o = tui.PlanOptions{Provisioning: s.env.Config.UserProvisioning, Stakeholders: stakeholderIDs(s.env.Config.IncludeStakeholders)}
@@ -284,7 +321,48 @@ func (s *reviewSession) planOptions() (tui.PlanOptions, string) {
 		notes = append(notes, fmt.Sprintf("%s %s set in the environment, which wins over config.yaml: the plan made here uses what the form says, "+
 			"and commands typed later use the environment.", joinWords(set), verb))
 	}
-	return o, strings.Join(notes, "\n")
+	return o, strings.Join(notes, "\n"), nil
+}
+
+// unreadChoices are the keys of the choices the form names without their
+// entries: the ones a flag of this run sets, where the steps of a migration
+// cannot be built with the settings of this run. The services step refuses
+// an entry it cannot read, among them a name that looks like it holds a
+// phone number or a credential, and its error does not repeat what it
+// refused. The form must not either. Such a flag still comes before the
+// record: the plan made from the form stops at it and says why, as a plan
+// that is typed with it does. A recorded choice needs no check: the plan
+// that recorded it built its steps with it.
+func (s *reviewSession) unreadChoices(ctx context.Context) map[string]bool {
+	if s.choices == nil {
+		return nil
+	}
+	flagged := map[string]bool{}
+	for _, c := range choiceSettings(s.choices) {
+		if s.env.flagged[c.key] {
+			flagged[c.key] = true
+		}
+	}
+	if len(flagged) == 0 || s.settingsRead(ctx) {
+		return nil
+	}
+	return flagged
+}
+
+// settingsRead reports whether the steps of a migration can be built with
+// the settings of this run. A review of a plan that nothing can be decided
+// for has not built them, so they are built here, for this answer alone.
+// Without the credentials they cannot be built, and the settings then
+// count as not read: nothing has checked them.
+func (s *reviewSession) settingsRead(ctx context.Context) bool {
+	if s.built {
+		return true
+	}
+	if s.redactor() == nil {
+		return false
+	}
+	_, err := s.env.stepsFor(ctx, s.creds.set, s.st, PlanFlags{})
+	return err == nil
 }
 
 // planAgain has plan run once the review has ended, with the settings the
@@ -294,9 +372,13 @@ func (s *reviewSession) planOptions() (tui.PlanOptions, string) {
 // to the JSM plan is. One that was left as it was is not: it can be this
 // run's flag or the environment's, which config.yaml never takes over. The
 // plan is given both as flags either way, which win over an environment
-// that says otherwise. Nothing is saved for a plan that cannot be made: a
-// run that is unfinished comes first, and resume goes by the settings its
-// plan was made with.
+// that says otherwise. So are the choices about services the plan on
+// screen recorded, the empty ones too: an empty flag is what keeps a
+// choice the workspace sets by now out of a plan that repeats one made
+// without it. None of them is saved: the form does not change them.
+// Nothing is saved for a plan that cannot be made: a run that is
+// unfinished comes first, and resume goes by the settings its plan was
+// made with.
 func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error {
 	env := s.env
 	switch o.Provisioning {
@@ -308,6 +390,9 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 		return fmt.Errorf("plan reads pagerduty, jsm or both, not %s", review.Quote(o.Only))
 	}
 	args := []string{"plan", "--user-provisioning=" + o.Provisioning, "--include-stakeholders=" + o.Stakeholders}
+	if s.choices != nil {
+		args = append(args, choiceFlags(s.choices)...)
+	}
 	if o.Only != "" {
 		args = append(args, "--only="+o.Only)
 	}
@@ -615,8 +700,10 @@ func (s *reviewSession) review(ctx context.Context) (tui.PlanReview, error) {
 		r.Counts = append(r.Counts, cells)
 	}
 	r.ReadOnly = s.undecidable(ctx, saved)
-	r.Options, r.OptionsNote = s.planOptions()
-	s.form = r.Options
+	if r.Options, r.OptionsNote, err = s.planOptions(); err != nil {
+		return tui.PlanReview{}, err
+	}
+	s.form, r.ServiceChoices = r.Options, shownChoices(s.choices, s.unreadChoices(ctx))
 	// Plan refuses while a run is unfinished, so no new plan is offered
 	// then: the form would save its settings for a plan that is not made.
 	if unfinished, err := s.e.Unfinished(ctx); err != nil {
@@ -733,6 +820,7 @@ func (s *reviewSession) undecidable(ctx context.Context, saved *engine.MappingAp
 	if s.e.Steps, err = s.env.stepsFor(ctx, creds.set, s.st, PlanFlags{Contacts: s.v.ContactPlan}); err != nil {
 		return said(err)
 	}
+	s.built = !s.v.ContactPlan
 	if err := s.e.CheckPlanRead(ctx, s.v); err != nil {
 		return said(err)
 	}

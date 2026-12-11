@@ -56,6 +56,10 @@ func reviewOf(t *testing.T, s *loginSetup, args ...string) tui.PlanReview {
 // was made and from what, what stands between it and apply, its counts and
 // every item in the plan's order.
 func TestReviewShowsTheLatestPlan(t *testing.T) {
+	// The review is compared whole, and it names the choices about
+	// services its plan was made with: one that the shell go test runs in
+	// sets would be among them.
+	withoutSettingsAround(t)
 	s, _ := planned(t)
 	got := reviewOf(t, s)
 	want := tui.PlanReview{

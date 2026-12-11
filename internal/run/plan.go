@@ -61,6 +61,24 @@ type PlanSettings struct {
 	// is named: empty for the migration, and "contacts",
 	// "notification-rules" or "activate-notification-rules".
 	Kind string `json:"kind"`
+	// Services are the operator's choices about services, or nil for a
+	// version that recorded none: one made before plans recorded them, and
+	// a contact plan, which has no step that reads them. The two are not
+	// the same to a new plan asked for from the review: choices recorded
+	// as empty are repeated as empty, and choices that were not recorded
+	// are taken from the workspace as any plan takes them.
+	Services *ServiceChoices `json:"services,omitempty"`
+}
+
+// ServiceChoices are the four settings that hold the operator's choices
+// about services, each as the plan was given it. How a setting reads is
+// the services step's to say, so the record puts none in another form: a
+// plan that repeats it must read the same choices.
+type ServiceChoices struct {
+	Owners  string `json:"owners"`
+	Exclude string `json:"exclude"`
+	Defer   string `json:"defer"`
+	Create  string `json:"create"`
 }
 
 // PlanResult is what Plan made.

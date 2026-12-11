@@ -341,10 +341,13 @@ func TestAServiceTheSiteHasIsLinkedNotCreatedAgain(t *testing.T) {
 		t.Errorf("a link to a service that is gone: %v", got)
 	}
 
+	// A service the operator names to create is not linked by its name. It
+	// is not created under a name the site has either: that takes a name of
+	// its own (TestNoServiceIsCreatedUnderANameTheSiteHas).
 	create := Step{Choices: Choices{Create: map[string]bool{"PSVC1": true, "PSVC3": true}}}
 	p = planOf(t, create, sources, tg, earlier)
 	for _, key := range []string{"services/PSVC1", "services/PSVC3"} {
-		if it := item(t, p, key); it.Action != review.Create || it.JSM != nil || len(raised(p, key)) != 0 {
+		if it := item(t, p, key); it.Action != review.Manual || it.JSM != nil || !slices.Equal(raised(p, key), []string{"blocker create_name_in_use"}) {
 			t.Errorf("%s with %s: %s, %v", key, createFlag, it.Action, raised(p, key))
 		}
 	}
@@ -679,9 +682,9 @@ func TestTheOwnerOfAServiceARunCreatedIsSetByALaterPlan(t *testing.T) {
 		}
 	}
 	for key, want := range map[string][]string{
-		"services/PSVC3": {`team "Platform" (PT2)`, `JSM team "team-2"`, "Turn Operations on for the team"},
+		"services/PSVC3": {`team "Platform" (PT2)`, `JSM team "team-2"`, "the JSM read lists no Operations for that team", "The run of a plan that migrates the team turns Operations on for it"},
 		"services/PSVC4": {`team "Payments" (PT1), team "Platform" (PT2)`, "--service-owners PSVC4=TEAM", "or set the owner in JSM"},
-		"services/PSVC5": {`team "Unmigrated" (PT9)`, "has no JSM team yet", "Migrate the team"},
+		"services/PSVC5": {`team "Unmigrated" (PT9)`, "is not linked to a JSM team yet", "The run of a plan that migrates the team links it"},
 	} {
 		text := textOf(t, p, key, "owner_outstanding")
 		for _, part := range append(want, "An earlier run created this JSM service, and it has no owner team now.") {
@@ -778,7 +781,8 @@ func TestAnOwnerChoiceThatIsNoTeamOfTheServiceBlocksWhateverThePlanDoesWithTheSe
 		{"with the cut name of another PagerDuty service", Step{}, append(named(long), active("PSVC2", long[:maxName])), has(), teams, review.Manual, "manual_task cut_name_not_unique", false},
 		{"with the cut name of a JSM service", Step{}, named(long), has(long[:maxName]), teams, review.Manual, "blocker cut_name_in_use", false},
 		{"to create", Step{}, plain, has(), teams, review.Manual, "", false},
-		{"to create beside a JSM service of its name", Step{Choices: Choices{Create: only}}, plain, has("Checkout API"), teams, review.Manual, "", false},
+		{"named to create, with the name of a JSM service", Step{Choices: Choices{Create: only}}, plain, has("Checkout API"), teams, review.Manual, "blocker create_name_in_use", false},
+		{"to create under a name of its own", Step{Choices: Choices{Create: only, CreateAs: map[string]string{"PSVC1": "Checkout v2"}}}, plain, has("Checkout API"), teams, review.Manual, "", false},
 		{"whose linked service is gone", Step{}, plain, has(), linked{serviceRef("PSVC1"): serviceARI(9)}, review.Manual, "information linked_service_gone", false},
 		{"without a team", Step{}, with(func(svc *sourceService) { svc.Teams = nil }), has(), teams, review.Manual, "", false},
 	} {
@@ -847,17 +851,14 @@ func TestALinkByNameNeedsTheWholeNameAndAServiceNoOtherStandsFor(t *testing.T) {
 		t.Errorf("the service the link was made for: %+v, %v", it.JSM, raised(p, it.Key))
 	}
 
-	// Creating a second service of the name is the operator's to choose.
+	// A service the operator names to create is not linked. Under a name the
+	// site has, whole or cut to fit, it is not created either.
 	create := Step{Choices: Choices{Create: map[string]bool{"PSVC1": true, "PSVC3": true}}}
 	p = planOf(t, create, sources, tg, earlier)
-	for key, name := range map[string]string{"services/PSVC1": long[:maxName], "services/PSVC3": "Payments"} {
-		it := item(t, p, key)
-		if it.Action != review.Create || string(it.Payload) != fmt.Sprintf(`{"name":%q}`, name) {
-			t.Errorf("%s with %s: %s %s", key, createFlag, it.Action, it.Payload)
+	for _, key := range []string{"services/PSVC1", "services/PSVC3"} {
+		if it := item(t, p, key); it.Action != review.Manual || !slices.Equal(raised(p, key), []string{"blocker create_name_in_use"}) {
+			t.Errorf("%s with %s: %s with %v", key, createFlag, it.Action, raised(p, key))
 		}
-	}
-	if got := raised(p, "services/PSVC1"); !slices.Equal(got, []string{"information name_truncated"}) {
-		t.Errorf("a create under a cut name: %v", got)
 	}
 
 	// A service that stands for no other is linked, beside one that does.
@@ -971,9 +972,10 @@ func TestANameCutToFitGivesWayToTheServiceThatHasItWhole(t *testing.T) {
 				t.Errorf("%s: the task lacks %q: %s", tc.name, want, text)
 			}
 		}
-		// Creating it under the cut name is what the other's name forbids.
-		if strings.Contains(text, createFlag) {
-			t.Errorf("%s: the task offers %s: %s", tc.name, createFlag, text)
+		// Creating it under the cut name is what the other's name forbids,
+		// so the one create the task offers is under a name of its own.
+		if strings.Count(text, createFlag) != 1 || !strings.Contains(text, createFlag+" PSVC1=NAME") {
+			t.Errorf("%s: the task offers %s otherwise than with a name: %s", tc.name, createFlag, text)
 		}
 	}
 
@@ -1369,4 +1371,64 @@ func messagesOfClass(p run.Planned, class messages.Class) []messages.Message {
 		}
 	}
 	return out
+}
+
+// linkedSince are links that a run wrote after the JSM read with this ID,
+// to objects the run created when called is set.
+type linkedSince struct {
+	linked
+	read   int64
+	called bool
+}
+
+func (l linkedSince) All() iter.Seq[run.Mapping] {
+	return func(yield func(run.Mapping) bool) {
+		for m := range l.all(l.called) {
+			m.NewerThanJSMRead = l.read
+			if !yield(m) {
+				return
+			}
+		}
+	}
+}
+
+// The run that links a team turns Operations on for it too. A JSM read from
+// before that run lists no Operations for the team, which says nothing about
+// the site, so the plan asks for a new read and not for Operations.
+func TestAReadOlderThanTheTeamsLinkDoesNotSayTheTeamLacksOperations(t *testing.T) {
+	sources := []sourceService{active("PSVC1", "Search", platform)}
+	old := site
+	old.read = 4
+	p := planOf(t, Step{}, sources, old, linkedSince{linked: teams, read: 4})
+	if got := raised(p, "services/PSVC1"); !slices.Equal(got, []string{"manual_task owner_team_read_older_than_link"}) {
+		t.Fatalf("a read from before the link: %v", got)
+	}
+	text := textOf(t, p, "services/PSVC1", "owner_team_read_older_than_link")
+	if !strings.Contains(text, "Run plan again without --only, or with --only jsm") || strings.Contains(text, "turns Operations on") {
+		t.Errorf("the task: %s", text)
+	}
+	if it := item(t, p, "services/PSVC1"); it.Action != review.Skip || !strings.Contains(it.Summary, "the JSM read is older than the run that linked its owner team") {
+		t.Errorf("item: %+v", it)
+	}
+	// A read made since is the site's word.
+	newer := site
+	newer.read = 5
+	p = planOf(t, Step{}, sources, newer, linkedSince{linked: teams, read: 4})
+	if got := raised(p, "services/PSVC1"); !slices.Equal(got, []string{"manual_task owner_team_without_operations"}) {
+		t.Errorf("a read made after the link: %v", got)
+	}
+
+	// The same holds for the owner of a service that an earlier run created
+	// and that the read holds without one.
+	created := linked{teamRef("PT2"): "team-2", serviceRef("PSVC1"): serviceARI(1)}
+	for read, want := range map[int64]string{
+		4: "which an earlier run linked after the JSM read this plan uses was made",
+		5: "the JSM read lists no Operations for that team",
+	} {
+		tg := targets{read: read, opsTeams: site.opsTeams, services: map[string]target{serviceARI(1): {Name: "Search"}}}
+		p = planOf(t, Step{}, sources, tg, linkedSince{linked: created, read: 4, called: true})
+		if text := textOf(t, p, "services/PSVC1", "owner_outstanding"); !strings.Contains(text, want) {
+			t.Errorf("read %d: the task lacks %q: %s", read, want, text)
+		}
+	}
 }

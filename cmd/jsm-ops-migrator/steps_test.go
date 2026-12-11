@@ -22,7 +22,7 @@ func TestTheCommandNamesTheFormatsOfItsStepsForTheMenu(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("teams@0,users@%d", users.Step{}.ReadVersion())
+	want := fmt.Sprintf("services@0,teams@0,users@%d", users.Step{}.ReadVersion())
 	if got := engine.ReadFormats(built); opts.StepFormats != got || got != want {
 		t.Errorf("the menu is told %q, the steps read as %q, want %q", opts.StepFormats, got, want)
 	}
@@ -45,7 +45,7 @@ func TestTeamsAreMigratedInAPlanThatVerifiesUsers(t *testing.T) {
 		{"scim", "migrate", true, true},
 		{"", "migrate", true, false},
 	} {
-		built, err := steps(nil, cli.Config{UserProvisioning: c.provisioning, Teams: c.setting})
+		built, err := steps(nil, cli.Config{UserProvisioning: c.provisioning, Teams: c.setting}, false)
 		if err != nil {
 			t.Fatal(err)
 		}

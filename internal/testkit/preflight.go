@@ -127,7 +127,7 @@ func (c fakeClients) CheckAccess(_ context.Context, cloudID string) error {
 	return c.f.AccessErr
 }
 
-func (c fakeClients) HasAPI(_ context.Context, cloudID string, api preflight.API) (bool, error) {
+func (c fakeClients) HasAPI(_ context.Context, cloudID, _ string, api preflight.API) (bool, error) {
 	c.f.record("api " + string(api) + " " + cloudID)
 	if !c.atlassianOK() {
 		return false, fmt.Errorf("401: %w", httperr.ErrUnauthorized)

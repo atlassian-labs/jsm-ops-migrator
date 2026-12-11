@@ -1,0 +1,117 @@
+# Atlassian asks for a name that is unique in the site's schema. The plan
+# creates no service under a name the site has, and no two under one name:
+# the operator gives a service a name of its own to have it created.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=premium
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env TEST_SERVICES_EXTRA=twins
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# Named to create, a service is not linked to the site's service of its
+# name, and it is not created under that name either. Two PagerDuty services
+# of one name are not created as they are, and the task names the way on.
+! exec jsm-ops-migrator plan --create-services PSVC4
+stdout 'blocker +services/PSVC4/create_name_in_use +The site already has a service named "reports", which is this service.s name[.] Atlassian asks for a name that is unique in the site.s schema, so the plan creates no service under a name the site already has, whatever its case[.] Give the service a name of its own with --create-services PSVC4=NAME; take it out of --create-services to link the two; or move it from --create-services to --defer-services or --exclude-services to leave it out; then run plan again[.]'
+stderr '^Error: Plan v1 has 1 blocker to fix first$'
+grep '`services/PSVC4` manual: "Reports" is not migrated: the site already has a service of its name, and the plan creates none under a name the site has' $W/plans/v1/plan.md
+grep '`services/PSVC11` manual: "Ledger" is not migrated: another PagerDuty service has the same name' $W/plans/v1/plan.md
+grep 'services/PSVC12/name_not_unique.: PagerDuty services PSVC11, PSVC12 have this name, whatever the case, and the plan creates no two services of one name[.] Rename them in PagerDuty, give this one a name of its own with --create-services PSVC12=NAME, or leave all but one out' $W/plans/v1/risk-queue.md
+
+# A name the site has is no name of its own, whatever its case.
+! exec jsm-ops-migrator plan --create-services PSVC4=REPORTS
+stdout 'blocker +services/PSVC4/create_name_in_use +The site already has a service named "reports", which is the name --create-services gives this service[.]'
+stdout 'Give the service another name with --create-services PSVC4=NAME; take it out of --create-services to link the two; or move it from --create-services to --defer-services'
+grep '`services/PSVC4` manual: "Reports" is not migrated: the site already has a service of the name --create-services gives it' $W/plans/v2/plan.md
+
+# A name that cannot be read stops the command before a plan is made. A
+# comma ends an entry, so a name cannot hold one.
+! exec jsm-ops-migrator plan --create-services PSVC4=
+stderr '^Error: --create-services gives service "PSVC4" an empty name$'
+stderr '^Write the ID alone, or ID=NAME with the name to create the service under$'
+! exec jsm-ops-migrator plan --create-services 'PSVC4=Reports EU,PSVC4=Reports US'
+stderr '^Error: --create-services lists service "PSVC4" twice, and not the same way$'
+stderr '^Give the service one name there, or none$'
+! stderr 'Reports'
+! exec jsm-ops-migrator plan --create-services 'PSVC4=Reports, EU West'
+stderr '^Error: --create-services: want ID or ID=NAME, with a PagerDuty service ID and a name without a comma, which separates the entries, not "EU West" as the ID$'
+! exists $W/plans/v3
+
+# What follows a comma passes for an ID where it looks like one, and the
+# service gets the name without it. The plan says where an ID that is no
+# service's can come from.
+exec jsm-ops-migrator plan --create-services 'PSVC4=Reports EU,West'
+grep '`services/PSVC4` create: Create the JSM service "Reports" under the name "Reports EU",' $W/plans/v3/plan.md
+grep 'choice_unmatched.: These IDs in --service-owners, --exclude-services, --defer-services or --create-services are no PagerDuty service.s: "West"[.] A comma separates the entries of --create-services, so what follows a comma inside a NAME is read as an entry of its own, and the service gets the name without it' $W/plans/v3/risk-queue.md
+
+# With names of their own the services are planned: one beside the site's
+# service of its PagerDuty name, and the two of one name apart.
+exec jsm-ops-migrator plan --create-services 'PSVC4=Reports EU,PSVC11=Ledger East, PSVC12 = Ledger West '
+stdout 'Plan v4: 4 calls[.]'
+stdout 'Messages: 0 blockers'
+grep '`services/PSVC4` create: Create the JSM service "Reports" under the name "Reports EU", as a Software Service of Tier 3, without an owner' $W/plans/v4/plan.md
+grep '`services/PSVC11` create: Create the JSM service "Ledger" under the name "Ledger East", as a Software Service of Tier 3' $W/plans/v4/plan.md
+grep '`services/PSVC12` create: Create the JSM service "Ledger" under the name "Ledger West", as a Software Service of Tier 3' $W/plans/v4/plan.md
+! grep 'name_not_unique' $W/plans/v4/risk-queue.md
+! grep 'create_name_in_use' $W/plans/v4/risk-queue.md
+
+# Someone creates a service named "Reports EU" on the site before the plan
+# is applied. The site of these scripts takes no second service of a name:
+# that is the rule of Atlassian's guide, and no answer anyone saw from a
+# real site. The run records the refusal with the site's reason, and makes
+# its other calls. The two services of one PagerDuty name are both created,
+# each under its own.
+replace-text site.json '{"services":[' '{"services":[{"id":"ari:cloud:graph::service/cloud-1/someone-elses","name":"Reports EU"},'
+cp $W/plans/v4/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v4/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+! exec jsm-ops-migrator apply --version 4
+stdout 'of plan v4: 13 of 14 items done; 1 failed[.]'
+stdout 'warning +services/PSVC4/call_failed +The create call failed: .*A service with this name already exists[.]'
+stderr '1 of 14 items are not done'
+! stdout 'canary'
+! stderr 'canary'
+grep '"id":"ari:cloud:graph::service/cloud-1/reports","name":"reports"' site.json
+grep '"id":"ari:cloud:graph::service/cloud-1/someone-elses","name":"Reports EU"' site.json
+grep '"id":"ari:cloud:graph::service/cloud-1/checkout-api","name":"Checkout API"' site.json
+grep '"id":"ari:cloud:graph::service/cloud-1/ledger-east","name":"Ledger East"' site.json
+grep '"id":"ari:cloud:graph::service/cloud-1/ledger-west","name":"Ledger West"' site.json
+! grep 'reports-eu' site.json
+
+# The next plan maps what the run created by the links it recorded, whatever
+# the names, and gives the ways on for the service the site refused.
+! exec jsm-ops-migrator plan --create-services 'PSVC4=Reports EU,PSVC11=Ledger East,PSVC12=Ledger West'
+stdout 'blocker +services/PSVC4/create_name_in_use +The site already has a service named "Reports EU", which is the name --create-services gives this service[.] Atlassian asks for a name that is unique in the site.s schema, so the plan creates no service under a name the site already has, whatever its case[.] Give the service another name with --create-services PSVC4=NAME; or move it from --create-services to --defer-services or --exclude-services to leave it out; then run plan again[.]'
+grep '`services/PSVC11` map .JSM .service ari:cloud:graph::service/cloud-1/ledger-east..: "Ledger" is already migrated' $W/plans/v5/plan.md
+grep '`services/PSVC12` map .JSM .service ari:cloud:graph::service/cloud-1/ledger-west..: "Ledger" is already migrated' $W/plans/v5/plan.md
+
+# Under another name the service is created. The plan after it needs no
+# choice: every service is found by its link, and the two of one PagerDuty
+# name are no longer asked about.
+exec jsm-ops-migrator plan --create-services 'PSVC4=Reports North'
+stdout 'Plan v6: 1 call[.]'
+cp $W/plans/v6/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v6/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+exec jsm-ops-migrator apply --version 6
+grep '"id":"ari:cloud:graph::service/cloud-1/reports-north","name":"Reports North"' site.json
+exec jsm-ops-migrator plan
+stdout 'Plan v7: 0 calls[.]'
+grep '`services/PSVC4` map .JSM .service ari:cloud:graph::service/cloud-1/reports-north..: "Reports" is already migrated' $W/plans/v7/plan.md
+grep '`services/PSVC11` map .JSM .service ari:cloud:graph::service/cloud-1/ledger-east..: "Ledger" is already migrated' $W/plans/v7/plan.md
+grep '`services/PSVC12` map .JSM .service ari:cloud:graph::service/cloud-1/ledger-west..: "Ledger" is already migrated' $W/plans/v7/plan.md
+! grep 'name_not_unique' $W/plans/v7/risk-queue.md
+! grep 'matched_by_name' $W/plans/v7/risk-queue.md
+
+! stdout 'canary'
+! stderr 'canary'
