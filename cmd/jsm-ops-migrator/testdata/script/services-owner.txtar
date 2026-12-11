@@ -62,7 +62,7 @@ replace-text $W/plans/v3/acceptance-template.yaml 'reason: ""' 'reason: "agreed 
 # a service is not left half made.
 env TEST_SERVICES_FAULT=refuse-owner
 ! exec jsm-ops-migrator apply --version 3
-stdout 'of plan v3: 15 of 16 items done; 1 failed'
+stdout 'of plan v3: 16 of 17 items done; 1 failed'
 stdout 'warning +services/owner/PSVC6/call_failed +The create call failed'
 stdout 'information +services/owner/PSVC6/rolled_back +The owner team could not be set, so the JSM service was deleted[.] A new plan plans it again[.]'
 ! grep 'Gateway' site.json
@@ -79,7 +79,7 @@ review-all reviewed3.csv defer
 exec jsm-ops-migrator plan approve-mappings --csv reviewed3.csv
 replace-text $W/plans/v4/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
 exec jsm-ops-migrator apply --version 4
-stdout 'of plan v4: 16 of 16 items done'
+stdout 'of plan v4: 17 of 17 items done'
 grep '"name":"Gateway","owner":"ari:cloud:opsgenie:cloud-1:team/ops-uuid-platform"' site.json
 
 # The plan after that has no call left for the service.
@@ -97,7 +97,7 @@ review-all reviewed4.csv defer
 exec jsm-ops-migrator plan approve-mappings --csv reviewed4.csv
 replace-text $W/plans/v6/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
 exec jsm-ops-migrator apply --version 6
-stdout 'of plan v6: 16 of 16 items done'
+stdout 'of plan v6: 17 of 17 items done'
 grep '"name":"Gateway","owner":"ari:cloud:opsgenie:cloud-1:team/ops-uuid-platform"' site.json
 
 ! stdout 'canary'

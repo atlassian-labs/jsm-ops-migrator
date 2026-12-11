@@ -54,6 +54,9 @@ type PlanSettings struct {
 	// IncludeStakeholders are the PagerDuty IDs of the stakeholders that
 	// were planned access for, separated by commas.
 	IncludeStakeholders string `json:"include_stakeholders"`
+	// AccountRoles says what the plan does about account roles: "" or
+	// "report", or "assign".
+	AccountRoles string `json:"account_roles,omitempty"`
 	// Only is the one side that was read again, "pagerduty" or "jsm", and
 	// empty where both were.
 	Only string `json:"only"`

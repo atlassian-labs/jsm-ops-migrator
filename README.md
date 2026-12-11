@@ -34,6 +34,7 @@ Read the guides offline with `jsm-ops-migrator docs`. For example, `jsm-ops-migr
 | Sign in, build a plan, approve mappings, apply changes, pause or resume | [Command reference](docs/commands.md) |
 | Check coverage for users, teams, schedules, escalation policies, services, and user notifications (contact methods and rules) | [Migration domains](docs/domains/README.md) |
 | Understand how a user's login, role, target access and seat requirement affect the plan | [How users migrate](docs/domains/users.md) |
+| See what each PagerDuty role becomes, and report or assign the Admin role | [Account roles](docs/domains/account-roles.md) |
 | Create or link teams, choose the Atlassian team for each PagerDuty team, add members and turn on Operations | [How teams migrate](docs/domains/teams.md) |
 | See how a PagerDuty service becomes a JSM service, name its owner team and learn what stays in PagerDuty | [Services](docs/domains/services.md) |
 | Migrate contact methods, stage notification rules and activate delivery | [User notifications](docs/domains/user-notifications.md) |

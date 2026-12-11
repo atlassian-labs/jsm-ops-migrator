@@ -43,7 +43,7 @@ stderr 'If the site is on JSM Free, a plan made with --jsm-plan free lists each 
 env TEST_SERVICES_FAULT=
 exec jsm-ops-migrator apply --version 1
 stdout 'Services API +ok +available'
-stdout 'of plan v1: 12 of 12 items done'
+stdout 'of plan v1: 13 of 13 items done'
 exists $W/runs
 exists $W/plans/v1/confirmation.md
 grep '"name":"Checkout API"' site.json
@@ -60,7 +60,7 @@ replace-text $W/plans/v2/acceptance-template.yaml 'reason: ""' 'reason: "reviewe
 env TEST_SERVICES_FAULT=not-in-plan
 exec jsm-ops-migrator apply --version 2
 stdout 'Services API +warning +the site answered that its plan has no services'
-stdout 'of plan v2: 12 of 12 items done'
+stdout 'of plan v2: 13 of 13 items done'
 
 ! stdout 'canary'
 ! stderr 'canary'

@@ -25,7 +25,7 @@ stderr '^Error: --service-owners: want SERVICE=TEAM'
 stdout 'Services API +ok +available'
 stdout 'Plan v1: 1 call[.]'
 stdout 'services: 1 create, 1 map, 2 skip, 1 manual'
-stdout 'Messages: 1 blocker, 2 warnings, 1 manual task, 3 information[.]'
+stdout 'Messages: 1 blocker, 2 warnings, 3 manual tasks, 3 information[.]'
 stdout 'blocker +services/PSVC5/owner_choice_required +PagerDuty lists team "Payments" .PT1., team "Platform" .PT2. for this service'
 stderr '^Error: Plan v1 has 1 blocker to fix first$'
 grep 'services/PSVC5. manual: "Mail" is not migrated: its owner team is not settled' $W/plans/v1/plan.md
@@ -39,7 +39,7 @@ stderr 'blocker'
 exec jsm-ops-migrator plan --defer-services PSVC5
 stdout 'Plan v2: 1 call[.]'
 stdout 'services: 1 create, 1 map, 3 skip'
-stdout 'Messages: 0 blockers, 2 warnings, 1 manual task, 3 information[.]'
+stdout 'Messages: 0 blockers, 2 warnings, 3 manual tasks, 3 information[.]'
 grep 'services/PSVC1. create: Create the JSM service "Checkout API" as a Software Service of Tier 3, without an owner: PagerDuty lists no team for it[.] Not migrated: integrations[.]' $W/plans/v2/plan.md
 grep 'services/PSVC2. skip: "Search" is left out: PagerDuty reports it as disabled' $W/plans/v2/plan.md
 grep 'services/PSVC3. skip: "Billing" is left out for now: its owner team is not migrated yet' $W/plans/v2/plan.md
@@ -62,7 +62,7 @@ exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
 cp $W/plans/v2/acceptance-template.yaml accept.yaml
 replace-text accept.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
 exec jsm-ops-migrator apply --accept-file accept.yaml
-stdout 'of plan v2: 12 of 12 items done'
+stdout 'of plan v2: 13 of 13 items done'
 
 # The next plan finds the service the run created and the one it linked by
 # the links the run recorded: it has no call to make, and the link by name
@@ -70,7 +70,7 @@ stdout 'of plan v2: 12 of 12 items done'
 exec jsm-ops-migrator plan --defer-services PSVC5
 stdout 'Plan v3: 0 calls[.]'
 stdout 'services: 2 map, 3 skip'
-stdout 'Messages: 0 blockers, 1 warning, 1 manual task, 3 information[.]'
+stdout 'Messages: 0 blockers, 1 warning, 3 manual tasks, 3 information[.]'
 grep 'services/PSVC1. map .JSM .service ari:cloud:graph::service/cloud-1/checkout-api..: "Checkout API" is already migrated' $W/plans/v3/plan.md
 grep 'services/PSVC4. map .JSM .service ari:cloud:graph::service/cloud-1/reports..: "Reports" is already migrated' $W/plans/v3/plan.md
 grep 'services/PSVC1.: action .create, now map.' $W/plans/v3/diff.md

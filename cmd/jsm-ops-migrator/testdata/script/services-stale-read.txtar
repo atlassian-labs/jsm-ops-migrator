@@ -21,7 +21,7 @@ review-all reviewed.csv defer
 exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
 replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
 exec jsm-ops-migrator apply --version 1
-stdout 'of plan v1: 12 of 12 items done'
+stdout 'of plan v1: 13 of 13 items done'
 
 ! exec jsm-ops-migrator plan --only pagerduty
 stdout 'Using the JSM read of '

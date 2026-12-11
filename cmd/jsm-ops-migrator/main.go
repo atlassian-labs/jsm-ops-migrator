@@ -13,6 +13,7 @@ import (
 	// system may not provide a time zone database.
 	_ "time/tzdata"
 
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/accountroles"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/cli"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/contacts"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
@@ -123,6 +124,7 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 
 // steps are the migration's steps, which make their calls through h. Their
 // names and the formats they read in need no client. Users come first: the
+// account roles step plans from the PagerDuty users that step reads, and the
 // teams step takes each member's account from the result of its users item.
 // Services come after the teams, whose links name each service's owner team.
 // A setting that holds the operator's choices and cannot be read is an error:
@@ -162,6 +164,7 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			OrgID: cfg.OrgID, CloudID: cfg.CloudID,
 			Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
 		},
+		accountroles.Step{Ops: operations, Assign: cfg.AssignAccountRoles()},
 		teams.Step{
 			PD: pd.New(h), Teams: teamsapi.New(h, cfg.Site, cfg.OrgID, cfg.CloudID), Ops: operations,
 			Operator: func(ctx context.Context) (string, error) {

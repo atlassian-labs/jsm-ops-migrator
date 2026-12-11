@@ -23,6 +23,7 @@ func (r *runner) newDocsCommand() *cobra.Command {
 		{"teams", "Create or link teams, add members and turn on Operations", docs.Teams},
 		{"user-notifications", "Migrate contact methods, stage rules and activate notifications", docs.UserNotifications},
 		{"services", "Plan services, choose their owners and create them", docs.Services},
+		{"account-roles", "Report or assign the Admin role for PagerDuty admins", docs.AccountRoles},
 		{"commands", "Look up migration commands and flags", docs.Commands},
 		{"review-user-mappings", "Review the mapping CSV and check the approval receipt", docs.ReviewUserMappings},
 	} {

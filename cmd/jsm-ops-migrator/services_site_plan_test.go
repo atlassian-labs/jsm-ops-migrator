@@ -139,7 +139,7 @@ func TestApplyEndsBeforeTheRunOnASiteThatAnsweredThatItHasNoServices(t *testing.
 	}
 
 	t.Setenv(servicesFaultEnv, "")
-	want(t, "apply once the site has services again", c.ok("apply", "--version", "1"), "of plan v1: 12 of 12 items done")
+	want(t, "apply once the site has services again", c.ok("apply", "--version", "1"), "of plan v1: 13 of 13 items done")
 }
 
 // A create whose answer was lost is not sent again, and it has no result

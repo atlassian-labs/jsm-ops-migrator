@@ -26,7 +26,7 @@ replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewe
 # it for the run's own.
 env TEST_SERVICES_FAULT=lose-create
 ! exec jsm-ops-migrator apply --version 1
-stdout 'of plan v1: 11 of 12 items done; 1 unknown'
+stdout 'of plan v1: 12 of 13 items done; 1 unknown'
 stdout 'manual task +services/PSVC1/outcome_unknown +It is not known whether the create call took effect'
 stdout 'The site has a JSM service ."ari:cloud:graph::service/cloud-1/checkout-api". of this name that the JSM read this run compares with did not hold'
 stderr '^Error: 1 call has an unknown outcome, so run .* is unfinished$'

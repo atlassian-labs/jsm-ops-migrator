@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -25,6 +26,31 @@ func (r *recorder) Errorf(format string, args ...any) {
 func account() jsmfake.Account {
 	return jsmfake.Account{Site: "acme.atlassian.net", CloudID: "cloud-1", OrgID: "org-1",
 		Email: "operator@example.com", Token: "atl-token-value-1234", OrgKey: "org-key-value-1234"}
+}
+
+func TestAnAnswerCanDependOnTheQuery(t *testing.T) {
+	f := jsmfake.New(t, account())
+	path := "/ex/jira/cloud-1" + f.JiraPath("/user")
+	f.AnswerWith(http.MethodGet, path, func(q url.Values) (int, any) {
+		if q.Get("accountId") == "" {
+			return http.StatusNotFound, nil
+		}
+		return http.StatusOK, map[string]string{"accountId": q.Get("accountId")}
+	})
+	h := f.Client()
+	for _, id := range []string{"first", "second"} {
+		var user struct{ AccountID string }
+		res, err := h.Do(context.Background(), httpx.Request{Family: httpx.JiraGateway, Path: path, Query: url.Values{"accountId": {id}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(res.Body, &user); err != nil || user.AccountID != id {
+			t.Fatalf("asked about %q, got %q (%v)", id, user.AccountID, err)
+		}
+	}
+	if _, err := h.Do(context.Background(), httpx.Request{Family: httpx.JiraGateway, Path: path}); !errors.Is(err, httperr.ErrNotFound) {
+		t.Fatalf("without an account: got %v", err)
+	}
 }
 
 func TestTheOtherEnvironmentsHostRejectsTheAccount(t *testing.T) {

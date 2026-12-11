@@ -89,7 +89,13 @@ func healthyAPIs() httpx.Config {
 		if os.Getenv("JSM_OPS_MIGRATOR_TEST_CHANGED_EMAIL") == "1" && u.id == "P1" {
 			u.email = "changed@example.com"
 		}
+		if os.Getenv("JSM_OPS_MIGRATOR_TEST_EVERY_ROLE") == "1" && u.id == "P1" {
+			u.role = "owner"
+		}
 		people = append(people, map[string]any{"id": u.id, "email": u.email, "role": u.role, "invitation_sent": u.pending, "html_url": "https://acme.pagerduty.com/users/" + u.id})
+	}
+	for _, u := range everyRole() {
+		people = append(people, map[string]any{"id": u.id, "email": u.email, "role": u.role, "invitation_sent": false, "html_url": "https://acme.pagerduty.com/users/" + u.id})
 	}
 	account.List("/users", "users", people)
 	account.Answer("/abilities", map[string]any{"abilities": []string{"teams"}})
@@ -123,14 +129,17 @@ func healthyAPIs() httpx.Config {
 	if os.Getenv("TEST_ACCESS_PHASE") == "changed" {
 		otherSiteID = "replacement-account"
 	}
-	site.Answer(http.MethodPost, site.AdminPath("/v2/orgs/org-1/directories/-/users/search"), http.StatusOK,
-		map[string]any{"data": []any{
-			map[string]any{"accountId": "account-of-org-1", "email": "Operator@example.com", "accountStatus": "active", "membershipStatus": "active", "platformRoles": roles, "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}},
-			map[string]any{"accountId": "inactive", "email": "inactive@example.com", "accountStatus": "inactive"},
-			map[string]any{"accountId": "amb1", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}},
-			map[string]any{"accountId": "amb2", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active"},
-			map[string]any{"accountId": otherSiteID, "email": "other-site@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-2"}}},
-		}})
+	directory := []any{
+		map[string]any{"accountId": "account-of-org-1", "email": "Operator@example.com", "accountStatus": "active", "membershipStatus": "active", "platformRoles": roles, "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}},
+		map[string]any{"accountId": "inactive", "email": "inactive@example.com", "accountStatus": "inactive"},
+		map[string]any{"accountId": "amb1", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}},
+		map[string]any{"accountId": "amb2", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active"},
+		map[string]any{"accountId": otherSiteID, "email": "other-site@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-2"}}},
+	}
+	for _, u := range everyRole() {
+		directory = append(directory, map[string]any{"accountId": u.account, "email": u.email, "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}})
+	}
+	site.Answer(http.MethodPost, site.AdminPath("/v2/orgs/org-1/directories/-/users/search"), http.StatusOK, map[string]any{"data": directory})
 
 	if os.Getenv("JSM_OPS_MIGRATOR_TEST_DIRECTORY_DENIED") == "1" {
 		// Preflight can find the operator, but the migration lookup fails.
@@ -186,6 +195,26 @@ func healthyAPIs() httpx.Config {
 	base := account.Config("")
 	base.Transport = byHost{pagerDuty: account.Transport(), atlassian: site.Transport()}
 	return base
+}
+
+// person is a PagerDuty user whose login email the directory matches to an
+// account with JSM access on the site, so a run can migrate them.
+type person struct{ id, email, role, account string }
+
+// everyRole is one such user for each PagerDuty role the default account
+// lacks, when JSM_OPS_MIGRATOR_TEST_EVERY_ROLE is 1. The operator is then the
+// Account Owner, so the account holds every role a migration meets.
+func everyRole() []person {
+	if os.Getenv("JSM_OPS_MIGRATOR_TEST_EVERY_ROLE") != "1" {
+		return nil
+	}
+	return []person{
+		{"P8", "admin@example.com", "admin", "account-of-admin"},
+		{"P9", "manager@example.com", "user", "account-of-manager"},
+		{"P10", "responder@example.com", "limited_user", "account-of-responder"},
+		{"P11", "observer@example.com", "observer", "account-of-observer"},
+		{"P12", "restricted@example.com", "restricted_access", "account-of-restricted"},
+	}
 }
 
 // byHost sends each request to the fake that serves its host, because one
