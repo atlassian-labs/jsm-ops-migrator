@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/graphql"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 )
 
 // pageSize is how many items of a list the step asks for at a time. The API
@@ -198,6 +201,10 @@ type targets struct {
 	// read is the ID of the read, or 0 for targets that come from none. A
 	// link can be newer than the read (run.Mapping.NewerThanJSMRead).
 	read int64
+	// incomplete reports that the step's read broke off, which blocks the
+	// plan by itself. The teams are read first, so a team such a read does
+	// not list is not thereby one without Operations.
+	incomplete bool
 }
 
 func readTargets(ctx context.Context, jsm *discover.Snapshot) (targets, error) {
@@ -229,5 +236,8 @@ func readTargets(ctx context.Context, jsm *discover.Snapshot) (targets, error) {
 		return out, err
 	}
 	out.whyNotRead = mark.Why
+	out.incomplete = slices.ContainsFunc(jsm.Problems(), func(m messages.Message) bool {
+		return m.Class == messages.Blocker && m.Code == step+"_"+string(review.JSM)+"_read"
+	})
 	return out, nil
 }

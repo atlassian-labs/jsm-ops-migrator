@@ -53,6 +53,12 @@ type Env struct {
 	RequestInterrupt func()
 	// Now is the clock.
 	Now func() time.Time
+	// ServicesNotInPlan is the site's answer to this command's pre-flight
+	// check that its plan has no services. apply notes it before it builds
+	// the steps, so the services step can refuse a call without asking the
+	// site itself. resume does not: its run has started and has to end. It
+	// is no setting: nobody states it, and it is never saved.
+	ServicesNotInPlan bool
 
 	// given are the settings set for this run with a flag or an environment
 	// variable.

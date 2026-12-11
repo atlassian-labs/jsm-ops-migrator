@@ -2,7 +2,9 @@ package jsm_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -98,19 +100,98 @@ func TestCheckAccessReportsARejectedToken(t *testing.T) {
 	}
 }
 
-func TestHasAPIReportsEveryAPIAsMissingWithoutACall(t *testing.T) {
+func TestHasAPIReportsTheAPIsThatAreNotBuiltAsMissingWithoutACall(t *testing.T) {
 	f, c := fake(t)
-	for _, api := range []preflight.API{preflight.ServicesAPI, preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI} {
-		ok, err := c.HasAPI(context.Background(), "cloud-1", api)
+	for _, api := range []preflight.API{preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI} {
+		ok, err := c.HasAPI(context.Background(), "cloud-1", site, api)
 		if ok || err != nil {
 			t.Errorf("%s: got %v, %v", api, ok, err)
 		}
 	}
-	if _, err := c.HasAPI(context.Background(), "cloud-1", "teleport"); !errors.Is(err, httperr.ErrRefused) {
+	if _, err := c.HasAPI(context.Background(), "cloud-1", site, "teleport"); !errors.Is(err, httperr.ErrRefused) {
 		t.Errorf("unknown API: %v", err)
 	}
 	if n := len(f.Requests()); n != 0 {
 		t.Fatalf("%d requests sent", n)
+	}
+}
+
+// The services check makes the two reads the services step cannot plan
+// without, so a credential the API closes them to shows before the plan.
+func TestHasAPIForServicesMakesTheReadsTheStepNeeds(t *testing.T) {
+	f, c := fake(t)
+	// The fake answers a document by its root field alone, so the test
+	// keeps which reads were asked for, and for which site.
+	var asked []string
+	empty := func(r jsmfake.GraphQLRequest) any {
+		asked = append(asked, fmt.Sprintf("%s for %v", r.Field, r.Variables["cloudId"]))
+		return f.Connection(r, nil)
+	}
+	f.GraphQL("devOpsServices", func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: empty(r)}
+	})
+	f.GraphQL("opsgenie", func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: map[string]any{"allOpsgenieTeams": empty(r)}}
+	})
+	ok, err := c.HasAPI(context.Background(), "cloud-1", site, preflight.ServicesAPI)
+	if !ok || err != nil {
+		t.Fatalf("got %v, %v", ok, err)
+	}
+	if got, want := strings.Join(asked, ", "), "devOpsServices for cloud-1, opsgenie for cloud-1"; got != want {
+		t.Fatalf("the check asked for %s, want %s", got, want)
+	}
+	reqs := f.Requests()
+	if len(reqs) != 2 || reqs[0].Host != site || reqs[0].Path != jsmfake.GraphQLPath || reqs[1].Path != jsmfake.GraphQLPath {
+		t.Fatalf("requests %+v", reqs)
+	}
+
+	f.GraphQL("opsgenie", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Errors: []any{jsmfake.GraphQLError("This field is not available for this credential.", 403, "Forbidden")}}
+	})
+	ok, err = c.HasAPI(context.Background(), "cloud-1", site, preflight.ServicesAPI)
+	if ok || !errors.Is(err, httperr.ErrForbidden) || !strings.Contains(err.Error(), "OpsgenieTeamsProbe") {
+		t.Fatalf("a read the API refuses: %v, %v", ok, err)
+	}
+
+	// The API closes fields to a credential, so each probe asks for the
+	// fields the step's own read asks for.
+	for i, fields := range [][]string{
+		{"devOpsServices", "edges { node { id name opsgenieTeamRelationship { opsgenieTeam { id url } } } }", "pageInfo { hasNextPage endCursor }"},
+		{"allOpsgenieTeams", "edges { node { id url } }", "pageInfo { hasNextPage endCursor }"},
+	} {
+		var sent struct {
+			Query string `json:"query"`
+		}
+		if err := json.Unmarshal(reqs[i].Body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		document := strings.Join(strings.Fields(sent.Query), " ")
+		for _, field := range fields {
+			if !strings.Contains(document, field) {
+				t.Errorf("probe %d does not select %q: %s", i+1, field, document)
+			}
+		}
+	}
+
+	// A list the site answers null for is no list the step can read.
+	f.GraphQL("opsgenie", func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: map[string]any{"allOpsgenieTeams": empty(r)}}
+	})
+	f.GraphQL("devOpsServices", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer { return jsmfake.GraphQLAnswer{} })
+	ok, err = c.HasAPI(context.Background(), "cloud-1", site, preflight.ServicesAPI)
+	if ok || !errors.Is(err, httperr.ErrBadResponse) || !strings.Contains(err.Error(), "ServicesProbe") {
+		t.Fatalf("a list answered null: %v, %v", ok, err)
+	}
+	// The same goes for the second list, and for the object that holds it.
+	f.GraphQL("devOpsServices", func(r jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: empty(r)}
+	})
+	for _, answer := range []any{nil, map[string]any{"allOpsgenieTeams": nil}} {
+		f.GraphQL("opsgenie", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer { return jsmfake.GraphQLAnswer{Data: answer} })
+		ok, err = c.HasAPI(context.Background(), "cloud-1", site, preflight.ServicesAPI)
+		if ok || !errors.Is(err, httperr.ErrBadResponse) || !strings.Contains(err.Error(), "OpsgenieTeamsProbe") {
+			t.Fatalf("the teams answered %v: %v, %v", answer, ok, err)
+		}
 	}
 }
 

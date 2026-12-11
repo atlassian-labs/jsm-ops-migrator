@@ -15,6 +15,9 @@ var Teams string
 //go:embed domains/user-notifications.md
 var UserNotifications string
 
+//go:embed domains/services.md
+var Services string
+
 //go:embed commands.md
 var Commands string
 

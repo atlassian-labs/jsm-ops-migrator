@@ -1,0 +1,41 @@
+# A plan that creates services is not applied while the site's plan is
+# stated as JSM Free: the plan was made for another plan, and it stays
+# there to apply once the stated plan is the site's again.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_DEFER_SERVICES=PSVC5
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+exec jsm-ops-migrator plan --jsm-plan premium
+grep '`services/PSVC1` create' $W/plans/v1/plan.md
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+
+# Free, however it is written.
+! exec jsm-ops-migrator apply --version 1 --jsm-plan Free
+stdout 'JSM plan +ok +free, as stated'
+stdout 'Services API +warning +JSM Free has no services: a plan made for it creates none'
+stderr 'It has calls for services, and the site.s plan is stated as JSM Free now, which has no services'
+stderr 'State the plan the site has with --jsm-plan'
+! stdout 'items done'
+! exists $W/runs
+! grep 'Checkout API' site.json
+
+# Nothing was used up: the same plan is applied once the stated plan is
+# the one it was made for.
+exec jsm-ops-migrator apply --version 1 --jsm-plan premium
+stdout 'of plan v1: 12 of 12 items done'
+grep '"name":"Checkout API"' site.json
+
+! stdout 'canary'
+! stderr 'canary'

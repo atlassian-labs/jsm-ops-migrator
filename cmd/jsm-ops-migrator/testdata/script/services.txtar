@@ -1,0 +1,80 @@
+# Services are planned with the other steps, created through the site's
+# GraphQL API and found again by the next plan.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=premium
+env W=$WORK/home/jsm-ops-migrator/artifacts
+env TEST_SERVICES=1
+env TEST_SERVICES_SITE=$WORK/site.json
+
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# A choice that cannot be read is an error, not a decision.
+! exec jsm-ops-migrator plan --service-owners PSVC5
+stderr '^Error: --service-owners: want SERVICE=TEAM'
+! exists $W/plans/v1
+
+# A service with several PagerDuty teams has no owner until the operator
+# names one, and nothing can be applied before that.
+! exec jsm-ops-migrator plan
+stdout 'Services API +ok +available'
+stdout 'Plan v1: 1 call[.]'
+stdout 'services: 1 create, 1 map, 2 skip, 1 manual'
+stdout 'Messages: 1 blocker, 2 warnings, 1 manual task, 3 information[.]'
+stdout 'blocker +services/PSVC5/owner_choice_required +PagerDuty lists team "Payments" .PT1., team "Platform" .PT2. for this service'
+stderr '^Error: Plan v1 has 1 blocker to fix first$'
+grep 'services/PSVC5. manual: "Mail" is not migrated: its owner team is not settled' $W/plans/v1/plan.md
+! exec jsm-ops-migrator apply --accept-file $W/plans/v1/acceptance-template.yaml
+stderr 'blocker'
+
+# The operator leaves that service for a later plan. The others need no
+# choice: a service without a team is created without an owner, a disabled
+# one is left out, one whose team is not migrated waits, and one the site
+# already has under the same name is linked.
+exec jsm-ops-migrator plan --defer-services PSVC5
+stdout 'Plan v2: 1 call[.]'
+stdout 'services: 1 create, 1 map, 3 skip'
+stdout 'Messages: 0 blockers, 2 warnings, 1 manual task, 3 information[.]'
+grep 'services/PSVC1. create: Create the JSM service "Checkout API" as a Software Service of Tier 3, without an owner: PagerDuty lists no team for it[.] Not migrated: integrations[.]' $W/plans/v2/plan.md
+grep 'services/PSVC2. skip: "Search" is left out: PagerDuty reports it as disabled' $W/plans/v2/plan.md
+grep 'services/PSVC3. skip: "Billing" is left out for now: its owner team is not migrated yet' $W/plans/v2/plan.md
+grep 'services/PSVC4. map .JSM .service ari:cloud:graph::service/cloud-1/reports..: Link "Reports" to the JSM service of the same name' $W/plans/v2/plan.md
+grep 'services/PSVC5. skip: "Mail" is left out: deferred with --defer-services' $W/plans/v2/plan.md
+grep 'services/PSVC4/matched_by_name' $W/plans/v2/risk-queue.md
+grep 'skipped_by_status.: PagerDuty reports these services as disabled or in maintenance, so they are not migrated: PSVC2[.]' $W/plans/v2/risk-queue.md
+grep 'services/PSVC3/owner_team_not_migrated.: The service.s owner, team "Payments" .PT1., is not linked to a JSM team yet' $W/plans/v2/risk-queue.md
+grep 'settings_not_migrated.*integrations .1.' $W/plans/v2/risk-queue.md
+grep 'related_data_not_migrated' $W/plans/v2/risk-queue.md
+grep 'services/PSVC1/custom_fields_not_migrated.: The service.s custom fields are not migrated[.] In PagerDuty, "Runtime Environment" is "production"[.]' $W/plans/v2/risk-queue.md
+! grep 'owner_choice_required' $W/plans/v2/risk-queue.md
+
+# Every warning is accepted by name, with a reason. The users are left for
+# another plan.
+cp $W/plans/v2/mapping.csv reviewed.csv
+review-all reviewed.csv defer
+exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
+! exec jsm-ops-migrator apply --accept-file $W/plans/v2/acceptance-template.yaml
+cp $W/plans/v2/acceptance-template.yaml accept.yaml
+replace-text accept.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
+exec jsm-ops-migrator apply --accept-file accept.yaml
+stdout 'of plan v2: 12 of 12 items done'
+
+# The next plan finds the service the run created and the one it linked by
+# the links the run recorded: it has no call to make, and the link by name
+# is no longer a warning.
+exec jsm-ops-migrator plan --defer-services PSVC5
+stdout 'Plan v3: 0 calls[.]'
+stdout 'services: 2 map, 3 skip'
+stdout 'Messages: 0 blockers, 1 warning, 1 manual task, 3 information[.]'
+grep 'services/PSVC1. map .JSM .service ari:cloud:graph::service/cloud-1/checkout-api..: "Checkout API" is already migrated' $W/plans/v3/plan.md
+grep 'services/PSVC4. map .JSM .service ari:cloud:graph::service/cloud-1/reports..: "Reports" is already migrated' $W/plans/v3/plan.md
+grep 'services/PSVC1.: action .create, now map.' $W/plans/v3/diff.md
+! grep 'matched_by_name' $W/plans/v3/risk-queue.md
+
+! stdout 'canary'
+! stderr 'canary'

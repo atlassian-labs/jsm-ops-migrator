@@ -521,3 +521,30 @@ func TestTheMenuShowsTheRunWithoutTheKey(t *testing.T) {
 		t.Errorf("after resume: %q", shown)
 	}
 }
+
+// A run whose journal cannot be read is still named when it is resumed,
+// with the note that what it did is not known. The check of the steps
+// before the run goes on reads the journal too, and its error alone would
+// name neither the run nor the journal.
+func TestResumeNamesTheRunWhoseJournalCannotBeRead(t *testing.T) {
+	s, step := paused(t)
+	inState(t, s, `UPDATE journal SET started_at = 'not a time'`)
+	r := s.run("resume", "--jsm-plan", "premium")
+	if r.code != ExitError || !strings.Contains(r.stdout, "of plan v1: its journal could not be read, so what it did is not known") ||
+		!strings.Contains(r.stderr, "Reading run journal") {
+		t.Errorf("resume: exit %d, stderr %q\n%s", r.code, r.stderr, r.stdout)
+	}
+	r = s.run("resume", "--jsm-plan", "premium", "--output", "json")
+	var out struct {
+		Run *struct {
+			ID     string         `json:"id"`
+			Counts map[string]int `json:"counts"`
+		} `json:"run"`
+	}
+	if err := decodeOne(r.stdout, &out); err != nil || r.code != ExitError || out.Run == nil || out.Run.ID == "" || out.Run.Counts != nil {
+		t.Errorf("resume --output json: exit %d, %v, %+v\n%s", r.code, err, out.Run, r.stdout)
+	}
+	if strings.Join(step.calls, " ") != "teams/PT1" {
+		t.Errorf("calls %v: a run whose journal cannot be read makes none", step.calls)
+	}
+}

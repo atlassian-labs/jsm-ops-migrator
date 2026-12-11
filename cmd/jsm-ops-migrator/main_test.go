@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rogpeppe/go-internal/testscript"
 
@@ -61,6 +62,10 @@ func TestMain(m *testing.M) {
 	}})
 }
 
+// siteClock is the fake site's clock, for a test that runs the commands in
+// its own process with a clock of its own; nil means time.Now.
+var siteClock func() time.Time
+
 // healthyAPIs is the clients factory for fakeAPIsEnv=healthy: the binary's
 // real clients, reaching a fake PagerDuty account and a fake Atlassian site
 // that accept the credentials the scripts use. The site acme.atlassian.net
@@ -92,6 +97,7 @@ func healthyAPIs() httpx.Config {
 	site := jsmfake.New(stderrT{}, jsmfake.Account{
 		Site: "acme.atlassian.net", CloudID: "cloud-1", OrgID: "org-1",
 		Email: "operator@example.com", Token: "atl-canary-0123456789", OrgKey: "org-canary-0123456789",
+		Now: siteClock,
 	})
 	configureTeamsFake(account, site)
 	roles := []string{"atlassian/org-admin"}
@@ -134,6 +140,7 @@ func healthyAPIs() httpx.Config {
 	}
 
 	configureAccessFake(site)
+	var previewServices []any
 	if os.Getenv("TEST_CONTACT_PREVIEW") == "1" {
 		// Only P2 was approved in the identity run. Reading any other user's
 		// contact settings gets a 404 from the fake.
@@ -146,7 +153,7 @@ func healthyAPIs() httpx.Config {
 		for _, resource := range []string{"notification_rules", "oncall_handoff_notification_rules", "status_update_notification_rules"} {
 			account.Answer("/users/P2/"+resource, map[string]any{resource: []any{}})
 		}
-		account.List("/services", "services", []any{map[string]any{"id": "S1", "incident_urgency_rule": map[string]string{"type": "constant", "urgency": "low"}}})
+		previewServices = []any{map[string]any{"id": "S1", "incident_urgency_rule": map[string]string{"type": "constant", "urgency": "low"}}}
 		site.Answer(http.MethodGet, site.OpsPath("/v1/notification-rules"), 200, map[string]any{"values": []any{}})
 		if os.Getenv("TEST_NOTIFICATION_RULES") == "1" {
 			account.Answer("/users/P2/notification_rules", map[string]any{"notification_rules": []any{
@@ -175,6 +182,7 @@ func healthyAPIs() httpx.Config {
 				map[string]any{"id": "JSMCS", "method": "sms", "to": "1-" + digits, "status": map[string]bool{"enabled": true}}}})
 		}
 	}
+	configureServicesFake(account, site, previewServices)
 	base := account.Config("")
 	base.Transport = byHost{pagerDuty: account.Transport(), atlassian: site.Transport()}
 	return base

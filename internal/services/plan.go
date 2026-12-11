@@ -39,11 +39,18 @@ const maxListed = 20
 
 // creation is the payload of the item that creates a service.
 type creation struct {
+	// Name is the name the service is created under: the one the operator
+	// gave it, or else its PagerDuty name, cut to fit.
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	// Team is the ID of the JSM team that owns the service, which is
 	// written as its responders too.
 	Team string `json:"team,omitempty"`
+	// Chosen reports that the operator named the service in
+	// --create-services. A plan links no such service by a name, so what a
+	// lookup tells the operator about a service of the create's name must
+	// not promise that link (unattributed).
+	Chosen bool `json:"chosen,omitempty"`
 }
 
 // ownership is the payload of the item that gives a service its owner.
@@ -99,7 +106,36 @@ type planner struct {
 	run.Planned
 	skipped []string
 	inUse   map[string]int
+	// read is the ID of the JSM read the plan is built from, and
+	// teamLinkedAfter the JSM read that the link of each PagerDuty team is
+	// newer than (run.Mapping.NewerThanJSMRead), by the team's ID.
+	read            int64
+	teamLinkedAfter map[string]int64
 }
+
+// stale reports that the JSM read is from before the run that linked team,
+// so it cannot hold what that run did for the team: Operations that the run
+// turned on are missing from it, and missing there is not missing on the
+// site.
+func (p *planner) stale(team string) bool {
+	return p.read != 0 && p.read <= p.teamLinkedAfter[team]
+}
+
+// What the owner of a service waits for. The teams step links a PagerDuty
+// team to its JSM team and turns Operations on for it in the run of a plan
+// that migrates the team, so the texts name that run and do not send the
+// operator to JSM to do by hand what a plan does. They promise nothing of
+// the plan on hand: it may leave the team out or only list it.
+const (
+	teamNotLinked = "%s, is not linked to a JSM team yet. The run of a plan that migrates the team links it. " +
+		"Run plan again after that run, so that the service is planned with its owner."
+	teamWithoutOperations = "%s, is JSM team %s, and the JSM read lists no Operations for that team: only a team with Operations can own a service. " +
+		"The run of a plan that migrates the team turns Operations on for it. " +
+		"Run plan again after that run, or once you have turned Operations on for the team in JSM. " +
+		"Where the plan reports the team as archived or deleted (team_link_gone), no plan migrates it until that is settled."
+	teamReadStale = "%s, is JSM team %s, which an earlier run linked after the JSM read this plan uses was made, so the read cannot say whether the team has Operations by now. " +
+		"Run plan again without " + onlyFlag + ", or with " + onlyFlag + " jsm, so that JSM is read again."
+)
 
 func (p *planner) note(class messages.Class, code, item, text string) {
 	p.Messages = append(p.Messages, messages.Message{Class: class, Code: code, Item: item, Text: text})
@@ -108,7 +144,7 @@ func (p *planner) note(class messages.Class, code, item, text string) {
 // plan makes the items and the messages. fieldsNote is why the read lists
 // no or not all custom field values, if it does not.
 func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote string) (run.Planned, error) {
-	p := &planner{inUse: map[string]int{}}
+	p := &planner{inUse: map[string]int{}, read: t.read, teamLinkedAfter: map[string]int64{}}
 	byName := map[string][]string{}
 	for ari, svc := range t.services {
 		if !svc.NameWithheld {
@@ -144,23 +180,30 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 			created[l.PagerDuty.ID] = l.Called
 			linkedAfter[l.PagerDuty.ID] = l.NewerThanJSMRead
 		}
+		if l.PagerDuty.Type == refTeam && l.JSM.Type == refTeam {
+			p.teamLinkedAfter[l.PagerDuty.ID] = l.NewerThanJSMRead
+		}
 	}
 
-	// The plan takes a JSM service's name for unique: whether JSM allows two
-	// services of one name was never checked on a site. So two PagerDuty
-	// services of one name are not both created, and neither can be told to
-	// be the one a JSM service of that name stands for. The whole names
-	// decide that. A name that is cut to fit is also compared as a create
-	// would send it, and there only the service whose name is cut gives way:
-	// one that has the name whole keeps what its name gives it.
+	// The plan takes a JSM service's name for unique: Atlassian asks for a
+	// name that is unique in the site's schema, and what a site answers to
+	// a second service of a name was never seen. So two PagerDuty services
+	// of one name are not both created, and neither can be told to be the
+	// one a JSM service of that name stands for. A service counts under the
+	// name a create of it would use (createName), so the operator can name
+	// two services of one PagerDuty name apart, and a name given to one
+	// service is not also used for another. The whole names decide that. A
+	// name that is cut to fit is also compared as a create would send it,
+	// and there only the service whose name is cut gives way: one that has
+	// the name whole keeps what its name gives it.
 	sameName, sameCut := map[string][]string{}, map[string][]string{}
 	// current is the name of every service of the PagerDuty read, by ID.
 	current := map[string]string{}
 	for _, svc := range sources {
 		current[svc.ID] = svc.Name
 		if s.leftOut(svc) == "" && knownStatus(svc.Status) && svc.Name != "" {
-			name, _ := fit(svc.Name)
-			sameName[fold(svc.Name)] = append(sameName[fold(svc.Name)], svc.ID)
+			whole, name, _ := s.createName(svc)
+			sameName[fold(whole)] = append(sameName[fold(whole)], svc.ID)
 			sameCut[fold(name)] = append(sameCut[fold(name)], svc.ID)
 		}
 	}
@@ -179,13 +222,15 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 			p.note(messages.ManualTask, "custom_fields_not_read", key, fieldsNotRead(svc.FieldsUnread))
 		}
 		it := review.Item{Key: key, Action: review.Skip, PagerDuty: &review.Ref{Type: refService, ID: svc.ID}}
-		name, cut := fit(svc.Name)
+		whole, name, given := s.createName(svc)
+		cut := name != whole
 		existing, isLinked := linked.Find(*it.PagerDuty, refService)
 		_, exists := t.services[existing.ID]
 		// The JSM services of the same name: the ones the service can be
 		// linked to, and a PagerDuty service another one already stands for.
-		// Only the whole name counts: a name cut to fit is what a create
-		// would use, and says nothing about a service that has it already.
+		// Only the whole PagerDuty name counts: a name cut to fit or given by
+		// the operator is what a create would use, and says nothing about a
+		// service that has it already.
 		var free []string
 		var taken string
 		for _, ari := range byName[fold(svc.Name)] {
@@ -249,7 +294,7 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 			it.Action, it.JSM = review.Map, &existing
 			it.Summary = svc.title() + " is already migrated: an earlier run linked it to this JSM service." + leftInPagerDuty(svc.Settings)
 			p.count(svc.Settings)
-			owner, err := s.linkedOwner(p, it, svc, t, linked, created[svc.ID])
+			owner, err := s.linkedOwner(p, it, svc, t, linked, created[svc.ID], t.read != 0 && t.read <= linkedAfter[svc.ID])
 			if err != nil {
 				return run.Planned{}, err
 			}
@@ -267,48 +312,54 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 			}
 			p.note(messages.ManualTask, code, key, text)
 			gone()
-		case len(sameName[fold(svc.Name)]) > 1:
+		case len(sameName[fold(whole)]) > 1:
 			it.Action = review.Manual
-			it.Summary = svc.title() + " is not migrated: another PagerDuty service has the same name."
-			p.note(messages.ManualTask, "name_not_unique", key, fmt.Sprintf(
-				"PagerDuty services %s have this name, whatever the case, and a JSM service's name is unique. Rename them in PagerDuty, or leave all but one out with %s or %s, then run plan again.",
-				strings.Join(sameName[fold(svc.Name)], ", "), deferFlag, excludeFlag))
+			why, text := s.sharedName(svc.ID, sameName[fold(whole)], given)
+			it.Summary = svc.title() + " is not migrated: " + why
+			p.note(messages.ManualTask, "name_not_unique", key, text)
 			gone()
 		case !create && len(free) == 1:
 			it.Action, it.JSM = review.Map, &review.Ref{Type: refService, ID: free[0]}
 			it.Summary = "Link " + svc.title() + " to the JSM service of the same name. Nothing in that service changes." + leftInPagerDuty(svc.Settings)
 			p.count(svc.Settings)
 			p.note(messages.Warning, "matched_by_name", key, fmt.Sprintf(
-				"The site already has a service with this name, and the name is all that says they are the same service. Accept this to link them. To create a second service instead, use %s; to leave the service out, use %s or %s.",
-				createFlag, deferFlag, excludeFlag))
+				"The site already has a service with this name, and the name is all that says they are the same service. Accept this to link them. "+
+					"To create a service of its own instead, give it a name the site does not have with %s; to leave the service out, use %s or %s.",
+				nameOfItsOwn(svc.ID), deferFlag, excludeFlag))
 			gone()
-			if _, err := s.linkedOwner(p, it, svc, t, linked, false); err != nil {
+			if _, err := s.linkedOwner(p, it, svc, t, linked, false, false); err != nil {
 				return run.Planned{}, err
 			}
 		case !create && len(free) > 1:
 			it.Action = review.Manual
 			it.Summary = svc.title() + " is not migrated: several JSM services have its name."
 			p.note(messages.Blocker, "several_services_match", key, fmt.Sprintf(
-				"%d JSM services have this name, so the plan cannot tell which one to link. Create another with %s, or leave the service out with %s or %s, then run plan again.",
-				len(free), createFlag, deferFlag, excludeFlag))
+				"%d JSM services have this name, so the plan cannot tell which one to link. Create one under a name the site does not have with %s, or leave the service out with %s or %s, then run plan again.",
+				len(free), nameOfItsOwn(svc.ID), deferFlag, excludeFlag))
 			gone()
 		case !create && taken != "":
 			it.Action = review.Manual
 			it.Summary = svc.title() + " is not migrated: the JSM service of its name stands for another PagerDuty service."
 			p.note(messages.Blocker, "service_linked_elsewhere", key, fmt.Sprintf(
 				"The site has a service with this name, but an earlier run linked it to %s, and a JSM service stands for one PagerDuty service. "+
-					"To create a second service with the name, use %s; to leave the service out, use %s or %s; then run plan again.",
-				claimant(taken, current), createFlag, deferFlag, excludeFlag))
+					"To create a service for this one, give it a name the site does not have with %s; to leave the service out, use %s or %s; then run plan again.",
+				claimant(taken, current), nameOfItsOwn(svc.ID), deferFlag, excludeFlag))
 			gone()
 		case cut && len(sameCut[fold(name)]) > 1:
-			// Whatever the operator chose: a create under the cut name is
-			// what the other service's name stands against.
+			// Whether or not the operator would have it created: a create
+			// under the cut name is what the other service's name stands
+			// against. Only a PagerDuty name is cut, so this is a service the
+			// operator gave no name.
 			it.Action = review.Manual
 			it.Summary = svc.title() + " is not migrated: cut to fit, its name is that of another PagerDuty service."
+			forms := "whole or cut to fit"
+			if s.anyNamed(sameCut[fold(name)]) {
+				forms = "whole, cut to fit or given with " + createFlag
+			}
 			p.note(messages.ManualTask, "cut_name_not_unique", key, fmt.Sprintf(
-				"The name is longer than the %d characters a JSM service's name can have, and cut to fit it is no longer its own: whole or cut to fit, the names of PagerDuty services %s are the same, whatever the case. "+
-					"Shorten the name in PagerDuty, or leave all but one of them out with %s or %s, then run plan again.",
-				maxName, strings.Join(sameCut[fold(name)], ", "), deferFlag, excludeFlag))
+				"The name is longer than the %d characters a JSM service's name can have, and cut to fit it is no longer its own: %s, the names of PagerDuty services %s are the same, whatever the case. "+
+					"Shorten the name in PagerDuty, give the service a name of its own with %s, or leave all but one of them out with %s or %s, then run plan again.",
+				maxName, forms, strings.Join(sameCut[fold(name)], ", "), nameOfItsOwn(svc.ID), deferFlag, excludeFlag))
 			gone()
 		case !create && cut && len(byName[fold(name)]) > 0:
 			it.Action = review.Manual
@@ -317,14 +368,29 @@ func (s Step) plan(sources []sourceService, t targets, linked links, fieldsNote 
 				"The name is longer than the %d characters a JSM service's name can have, and cut to fit it is the name of a service the site already has. "+
 					"That does not say that they are the same service, so the plan does not link them. "+
 					"If they are, shorten the name in PagerDuty to that service's name, and the next plan offers to link them. "+
-					"To create a second service with the cut name, use %s; to leave the service out, use %s or %s; then run plan again.",
-				maxName, createFlag, deferFlag, excludeFlag))
+					"To create a service for this one, give it a name the site does not have with %s; to leave the service out, use %s or %s; then run plan again.",
+				maxName, nameOfItsOwn(svc.ID), deferFlag, excludeFlag))
+			gone()
+		case len(byName[fold(name)]) > 0:
+			// No create is planned under a name the read holds: not under the
+			// PagerDuty name of a service the operator would have created and
+			// not linked, not under that name cut to fit, and not under a name
+			// the operator gave. The links by name above take every service
+			// without that choice whose name the site has, so this asks
+			// nothing of the choice: no way to a create passes it.
+			it.Action = review.Manual
+			// The plan would link the two if the service were not named to
+			// create: by its whole PagerDuty name, to the one service of it.
+			link := create && fold(name) == fold(svc.Name) && len(free) == 1
+			summary, text := nameInUse(svc, t.services[byName[fold(name)][0]].Name, given, cut, link)
+			it.Summary = summary
+			p.note(messages.Blocker, "create_name_in_use", key, text)
 			gone()
 		default:
 			if isLinked {
 				p.note(messages.Information, "linked_service_gone", key, "An earlier run linked this service to a JSM service that the site no longer has, so it is planned again.")
 			}
-			owner, err := s.planCreate(p, &it, svc, name, t, linked)
+			owner, err := s.planCreate(p, &it, svc, name, given, t, linked)
 			if err != nil {
 				return run.Planned{}, err
 			}
@@ -387,6 +453,88 @@ func claimant(id string, current map[string]string) string {
 	return "PagerDuty service " + review.Quote(id)
 }
 
+// createName is the name a create of svc uses: the one the operator gave
+// the service, or else its PagerDuty name, cut to fit. whole is the name
+// before the cut, which only a PagerDuty name gets, and given reports that
+// the name is the operator's. Every check of a create's name goes by this
+// name. A link by name does not: it goes by the PagerDuty name alone.
+func (s Step) createName(svc sourceService) (whole, name string, given bool) {
+	if whole, given = s.Choices.CreateAs[svc.ID]; given {
+		return whole, whole, true
+	}
+	name, _ = fit(svc.Name)
+	return svc.Name, name, false
+}
+
+// anyNamed reports whether the operator gave one of the services a name.
+func (s Step) anyNamed(ids []string) bool {
+	return slices.ContainsFunc(ids, func(id string) bool {
+		_, given := s.Choices.CreateAs[id]
+		return given
+	})
+}
+
+// nameOfItsOwn is the choice that gives a service the name it is created
+// under, as a message tells the operator to make it.
+func nameOfItsOwn(id string) string { return createFlag + " " + id + "=NAME" }
+
+// sharedName says that the plan has one name for the services ids, of which
+// id is the one the message is about, and what the operator can do. why is
+// the item's reason. One of the services can be linked by an earlier run,
+// which gets no name from this plan, so the text says what the names are
+// and not what a service would get.
+func (s Step) sharedName(id string, ids []string, given bool) (why, text string) {
+	list := strings.Join(ids, ", ")
+	if !s.anyNamed(ids) {
+		return "another PagerDuty service has the same name.", fmt.Sprintf(
+			"PagerDuty services %s have this name, whatever the case, and the plan creates no two services of one name. "+
+				"Rename them in PagerDuty, give this one a name of its own with %s, or leave all but one out with %s or %s, then run plan again.",
+			list, nameOfItsOwn(id), deferFlag, excludeFlag)
+	}
+	ways := fmt.Sprintf("Rename this one in PagerDuty, give it a name of its own with %s", nameOfItsOwn(id))
+	if given {
+		// Its PagerDuty name is not the one that counts.
+		ways = fmt.Sprintf("Give this one another name with %s", nameOfItsOwn(id))
+	}
+	return "the plan has one name for it and for another PagerDuty service.", fmt.Sprintf(
+		"PagerDuty services %s have one name for the plan, whatever the case: the name a service has in PagerDuty, or the one %s gives it. "+
+			"The plan creates no two services of one name. %s, or leave all but one of them out with %s or %s, then run plan again.",
+		list, createFlag, ways, deferFlag, excludeFlag)
+}
+
+// nameInUse is the summary and the blocker of a service that is not created
+// because the site has a service of the name its create would use. has is
+// that name as the site has it, and link reports that the plan would link
+// the two if the service were not named to create.
+//
+// Atlassian's guide asks for a name that is unique in the site's schema. It
+// does not say what a site answers to a second service of a name, and that
+// was never seen, so the text claims no more than the guide does.
+//
+// Only a service in --create-services gets here, and a service is in one
+// list alone (ParseChoices). So the way to leave it out is said as a move:
+// added to another list while it is in this one, it stops the command.
+func nameInUse(svc sourceService, has string, given, cut, link bool) (summary, text string) {
+	way := "Give the service a name of its own with " + nameOfItsOwn(svc.ID)
+	switch {
+	case given:
+		summary = fmt.Sprintf("%s is not migrated: the site already has a service of the name %s gives it.", svc.title(), createFlag)
+		text = fmt.Sprintf("The site already has a service named %s, which is the name %s gives this service.", review.Quote(has), createFlag)
+		way = "Give the service another name with " + nameOfItsOwn(svc.ID)
+	case cut:
+		summary = svc.title() + " is not migrated: cut to fit, its name is that of a JSM service the site already has."
+		text = fmt.Sprintf("The name is longer than the %d characters a JSM service's name can have, and cut to fit it is the name of a service the site already has.", maxName)
+	default:
+		summary = svc.title() + " is not migrated: the site already has a service of its name, and the plan creates none under a name the site has."
+		text = fmt.Sprintf("The site already has a service named %s, which is this service's name.", review.Quote(has))
+	}
+	if link {
+		way += fmt.Sprintf("; take it out of %s to link the two", createFlag)
+	}
+	return summary, fmt.Sprintf("%s Atlassian asks for a name that is unique in the site's schema, so the plan creates no service under a name the site already has, whatever its case. "+
+		"%s; or move it from %s to %s or %s to leave it out; then run plan again.", text, way, createFlag, deferFlag, excludeFlag)
+}
+
 // leftOut says why a service is not migrated whatever the site holds, or
 // nothing for a service that is: the operator left it out, or PagerDuty
 // reports it as disabled or in maintenance.
@@ -413,7 +561,8 @@ func knownStatus(status string) bool {
 // planCreate makes it the item that creates svc under name, and returns the
 // item that sets its owner, when it has one. A service whose owner cannot be
 // set yet is left for a later plan instead of being created without one.
-func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name string, t targets, linked links) (*review.Item, error) {
+// given reports that name is the operator's and not the PagerDuty name.
+func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name string, given bool, t targets, linked links) (*review.Item, error) {
 	team, code, problem := s.Choices.ownerOf(svc)
 	if problem != "" {
 		it.Action = review.Manual
@@ -424,7 +573,7 @@ func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name st
 		}
 		return nil, nil
 	}
-	c := creation{Name: name, Description: svc.Description}
+	c := creation{Name: name, Description: svc.Description, Chosen: s.Choices.Create[svc.ID]}
 	var o *ownership
 	if team != nil {
 		jsmTeam, migrated := linked.Find(review.Ref{Type: refTeam, ID: team.ID}, refTeam)
@@ -433,13 +582,23 @@ func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name st
 		case !migrated:
 			it.Summary = svc.title() + " is left out for now: its owner team is not migrated yet."
 			p.note(messages.ManualTask, "owner_team_not_migrated", it.Key, fmt.Sprintf(
-				"The service's owner, %s, has no JSM team yet. Migrate the team, then run plan again.", team.label()))
+				"The service's owner, "+teamNotLinked, team.label()))
+			return nil, nil
+		case !operations && t.incomplete:
+			// The read's own blocker says what to fix. A task that sends the
+			// operator to turn Operations on would be a wrong step for a
+			// team that has them.
+			it.Summary = svc.title() + " is left out for now: the JSM read is incomplete, so it cannot say whether its owner team has Operations."
+			return nil, nil
+		case !operations && p.stale(team.ID):
+			it.Summary = svc.title() + " is left out for now: the JSM read is older than the run that linked its owner team."
+			p.note(messages.ManualTask, "owner_team_read_older_than_link", it.Key, fmt.Sprintf(
+				"The service's owner, "+teamReadStale, team.label(), review.Quote(jsmTeam.ID)))
 			return nil, nil
 		case !operations:
 			it.Summary = svc.title() + " is left out for now: its owner team has no Operations on the site."
 			p.note(messages.ManualTask, "owner_team_without_operations", it.Key, fmt.Sprintf(
-				"The service's owner, %s, is JSM team %s, which has no Operations on the site, and only a team with Operations can own a service. Turn Operations on for the team, then run plan again.",
-				team.label(), review.Quote(jsmTeam.ID)))
+				"The service's owner, "+teamWithoutOperations, team.label(), review.Quote(jsmTeam.ID)))
 			return nil, nil
 		}
 		c.Team = jsmTeam.ID
@@ -451,16 +610,25 @@ func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name st
 		return nil, err
 	}
 	it.Action = review.Create
+	// A summary names the service by its PagerDuty name, which is how the
+	// operator knows it. Where the JSM service gets another one from the
+	// operator, the create says so, and what follows the create names the
+	// JSM service by the name it has then.
+	as, created := "", svc.title()
+	if given && name != svc.Name {
+		created = review.Quote(name)
+		as = " under the name " + created + ","
+	}
 	if o == nil {
-		it.Summary = fmt.Sprintf("Create the JSM service %s as a Software Service of Tier %d, without an owner: PagerDuty lists no team for it.%s",
-			svc.title(), tier, leftInPagerDuty(svc.Settings))
+		it.Summary = fmt.Sprintf("Create the JSM service %s%s as a Software Service of Tier %d, without an owner: PagerDuty lists no team for it.%s",
+			svc.title(), as, tier, leftInPagerDuty(svc.Settings))
 		return nil, nil
 	}
-	it.Summary = fmt.Sprintf("Create the JSM service %s as a Software Service of Tier %d, with %s as its responders.%s",
-		svc.title(), tier, team.label(), leftInPagerDuty(svc.Settings))
+	it.Summary = fmt.Sprintf("Create the JSM service %s%s as a Software Service of Tier %d, with %s as its responders.%s",
+		svc.title(), as, tier, team.label(), leftInPagerDuty(svc.Settings))
 	owner := review.Item{
 		Key: ownerKey(svc.ID), Action: review.Create, PagerDuty: it.PagerDuty, DependsOn: []string{it.Key},
-		Summary: fmt.Sprintf("Make %s the owner team of the JSM service %s.", team.label(), svc.title()),
+		Summary: fmt.Sprintf("Make %s the owner team of the JSM service %s.", team.label(), created),
 	}
 	if owner.Payload, err = json.Marshal(o); err != nil {
 		return nil, err
@@ -482,13 +650,23 @@ func (s Step) planCreate(p *planner, it *review.Item, svc sourceService, name st
 // does not tell these from an owner call that never took effect, and a call
 // the plan shows is better than a service that stays without its owner and
 // without a word.
-func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targets, linked links, created bool) (*review.Item, error) {
+//
+// olderRead reports that the JSM read is from before the run that linked the
+// service last. That run may be the one that set the owner, so the texts then
+// say what the read lists and not what the site has: the call stays planned,
+// and the run reads the service before it sends it (applyOwner).
+func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targets, linked links, created, olderRead bool) (*review.Item, error) {
 	existing := t.services[it.JSM.ID]
+	ownerless, which := "it has no owner team now.", "which has no owner team now."
+	if olderRead {
+		ownerless = "the JSM read this plan uses lists no owner team for it. The read is from before the run that linked the service last, so the service can have its owner by now."
+		which = "for which the JSM read this plan uses lists no owner team. The read is from before the run that linked the service last: apply reads the service first, and sends nothing if it has its owner by now."
+	}
 	// outstanding says what the owner of a service a run created waits for.
 	outstanding := func(format string, args ...any) {
 		if created && !existing.Owned {
 			p.note(messages.ManualTask, "owner_outstanding", it.Key,
-				"An earlier run created this JSM service, and it has no owner team now. "+fmt.Sprintf(format, args...))
+				"An earlier run created this JSM service, and "+ownerless+" "+fmt.Sprintf(format, args...))
 		}
 	}
 	team, code, _ := s.Choices.ownerOf(svc)
@@ -505,7 +683,7 @@ func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targe
 	opsTeam, operations := t.opsTeams[jsmTeam.ID]
 	switch {
 	case !migrated:
-		outstanding("The service's owner in PagerDuty, %s, has no JSM team yet. Migrate the team, then run plan again.", team.label())
+		outstanding("The service's owner in PagerDuty, "+teamNotLinked, team.label())
 	case existing.Owned && existing.OwnerTeam == jsmTeam.ID:
 	case existing.Owned:
 		p.note(messages.Information, "owner_differs", it.Key, fmt.Sprintf(
@@ -513,13 +691,21 @@ func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targe
 	case !created:
 		p.note(messages.Information, "owner_not_set", it.Key, fmt.Sprintf(
 			"In PagerDuty the service belongs to %s. The JSM service has no owner team, and the plan leaves it so. Set its owner in JSM if it should have one.", team.label()))
+	case !operations && p.stale(team.ID):
+		outstanding("The service's owner in PagerDuty, "+teamReadStale, team.label(), review.Quote(jsmTeam.ID))
 	case !operations:
-		outstanding("The service's owner in PagerDuty, %s, is JSM team %s, which has no Operations on the site, and only a team with Operations can own a service. Turn Operations on for the team, then run plan again.",
-			team.label(), review.Quote(jsmTeam.ID))
+		outstanding("The service's owner in PagerDuty, "+teamWithoutOperations, team.label(), review.Quote(jsmTeam.ID))
 	default:
+		// The JSM service by the name the read holds for it: a run can have
+		// created it under a name the operator gave, and not under the
+		// PagerDuty name.
+		service := svc.title()
+		if existing.Name != "" {
+			service = review.Quote(existing.Name)
+		}
 		owner := review.Item{
 			Key: ownerKey(svc.ID), Action: review.Create, PagerDuty: it.PagerDuty, DependsOn: []string{it.Key},
-			Summary: fmt.Sprintf("Make %s the owner team of the JSM service %s, which an earlier run created and which has no owner team now.", team.label(), svc.title()),
+			Summary: fmt.Sprintf("Make %s the owner team of the JSM service %s, which an earlier run created and %s", team.label(), service, which),
 		}
 		var err error
 		if owner.Payload, err = json.Marshal(ownership{Team: jsmTeam.ID, OpsgenieTeam: opsTeam}); err != nil {
@@ -533,14 +719,23 @@ func (s Step) linkedOwner(p *planner, it review.Item, svc sourceService, t targe
 // report adds the messages about the services as a whole.
 func (s Step) report(p *planner, services int, found map[string]bool, fieldsNote string) {
 	var unmatched []string
+	// afterComma notes an ID that can be the rest of a name: a comma ends
+	// an entry of --create-services, so what follows one inside a name is
+	// read as an entry of its own, and passes for an ID where it looks like
+	// one.
+	afterComma := false
 	for _, id := range s.Choices.services() {
 		if !found[id] {
 			unmatched = append(unmatched, review.Quote(id))
+			afterComma = afterComma || (s.Choices.Create[id] && len(s.Choices.CreateAs) > 0)
 		}
 	}
 	if len(unmatched) > 0 {
-		p.note(messages.Warning, "choice_unmatched", "", fmt.Sprintf(
-			"These IDs in %s, %s, %s or %s are no PagerDuty service's: %s", ownersFlag, excludeFlag, deferFlag, createFlag, listed(unmatched)))
+		text := fmt.Sprintf("These IDs in %s, %s, %s or %s are no PagerDuty service's: %s", ownersFlag, excludeFlag, deferFlag, createFlag, listed(unmatched))
+		if afterComma {
+			text += fmt.Sprintf(" A comma separates the entries of %s, so what follows a comma inside a NAME is read as an entry of its own, and the service gets the name without it: check the names the plan creates services under.", createFlag)
+		}
+		p.note(messages.Warning, "choice_unmatched", "", text)
 	}
 	if services == 0 {
 		return

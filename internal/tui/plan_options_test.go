@@ -131,7 +131,7 @@ func TestReviewPlanGivesBackTheSettingsOfTheNewPlan(t *testing.T) {
 	// Plan again, with the settings as they are.
 	got, err = ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r)
 	if err != nil || got != (PlanOutcome{Next: NextPlan, Plan: r.Options}) ||
-		!strings.Contains(out.String(), "Plan again with these settings? Who grants JSM access: nobody: a plan to review only. Stakeholders to include: P4. Read: PagerDuty and JSM. Plan: the migration.\n"+
+		!strings.Contains(out.String(), "Plan again with these settings? Who grants JSM access: nobody: users and teams are for review only. Stakeholders to include: P4. Read: PagerDuty and JSM. Plan: the migration.\n"+
 			"1. Plan with these settings\n2. Change the settings first\n3. Back\nEnter a number between 1 and 3 (Enter keeps 1): ") {
 		t.Errorf("by number, as they are: %+v, %v\n%s", got, err, out.String())
 	}
@@ -143,7 +143,7 @@ func TestReviewPlanGivesBackTheSettingsOfTheNewPlan(t *testing.T) {
 		t.Errorf("by number, changed: %+v, %v, want %+v\n%s", got, err, want, out.String())
 	}
 	for _, s := range []string{
-		"Who grants JSM access?\n1. nobody: a plan to review only. The plan proposes a mapping for each user, to review.",
+		"Who grants JSM access?\n1. nobody: users and teams are for review only. The plan proposes a mapping for each user and lists the teams, to review.",
 		"Stakeholders to include, as PagerDuty IDs separated by commas (Enter keeps P4, - for none): ",
 		"Read?\n1. PagerDuty and JSM. Both accounts are read again.\n",
 		"Plan?\n1. the migration. The plan is the one apply runs.\n2. the users' contacts.",
@@ -194,5 +194,89 @@ func TestTheFormFitsNarrowTerminalsAndLongLists(t *testing.T) {
 				t.Errorf("%dx%d %q: the setting under the cursor is not on screen:\n%s", size[0], size[1], keys, strings.Join(lines, "\n"))
 			}
 		}
+	}
+}
+
+// The form has no field for the choices about services, and the new plan
+// is made with them all the same: both forms name them, as what the form
+// cannot change, and give back only the settings they hold. A plan that is
+// given no choice has no such line.
+func TestTheFormNamesTheServiceChoicesOfTheNewPlan(t *testing.T) {
+	const choices = "--exclude-services=PSVC1 --defer-services=PSVC5,PSVC7"
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "non-scim", Stakeholders: "P4"}
+	r.ServiceChoices = choices
+	r.OptionsNote = "JSM_OPS_MIGRATOR_USER_PROVISIONING is set in the environment."
+	m, _ := planning(t, planSized(r, 110, 34), "r")
+	if got := planScreen(m); !strings.Contains(got, "each can use an agent seat.\n\n"+
+		"Service choices, which the form cannot change: "+choices+".\n"+
+		"A change to who grants access or to the stakeholders is saved in config.yaml for this workspace, for apply\n"+
+		"and for the plans after this one.\n"+
+		"JSM_OPS_MIGRATOR_USER_PROVISIONING is set in the environment.\n") {
+		t.Errorf("the form:\n%s", got)
+	}
+	// They come before the notes, which a low terminal loses first.
+	for _, size := range [][2]int{{80, 24}, {50, 24}} {
+		low, _ := planning(t, planSized(r, size[0], size[1]), "r↓↓↓")
+		if got := strings.Join(strings.Fields(planScreen(low)), " "); !strings.Contains(got, "Service choices, which the form cannot change: "+choices+".") {
+			t.Errorf("%dx%d: the choices are not on screen:\n%s", size[0], size[1], planScreen(low))
+		}
+	}
+	// The cursor does not reach them, and Enter plans with the settings.
+	if left, ended := planning(t, m, "↓↓↓↓↓→⏎"); !ended || left.outcome() != (PlanOutcome{Next: NextPlan, Plan: PlanOptions{Provisioning: "non-scim", Stakeholders: "P4", Kind: KindContacts}}) {
+		t.Errorf("enter: ended %v, %+v", ended, left.outcome())
+	}
+	// A long list is broken at the width of a narrow terminal, and on a
+	// low one the setting under the cursor stays on screen.
+	r.ServiceChoices = "--exclude-services=" + strings.TrimSuffix(strings.Repeat("PSVC1234,", 12), ",")
+	narrow, _ := planning(t, planSized(r, 50, 40), "r")
+	if got := strings.ReplaceAll(planScreen(narrow), "\n", ""); !strings.Contains(got, "PSVC1234,PSVC1234.A change to who grants access") {
+		t.Errorf("50 columns: the end of the list is not on screen:\n%s", planScreen(narrow))
+	}
+	for _, size := range [][2]int{{50, 40}, {80, 24}, {50, 18}, {30, 12}} {
+		for _, keys := range []string{"r", "r↓↓↓"} {
+			sized, _ := planning(t, planSized(r, size[0], size[1]), keys)
+			lines := strings.Split(planScreen(sized), "\n")
+			if len(lines) > size[1]-1 {
+				t.Errorf("%dx%d %q: %d lines", size[0], size[1], keys, len(lines))
+			}
+			for _, l := range lines {
+				if lipgloss.Width(l) > size[0]-1 {
+					t.Errorf("%dx%d %q: a line of %d columns: %q", size[0], size[1], keys, lipgloss.Width(l), l)
+				}
+			}
+			if size[0] >= 50 && !strings.Contains(strings.Join(lines, "\n"), "\n> ") {
+				t.Errorf("%dx%d %q: the setting under the cursor is not on screen:\n%s", size[0], size[1], keys, strings.Join(lines, "\n"))
+			}
+		}
+	}
+
+	r.ServiceChoices = ""
+	without, _ := planning(t, planSized(r, 110, 34), "r")
+	if got := planScreen(without); strings.Contains(got, "Service choices") ||
+		!strings.Contains(got, "and for the plans after this one.\nJSM_OPS_MIGRATOR_USER_PROVISIONING is set in the environment.\n") {
+		t.Errorf("the form of a plan without a choice:\n%s", got)
+	}
+
+	// The numbered form names them last in its question.
+	t.Setenv("ACCESSIBLE", "1")
+	r.ServiceChoices = choices
+	var out bytes.Buffer
+	got, err := ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r)
+	if err != nil || got != (PlanOutcome{Next: NextPlan, Plan: r.Options}) ||
+		!strings.Contains(out.String(), "Read: PagerDuty and JSM. Plan: the migration. Service choices, which the form cannot change: "+choices+".\n1. Plan with these settings\n") {
+		t.Errorf("by number: %+v, %v\n%s", got, err, out.String())
+	}
+	// Changing the settings first asks for the four the form holds.
+	out.Reset()
+	if _, err = ReviewPlan(context.Background(), strings.NewReader("7\n2\n\n\n\n\n"), &out, false, r); err != nil ||
+		strings.Count(out.String(), "Service choices") != 1 {
+		t.Errorf("by number, changed: %v\n%s", err, out.String())
+	}
+	r.ServiceChoices = ""
+	out.Reset()
+	if _, err = ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r); err != nil ||
+		!strings.Contains(out.String(), "Plan: the migration.\n1. Plan with these settings\n") || strings.Contains(out.String(), "Service choices") {
+		t.Errorf("by number, without a choice: %v\n%s", err, out.String())
 	}
 }

@@ -14,7 +14,7 @@ import (
 // otherwise gives plan as flags.
 type PlanOptions struct {
 	// Provisioning says who grants JSM access on the site: nobody through
-	// this tool for "", whose plan is for review only, the migration admin
+	// this tool for "", which leaves users and teams for review, the migration admin
 	// by invitation for "non-scim", and an identity provider for "scim".
 	Provisioning string
 	// Stakeholders are the PagerDuty IDs of the stakeholders to plan
@@ -65,7 +65,7 @@ type planChoice struct{ value, name, means string }
 // planChoices are the values of each field that is chosen, not typed.
 var planChoices = map[int][]planChoice{
 	provisioningField: {
-		{"", "nobody: a plan to review only", "The plan proposes a mapping for each user, to review. Apply invites nobody and grants no access."},
+		{"", "nobody: users and teams are for review only", "The plan proposes a mapping for each user and lists the teams, to review. Apply invites nobody, grants no access and migrates no team. It still makes the plan's other calls, such as the ones that create services."},
 		{"non-scim", "the migration admin, by invitation (non-SCIM)", "The plan proposes an invitation for each login that needs JSM access. Apply sends the ones you accept, and each can use an agent seat."},
 		{"scim", "the identity provider (SCIM)", "The plan leaves access to the identity provider: it names the users to provision there, and maps those who have access."},
 	},
@@ -120,6 +120,12 @@ const stakeholdersMeans = "The PagerDuty IDs of the stakeholders to plan standar
 
 // planSettingsSaved says which of the settings outlive the plan.
 const planSettingsSaved = "A change to who grants access or to the stakeholders is saved in config.yaml for this workspace, for apply and for the plans after this one."
+
+// serviceChoicesLabel comes before the choices about services that the new
+// plan is made with. They are no setting of the form, and the label says
+// so: an operator who reads them among the settings would look for the
+// field that changes them.
+const serviceChoicesLabel = "Service choices, which the form cannot change"
 
 // chosen is the value of a field that is chosen, as plan takes it.
 func (o PlanOptions) chosen(field int) string {
@@ -290,6 +296,12 @@ func (m planModel) renderOptions() frame {
 	lines = append(lines, "")
 	lines = append(lines, strings.Split(wrap(means, width), "\n")...)
 	lines = append(lines, "")
+	if m.plan.ServiceChoices != "" {
+		// Before the notes: a terminal too low for the form loses its end
+		// first, and what the plan is made with matters more than what the
+		// form saves.
+		lines = append(lines, strings.Split(wrap(serviceChoicesLabel+": "+m.plan.ServiceChoices+".", width), "\n")...)
+	}
 	lines = append(lines, wrappedLines(t, Muted, planSettingsSaved, width)...)
 	if m.plan.OptionsNote != "" {
 		lines = append(lines, wrappedLines(t, Caution, m.plan.OptionsNote, width)...)
@@ -321,6 +333,9 @@ func optionsByLine(ctx context.Context, ask lineQuestions, r PlanReview) (PlanOp
 			}
 		}
 		lines[field] = fmt.Sprintf("%s: %s", label, value)
+	}
+	if r.ServiceChoices != "" {
+		lines = append(lines, serviceChoicesLabel+": "+r.ServiceChoices)
 	}
 	which, err := ask.choose(ctx, "Plan again with these settings? "+strings.Join(lines, ". ")+".", []Option{
 		{Key: "same", Label: "Plan with these settings"}, {Key: "other", Label: "Change the settings first"}, {Key: "back", Label: "Back"},

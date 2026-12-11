@@ -4,7 +4,7 @@ A team migration gives each PagerDuty team one Atlassian team, adds the members 
 
 ## Choose whether the plan writes
 
-Teams follow the users. A plan without a [user provisioning policy](users.md#choose-who-provisions-access) is review only: it lists every PagerDuty team with what the CLI would do and makes no call for teams. Choose a policy and the same plan migrates teams, because members and team admins are taken from the user mappings that the run verifies.
+Teams follow the users. A plan without a [user provisioning policy](users.md#choose-who-provisions-access) is review only for teams: it lists every PagerDuty team with what the CLI would do and makes no call for teams. Choose a policy and the same plan migrates teams, because members and team admins are taken from the user mappings that the run verifies.
 
 ```yaml
 user_provisioning: scim

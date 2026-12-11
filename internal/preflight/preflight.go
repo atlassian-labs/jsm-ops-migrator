@@ -83,7 +83,6 @@ var (
 )
 
 var apiChecks = map[ID]API{
-	Services:          ServicesAPI,
 	UserNotifications: UserNotificationsAPI,
 	GlobalEscalations: GlobalEscalationsAPI,
 }
@@ -141,6 +140,12 @@ type Report struct {
 	// check passed, but no step that looks users up can run with it, so
 	// login does not store it. A key created with scopes can be like this.
 	OrgKeyDenied bool `json:"-"`
+	// ServicesNotInPlan means the site answered the services check that its
+	// plan has no services. The check stays a warning, because a plan can be
+	// made on such a site. A call for services cannot succeed there, so apply
+	// hands the answer to the services step, which refuses the plan's calls
+	// before anything is written.
+	ServicesNotInPlan bool `json:"-"`
 	// Operator is the operator's account, when the org admin check found it.
 	// The confirmation before apply records it.
 	Operator *Account `json:"operator,omitempty"`
@@ -219,6 +224,8 @@ func (r *run) check(id ID) (Status, string) {
 		return r.jsmPlan()
 	case Clock:
 		return r.clock()
+	case Services:
+		return r.services()
 	}
 	if api, ok := apiChecks[id]; ok {
 		return r.api(api)
@@ -445,6 +452,18 @@ func (r *run) clock() (Status, string) {
 	return Failed, fmt.Sprintf("%s %s the site's clock; JSM rejects override starts more than 10 minutes in the past, so set it right first", off, direction)
 }
 
+// services checks the API the services step reads and writes through. A
+// site on the free plan has no services, whatever the API answers, so the
+// stated plan decides first. The check also runs before apply and resume,
+// whose plan was made with the JSM plan stated then, so its words are
+// about a plan made for a Free site and not about the one on hand.
+func (r *run) services() (Status, string) {
+	if r.in.JSMPlan == "free" {
+		return Warning, "JSM Free has no services: a plan made for it creates none and lists each PagerDuty service to create by hand"
+	}
+	return r.api(ServicesAPI)
+}
+
 func (r *run) api(api API) (Status, string) {
 	switch {
 	case len(r.in.Credentials.Missing(credentials.AtlassianEmail, credentials.AtlassianToken)) > 0:
@@ -456,8 +475,27 @@ func (r *run) api(api API) (Status, string) {
 		// token the site did not accept is not sent again.
 		return NotChecked, "needs a working Atlassian email and API token"
 	}
-	ok, err := r.c.Atlassian.HasAPI(r.ctx, r.cloudID(), api)
+	ok, err := r.c.Atlassian.HasAPI(r.ctx, r.cloudID(), r.in.Site, api)
 	switch {
+	case api == ServicesAPI && errors.Is(err, httperr.ErrNotInPlan):
+		// The site answered, so the check ran. The services step takes the
+		// same answer for a site without services and blocks the plan until
+		// the stated plan agrees, so the way out is named here already. It
+		// is named as a plan's: apply and resume show this text too, and a
+		// resume that states free stops while its run has a call for
+		// services without a result.
+		// The answer is the site's own word on its plan, which no stated
+		// plan is, so the report keeps it for apply.
+		r.report.ServicesNotInPlan = true
+		return Warning, "the site answered that its plan has no services, so a plan cannot place them: " +
+			"if the site is on JSM Free, plan with --jsm-plan free"
+	case api == ServicesAPI && errors.Is(err, httperr.ErrForbidden):
+		// The API answered, and closes these reads to this credential. Only
+		// the check can say what to do about that: the read that fails next
+		// names the call, not the way out.
+		_, detail := notChecked(err)
+		return Warning, strings.TrimSuffix(detail, ".") +
+			"; a plan cannot read the site's services with this credential: if the API token has scopes, use one without"
 	case err != nil:
 		return notChecked(err)
 	case ok:

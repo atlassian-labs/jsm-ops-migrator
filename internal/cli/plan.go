@@ -57,9 +57,14 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	e.ContactPlan = domainFlag != ""
 	if e.ContactPlan {
 		checks = planChecks(checks, true)
-		if f.Only == "pagerduty" {
-			checks = append(checks, preflight.JSMPlan)
-		}
+	}
+	// The stated plan decides what the contacts and the services steps
+	// plan, whichever side is read. A contact plan cannot be made without
+	// it. The services step can: with none stated it plans from what the
+	// JSM read holds. So a stated plan is checked here too, which puts it
+	// in the form the steps compare, and a missing one is not asked for.
+	if f.Only == "pagerduty" && (e.ContactPlan || strings.TrimSpace(env.Config.JSMPlan) != "") {
+		checks = append(slices.Clone(checks), preflight.JSMPlan)
 	}
 	report, err := runChecks(ctx, env, creds, checks, slices.Contains(checks, preflight.JSMPlan))
 	if err != nil {
@@ -144,11 +149,21 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	}
 
 	// Kept with the version: a new plan asked for from its review repeats
-	// this one, with what it was made with and not what the workspace is
-	// set to by then.
+	// these settings of this one, and not what the workspace is set to by
+	// then. The choices about services are among them although the form
+	// has no field for them: a service excluded with a flag would
+	// otherwise be planned again by an untouched form. The choices about
+	// teams are not: that plan takes them as any plan does.
 	e.Settings = &engine.PlanSettings{
 		UserProvisioning: env.Config.UserProvisioning, IncludeStakeholders: stakeholderIDs(env.Config.IncludeStakeholders),
 		Only: f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
+	}
+	// Only a plan of the migration keeps them: building its steps reads
+	// them, and fails at a setting the steps cannot take as a choice. No
+	// step of a contact plan reads them, so such a plan would keep, and
+	// its review would show, a setting that nothing checked.
+	if !e.ContactPlan {
+		e.Settings.Services = serviceChoices(env.Config)
 	}
 	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])
@@ -260,7 +275,11 @@ func planChecks(checks []preflight.ID, contacts bool) []preflight.ID {
 		return checks
 	}
 	// Contact runs exercise admin-on-behalf access for each mapped account.
-	return slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool { return id == preflight.UserNotifications })
+	// They run no services step, so the check of its API has nothing to
+	// say about them and its two reads are not made.
+	return slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool {
+		return id == preflight.UserNotifications || id == preflight.Services
+	})
 }
 
 // Credentials can expire between planning and applying.

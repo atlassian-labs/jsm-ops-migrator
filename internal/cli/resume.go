@@ -101,10 +101,16 @@ func runResume(ctx context.Context, env *Env, f ResumeFlags) (err error) {
 		return out.emit(env, err)
 	}
 	env.Config.CloudID = report.CloudID
+	// The site's answer that its plan has no services, which stops apply
+	// (report.ServicesNotInPlan), is not handed to the steps here. A run
+	// that has started ends only by going on, and plan waits for it to end:
+	// a call the site refuses is recorded as failed with its item, and the
+	// run carries on. Only a create whose answer was lost keeps such a run
+	// open: its lookup fails on that site, and it stays unknown.
 	if e.Steps, err = env.stepsFor(ctx, creds.set, st, PlanFlags{Contacts: contacts}); err != nil {
 		return out.emit(env, err)
 	}
-	if err := e.CheckResumeSteps(r); err != nil {
+	if err := e.CheckResumeSteps(ctx, r); err != nil {
 		return out.emit(env, err)
 	}
 	if env.Output == OutputText {
