@@ -20,6 +20,25 @@ A user whose PagerDuty invitation is still pending is not migrated, so the step 
 
 `mapping.csv` lists the PagerDuty role of every user, so you can filter it for the roles above.
 
+## What is carried over and what is not
+
+Carried over:
+
+- An Account Owner or Global Admin becomes Admin when you plan with `--account-roles assign`. Without it, the plan lists them for you to give the role.
+- Every other migrated user is a User.
+
+Not carried over:
+
+- The Owner role. JSM Operations keeps the owner it has.
+- Read-only access. An Observer becomes a User, who can act on alerts.
+- The permissions a Restricted Access user has on single objects.
+- A Manager's account-wide rights, unless you give that person Admin by hand.
+- Custom roles in JSM Operations. The step creates none and assigns none.
+- Team roles. They are migrated with the teams, not here. See [Teams](teams.md).
+- The roles of users who are not migrated: those whose PagerDuty invitation is pending, and stakeholders you did not include.
+
+The step only ever gives Admin. It never lowers or removes a role, so an account that is already Admin or Owner in JSM Operations stays as it is.
+
 ## Report or assign
 
 Set the policy before `plan`, as a flag, in `config.yaml` or as `JSM_OPS_MIGRATOR_ACCOUNT_ROLES`.
