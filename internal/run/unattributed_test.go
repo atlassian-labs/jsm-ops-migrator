@@ -87,6 +87,7 @@ func (w *workspace) links(id string) int {
 // operator skips it, under the checks of every skip, and the skip is
 // recorded as what it is.
 func TestACreateTheLookupCannotAttributeEndsByTheOperatorsSkip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -176,6 +177,7 @@ func asMessageTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 // lookup's reason is still the step's, also where the create answered
 // without naming its object.
 func TestAnAcknowledgedCreateTheLookupCannotAttributeIsNeverSkipped(t *testing.T) {
+	t.Parallel()
 	const key = "teams/T1"
 	for name, tc := range map[string]struct {
 		callErr error
@@ -243,6 +245,7 @@ func TestAnAcknowledgedCreateTheLookupCannotAttributeIsNeverSkipped(t *testing.T
 // a miss, after which it would be sent again, and not for the operator to
 // skip.
 func TestAnUpdateTheLookupCannotAttributeStaysUnknown(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -289,6 +292,7 @@ func TestAnUpdateTheLookupCannotAttributeStaysUnknown(t *testing.T) {
 // to make the matching objects go away, an operator would change objects
 // that may be someone else's.
 func TestOnlyALookupThatFoundWhatItCannotAttributeOpensTheSkip(t *testing.T) {
+	t.Parallel()
 	const key = "teams/T1"
 	const why = "The team list was cut short, so it does not say."
 	for name, tc := range map[string]struct {
@@ -362,6 +366,7 @@ func TestOnlyALookupThatFoundWhatItCannotAttributeOpensTheSkip(t *testing.T) {
 // A step can leave the reason out, and the entry still has to say what the
 // skip is about: that objects match, and that they are left to a new plan.
 func TestTheOfferSaysWhatTheLookupFoundWithoutTheStepsReason(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -395,6 +400,7 @@ func TestTheOfferSaysWhatTheLookupFoundWithoutTheStepsReason(t *testing.T) {
 // skip after a miss does: on the operator's word that nothing was made. The
 // offer says so, because nothing else asks the operator to check.
 func TestASkipOfferedForObjectsThatAreGoneIsASkipAfterAMiss(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -426,6 +432,7 @@ func TestASkipOfferedForObjectsThatAreGoneIsASkipAfterAMiss(t *testing.T) {
 // the skip of a create without that history is refused. Its entry must not
 // offer what resume then refuses.
 func TestTheSkipIsNotOfferedForACreateWithoutReceiptHistory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -463,6 +470,7 @@ func TestTheSkipIsNotOfferedForACreateWithoutReceiptHistory(t *testing.T) {
 // the three places a lookup is read: after a call that failed, when the run
 // is resumed, and after a create that answered without naming its object.
 func TestAnObjectBesideALookupThatCannotAttributeIsNeverLinked(t *testing.T) {
+	t.Parallel()
 	const key = "teams/T1"
 	theirs := run.Lookup{Outcome: run.LookupUnattributed, Note: sameName, JSM: pdRef("jsm-someone-elses")}
 	for name, tc := range map[string]struct {
@@ -517,6 +525,7 @@ func TestAnObjectBesideALookupThatCannotAttributeIsNeverLinked(t *testing.T) {
 // A lookup that failed is reported as one after a create that named no
 // object too, without the reason it returned beside its error.
 func TestALookupThatFailedAfterACreateThatNamedNoObjectIsReportedAsFailed(t *testing.T) {
+	t.Parallel()
 	const key = "teams/T1"
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -540,6 +549,7 @@ func TestALookupThatFailedAfterACreateThatNamedNoObjectIsReportedAsFailed(t *tes
 // whether or not a resume looked it up before. The item that depends on it
 // is declined, not left waiting.
 func TestACreateInFlightTheLookupCannotAttributeEndsByTheOperatorsSkip(t *testing.T) {
+	t.Parallel()
 	const key, member = "teams/T1", "teams/T1-members"
 	// The journal says that the call is being sent from just before the
 	// call until its answer is recorded.
