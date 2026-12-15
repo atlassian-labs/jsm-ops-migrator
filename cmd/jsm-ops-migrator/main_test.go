@@ -100,6 +100,18 @@ func healthyAPIs() httpx.Config {
 		Now: siteClock,
 	})
 	configureTeamsFake(account, site)
+	var schedules, existingSchedules []any
+	if os.Getenv("TEST_SCHEDULE_INVENTORY") == "1" {
+		schedules = []any{map[string]string{"id": "PS1"}}
+		existingSchedules = []any{map[string]any{"id": "JS1", "name": "Support", "rotations": []any{map[string]string{"id": "R1"}}}}
+		account.Answer("/schedules/PS1", map[string]any{"schedule": map[string]any{
+			"id": "PS1", "type": "schedule", "name": "Primary", "time_zone": "Etc/UTC",
+			"teams": []any{map[string]string{"id": "T1"}}, "schedule_layers": []any{map[string]string{"id": "L1"}},
+		}})
+	}
+	account.List("/schedules", "schedules", schedules)
+	account.List("/v3/schedules", "schedules", nil)
+	site.List(http.MethodGet, site.OpsPath("/v1/schedules"), "values", existingSchedules)
 	roles := []string{"atlassian/org-admin"}
 	if os.Getenv("JSM_OPS_MIGRATOR_TEST_NON_ADMIN") == "1" {
 		roles = nil

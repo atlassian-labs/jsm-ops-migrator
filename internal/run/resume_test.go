@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	stdmaps "maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,6 +73,7 @@ func allDone(t *testing.T, res run.RunResult) {
 // A pause request stops the run before its next item: what was taken stays
 // done, the rest waits, and resume takes the rest once.
 func TestAPauseRequestStopsTheRunBeforeItsNextItem(t *testing.T) {
+	t.Parallel()
 	keys := []string{"teams/T1", "teams/T2", "teams/T3"}
 	for i, key := range keys[:2] {
 		t.Run(key, func(t *testing.T) {
@@ -130,6 +132,7 @@ func TestAPauseRequestStopsTheRunBeforeItsNextItem(t *testing.T) {
 
 // The first Ctrl+C does what pause does.
 func TestTheFirstCtrlCPausesTheRun(t *testing.T) {
+	t.Parallel()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
 	teams := newStep("teams", r)
@@ -156,6 +159,7 @@ func TestTheFirstCtrlCPausesTheRun(t *testing.T) {
 // A pause request for another run is left from one that stopped before it
 // was written; one that cannot be read is taken as meant for this run.
 func TestAPauseRequestForAnotherRunIsIgnored(t *testing.T) {
+	t.Parallel()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
 	teams := newStep("teams", r)
@@ -197,6 +201,7 @@ func TestAPauseRequestForAnotherRunIsIgnored(t *testing.T) {
 
 // Resume looks up uncertain updates before it decides whether to send them.
 func TestResumeLooksUpBeforeItSendsAgain(t *testing.T) {
+	t.Parallel()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
 	teams := newStep("teams", r)
@@ -289,6 +294,7 @@ func TestResumeLooksUpBeforeItSendsAgain(t *testing.T) {
 // the resume that settles it instead of being declined, and says when to
 // resume.
 func TestResumeBelievesNotFoundOnlyOnceTheCallIsOldEnough(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w, e, r := crashSetup(t)
 	// A crash after T1's sending row, before its call: a lookup finds nothing.
@@ -336,6 +342,7 @@ func TestResumeBelievesNotFoundOnlyOnceTheCallIsOldEnough(t *testing.T) {
 // again at most once per ResendAfter and MaxAttempts times in all; then the
 // item fails, for the operator to check, and the run can end.
 func TestResumeSendsACallAtMostMaxAttemptsTimes(t *testing.T) {
+	t.Parallel()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
 	teams := newStep("teams", r)
@@ -403,6 +410,7 @@ func TestResumeSendsACallAtMostMaxAttemptsTimes(t *testing.T) {
 // for it and is dropped: one a crash left unanswered, or one that came as
 // the run stopped.
 func TestAPauseDuringResumesChecksStopsItBeforeItsFirstItem(t *testing.T) {
+	t.Parallel()
 	for _, stop := range []string{"paused", "crashed"} {
 		t.Run(stop, func(t *testing.T) {
 			ctx := context.Background()
@@ -493,6 +501,7 @@ func TestAPauseDuringResumesChecksStopsItBeforeItsFirstItem(t *testing.T) {
 // Withdraw removes what Announce wrote and a request asked since, so a
 // resume that ends before its run starts leaves neither behind.
 func TestWithdrawRemovesTheAnnouncement(t *testing.T) {
+	t.Parallel()
 	w := newWorkspace(t)
 	if err := run.Announce(w.ws, run.ActiveRun{RunID: "20261117-090000-aaaaaa", PlanVersion: 1, StartedAt: now}); err != nil {
 		t.Fatal(err)
@@ -519,6 +528,7 @@ func TestWithdrawRemovesTheAnnouncement(t *testing.T) {
 // that finds nothing is believed; one sooner sends nothing (see
 // TestResumeBelievesNotFoundOnlyOnceTheCallIsOldEnough).
 func TestACrashAtAnyPointThenResumeMakesEachObjectOnce(t *testing.T) {
+	t.Parallel()
 	calls := []string{"teams/T1", "teams/T1-ops", "teams/T3"}
 	for _, key := range calls {
 		for _, p := range run.CrashPoints {
@@ -550,21 +560,34 @@ func TestACrashAtAnyPointThenResumeMakesEachObjectOnce(t *testing.T) {
 // A second crash while resuming changes nothing: each resume starts from
 // what was committed.
 func TestACrashWhileResumingMakesEachObjectOnce(t *testing.T) {
+	t.Parallel()
 	calls := []string{"teams/T1", "teams/T1-ops", "teams/T3"}
 	for _, first := range calls {
 		for _, p := range run.CrashPoints {
+			// Close the store before copying it so every second crash starts from the
+			// same committed first crash, including its on-disk recovery artifacts.
+			seed, engine, firstRemote := crashSetup(t)
+			engine.CrashAt(func(at run.CrashPoint, k string) bool { return at == p && k == first })
+			v := seed.mustLatest(engine)
+			if _, err := engine.Apply(context.Background(), v, confirmation(v)); !errors.Is(err, run.ErrCrashed) {
+				t.Fatalf("applying to first crash at %s %s: %v", first, p, err)
+			}
+			if err := seed.st.Close(); err != nil {
+				t.Fatal(err)
+			}
 			for _, second := range calls {
 				for _, q := range run.CrashPoints {
 					t.Run(fmt.Sprintf("%s %s, then %s %s", first, p, second, q), func(t *testing.T) {
 						t.Parallel()
-						w, e, r := crashSetup(t)
-						e.CrashAt(func(at run.CrashPoint, k string) bool { return at == p && k == first })
-						if _, err := e.Apply(context.Background(), w.mustLatest(e), confirmation(w.mustLatest(e))); !errors.Is(err, run.ErrCrashed) {
-							t.Fatalf("Apply = %v, want the crash", err)
+						dir := t.TempDir()
+						if err := os.CopyFS(dir, os.DirFS(seed.ws.Dir())); err != nil {
+							t.Fatal(err)
 						}
-						w.reopen()
+						w := &workspace{t: t, kp: seed.kp, clock: seed.clock}
+						w.openExisting(dir)
 						w.wait(run.ResendAfter)
-						e = w.engine(e.Steps...)
+						r := &remote{objects: stdmaps.Clone(firstRemote.objects)}
+						e := w.engine(crashStep(r))
 						e.CrashAt(func(at run.CrashPoint, k string) bool { return at == q && k == second })
 						res, err := e.Resume(context.Background())
 						if errors.Is(err, run.ErrCrashed) {
@@ -590,6 +613,12 @@ func crashSetup(t *testing.T) (*workspace, *run.Engine, *remote) {
 	t.Helper()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
+	e := w.engine(crashStep(r))
+	w.plan(e)
+	return w, e, r
+}
+
+func crashStep(r *remote) *fakeStep {
 	teams := newStep("teams", r)
 	teams.honest = true
 	teams.plan = func(run.PlanInput) (run.Planned, error) {
@@ -600,9 +629,7 @@ func crashSetup(t *testing.T) (*workspace, *run.Engine, *remote) {
 			{Key: "teams/T3", Action: review.Update, Summary: "Update Search", PagerDuty: pdRef("T3"), JSM: pdRef("jsm-search")},
 		}}, nil
 	}
-	e := w.engine(teams)
-	w.plan(e)
-	return w, e, r
+	return teams
 }
 
 func teamUpdates(ids ...string) func(run.PlanInput) (run.Planned, error) {
@@ -617,6 +644,7 @@ func teamUpdates(ids ...string) func(run.PlanInput) (run.Planned, error) {
 }
 
 func TestResumeReconcilesASuccessfulCreateWithoutResending(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		ref         *review.Ref
@@ -714,6 +742,7 @@ func TestResumeReconcilesASuccessfulCreateWithoutResending(t *testing.T) {
 }
 
 func TestResumeCanSkipAConfirmedAbsentCreateAfterCrashingBeforeSend(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -758,6 +787,7 @@ func TestResumeCanSkipAConfirmedAbsentCreateAfterCrashingBeforeSend(t *testing.T
 }
 
 func TestUnresolvedCreateDefersOnlyItsDependents(t *testing.T) {
+	t.Parallel()
 	for _, legacy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("settled intermediate=%t", legacy), func(t *testing.T) {
 			ctx := context.Background()
@@ -825,6 +855,7 @@ func TestUnresolvedCreateDefersOnlyItsDependents(t *testing.T) {
 }
 
 func TestResumeWillNotSkipAnOlderCreateWithMissingReceiptHistory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -857,6 +888,7 @@ func TestResumeWillNotSkipAnOlderCreateWithMissingReceiptHistory(t *testing.T) {
 }
 
 func TestResumeUsesTheRunsSnapshotFormat(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w := newWorkspace(t)
 	r := &remote{objects: map[string]int{}}
@@ -888,6 +920,7 @@ func TestResumeUsesTheRunsSnapshotFormat(t *testing.T) {
 // confirmation.md a crash right after the confirmation was recorded left
 // unwritten.
 func TestResumeRebuildsWhatACrashCutShort(t *testing.T) {
+	t.Parallel()
 	w, e, r := crashSetup(t)
 	v := w.mustLatest(e)
 	e.CrashAt(func(at run.CrashPoint, k string) bool { return at == run.CrashPoints[1] && k == "teams/T3" })
@@ -923,6 +956,7 @@ func TestResumeRebuildsWhatACrashCutShort(t *testing.T) {
 }
 
 func TestResumeRefusesWhatItCannotRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w, e, _ := crashSetup(t)
 	if _, err := e.CheckResume(ctx); !errors.Is(err, run.ErrNothingToResume) {
@@ -973,6 +1007,7 @@ func TestResumeRefusesWhatItCannotRun(t *testing.T) {
 // The status is read without the data key or the lock, so the menu and
 // pause can show where a run stands while it is being made.
 func TestTheStatusIsReadWithoutTheKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	w, e, _ := crashSetup(t)
 	other := func() *store.Workspace {
@@ -1018,6 +1053,7 @@ func TestTheStatusIsReadWithoutTheKey(t *testing.T) {
 // Progress is told about each item once its result is committed, with the
 // step's counts, which a resume carries on from.
 func TestProgressIsToldEachItem(t *testing.T) {
+	t.Parallel()
 	w, e, _ := crashSetup(t)
 	var got []string
 	e.Progress = func(p run.Progress) {
@@ -1043,6 +1079,7 @@ func TestProgressIsToldEachItem(t *testing.T) {
 // is looked up again counts as its latest result: once while it stays
 // unknown, and no longer once it is done.
 func TestProgressCountsWhatIsNotDoneAcrossAResume(t *testing.T) {
+	t.Parallel()
 	w := newWorkspace(t)
 	teams := newStep("teams", &remote{objects: map[string]int{}})
 	teams.plan = teamsPlan("T1", "T2", "T3", "T4")
@@ -1083,6 +1120,7 @@ func TestProgressCountsWhatIsNotDoneAcrossAResume(t *testing.T) {
 // A readiness check that is still waiting has no final state, so it is not
 // taken, but it counts as not done for as long as it waits.
 func TestProgressCountsAPendingReadinessCheck(t *testing.T) {
+	t.Parallel()
 	w := newWorkspace(t)
 	s := newStep("users", &remote{objects: map[string]int{}})
 	s.plan = func(run.PlanInput) (run.Planned, error) {
