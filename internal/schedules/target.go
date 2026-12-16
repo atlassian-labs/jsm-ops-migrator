@@ -93,7 +93,11 @@ func (rs restrictions) body() *timeRestriction {
 func (r rotation) body(deps run.Results) rotationBody {
 	b := rotationBody{Name: r.Name, Type: r.Type, Length: r.Length, Start: r.StartDate, End: r.EndDate, Restriction: r.Restrictions.body()}
 	for _, u := range r.Participants {
-		b.Participants = append(b.Participants, responder{"user", deps[userKey(u)].JSM.ID})
+		if u == noOne {
+			b.Participants = append(b.Participants, responder{Type: "noone"})
+		} else {
+			b.Participants = append(b.Participants, responder{"user", deps[userKey(u)].JSM.ID})
+		}
 	}
 	return b
 }
@@ -110,8 +114,10 @@ func (o assignment) body(deps run.Results, now time.Time) overrideBody {
 		b.Start = now
 	}
 	if o.RotationKey != "" {
-		b.Responder.Type = "noone"
 		b.RotationIDs = []string{deps[o.RotationKey].JSM.ID}
+	}
+	if o.User == "" || o.User == noOne {
+		b.Responder.Type = "noone"
 	} else {
 		b.Responder = responder{"user", deps[userKey(o.User)].JSM.ID}
 	}
@@ -148,7 +154,11 @@ func (p proposal) ready(it review.Item, deps run.Results, now time.Time) string 
 		case key == scheduleKey(p.Source):
 			kind = staged
 		case strings.HasSuffix(key, "/suppress"):
-			kind = overrideKind
+			// A source ID can itself be "suppress". Only a mask has its
+			// parent rotation in the same dependency set.
+			if _, found := deps[strings.TrimSuffix(key, "/suppress")]; found {
+				kind = overrideKind
+			}
 		}
 		if d.JSM.Type != kind || kind != "user" && !validID(d.JSM.ID) {
 			return "Unexpected result for " + key + ". Check the recorded mapping."

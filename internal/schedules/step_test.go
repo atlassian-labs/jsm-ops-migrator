@@ -58,7 +58,7 @@ func TestWithheldNameAndUnusedOwners(t *testing.T) {
 	source, site := pdfake.New(t, "test-key"), newSite(t)
 	source.List("/schedules", "schedules", []any{reference{"S"}})
 	source.List("/v3/schedules", "schedules", nil)
-	src := pdSchedule{ID: "S", Type: "schedule", Name: "Support password=private-value", Zone: "Etc/UTC", Teams: []reference{}, Layers: []layer{}, Final: rendered{[]entry{}}, Overrides: rendered{[]entry{}}}
+	src := pdSchedule{ID: "S", Type: "schedule", Name: "Support password=private-value", Zone: "Etc/UTC", Teams: []reference{}, Layers: []layer{}, Final: rendered{Entries: []entry{}}, Overrides: rendered{Entries: []entry{}}}
 	source.Answer("/schedules/S", map[string]any{"schedule": src})
 	site.List("GET", site.OpsPath(schedulesPath), "values", nil)
 	s := Step{PD: source.Client(), Ops: ops.New(site.Client(), "cloud"), JSMPlan: "premium", Stage: true}
@@ -100,7 +100,7 @@ func TestInventoryPreservesPrecedenceAndKeepsSourceAndTargetDistinct(t *testing.
 				t.Fatalf("render request: %v", r.Query)
 			}
 		}
-		if r.Path == "/v3/schedules/P2" && len(r.Query) != 0 {
+		if r.Path == "/v3/schedules/P2" && len(r.Query) != 0 && (r.Query.Get("include[]") != "final_schedule" || r.Query.Get("overflow") != "true") {
 			t.Fatalf("unexpected v3 render request: %v", r.Query)
 		}
 	}

@@ -20,7 +20,8 @@ type entry struct {
 }
 
 type rendered struct {
-	Entries []entry `json:"rendered_schedule_entries"`
+	Entries     []entry         `json:"rendered_schedule_entries"`
+	Assignments []computedShift `json:"computed_shift_assignments"`
 }
 
 type interval struct {

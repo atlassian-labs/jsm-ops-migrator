@@ -245,7 +245,7 @@ The following settings can also come from the workspace's `config.yaml` or an en
 | `--include-stakeholders` | Comma-separated PagerDuty stakeholder IDs to consider for standard JSM access. |
 | `--account-roles` | Omit or use `report` to list who needs the Admin role. Use `assign` to have the plan propose it for verified PagerDuty admins, in a plan that also has `--user-provisioning`. Read when the plan is made. |
 | `--teams` | Omit to migrate teams in a plan that has a user provisioning policy: create or link teams, add members and turn on Operations. Use `review` to only list what would be done. |
-| `--schedules` | Defaults to `review`. Use `stage` to propose creating eligible layer-based schedules disabled, with their rotations and overrides. [Schedules](domains/schedules.md) |
+| `--schedules` | Defaults to `review`. Use `stage` to propose creating eligible layer-based and shift-based schedules disabled, with their rotations and overrides. [Schedules](domains/schedules.md) |
 | `--schedule-owners` | With `--schedules stage`, choose an owner for shared schedules and for teamless schedules on Free. Use comma-separated `SCHEDULE=TEAM` pairs of PagerDuty IDs. The plan warns about unused choices and lists unmatched schedule IDs. |
 | `--team-decisions` | Comma-separated choices for PagerDuty teams the plan does not settle: `<team ID>=<Atlassian team ID>`, `=create` or `=skip`. `plan review-teams` saves this setting for you. |
 | `--service-owners` | Comma-separated `SERVICE=TEAM` pairs of PagerDuty IDs: the owner team of each service that has several teams. [Services](domains/services.md#your-choices) |

@@ -105,18 +105,18 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 	}
 	var unmatched []string
 	for _, id := range slices.Sorted(maps.Keys(s.Owners)) {
-		if sources[id].Model != "v2" {
+		if _, ok := sources[id]; !ok {
 			unmatched = append(unmatched, id)
 		}
 	}
 	if len(unmatched) > 0 {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "invalid_schedule_owner",
-			Text: "These --schedule-owners IDs do not match any layer-based schedule and were ignored: " + strings.Join(unmatched, ", ") + ". Check the PagerDuty schedule IDs."})
+			Text: "These --schedule-owners IDs do not match any PagerDuty schedule and were ignored: " + strings.Join(unmatched, ", ") + ". Check the PagerDuty schedule IDs."})
 	}
 	items := plan.Items
 	plan.Items = nil
 	for _, it := range items {
-		if it.PagerDuty == nil || sources[it.PagerDuty.ID].Model != "v2" {
+		if it.PagerDuty == nil {
 			plan.Items = append(plan.Items, it)
 			continue
 		}
@@ -149,6 +149,8 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 	return nil
 }
 
+const emptyShiftPlan = "No active or upcoming shifts to stage in the preview window. Add coverage in PagerDuty or choose another schedule for any escalation policy that uses this one."
+
 func fold(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
 func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[string]inventory, duplicate bool, sameName []string) ([]review.Item, string, error) {
@@ -164,6 +166,9 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		return nil, "Choose a distinct nonempty schedule name in PagerDuty and plan again.", nil
 	}
 	parent, linked := in.Mappings.Find(*it.PagerDuty, staged)
+	if p.ShiftBased && len(p.Rotations) == 0 && !linked {
+		return nil, emptyShiftPlan, nil
+	}
 	t, present := targets[parent.ID]
 	if linked && !present {
 		return nil, "The recorded schedule " + parent.ID + " is missing from this JSM read. Check access and refresh JSM. If it was deleted, use a separate workspace to stage it again.", nil
@@ -211,8 +216,11 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	}
 	slices.Sort(users)
 	for _, u := range slices.Compact(users) {
+		if u == noOne {
+			continue
+		}
 		if !verified(in.Earlier, u) {
-			return nil, "Layer participant " + u + " needs a reviewable Operations account. Check user provisioning and plan again.", nil
+			return nil, "Schedule participant " + u + " needs a reviewable Operations account. Check user provisioning and plan again.", nil
 		}
 		it.DependsOn = append(it.DependsOn, userKey(u))
 	}
@@ -257,7 +265,9 @@ func (d destination) children(in run.PlanInput, it review.Item, p *preview, targ
 		key := it.Key + "/" + r.SourceKey
 		dep := []string{it.Key}
 		for _, u := range r.Participants {
-			dep = append(dep, userKey(u))
+			if u != noOne {
+				dep = append(dep, userKey(u))
+			}
 		}
 		slices.Sort(dep)
 		rot, err := child.item(in, key, rotationKind, r.Name, slices.Compact(dep))
@@ -280,7 +290,7 @@ func (d destination) children(in run.PlanInput, it review.Item, p *preview, targ
 	// Older segments can still be visible in JSM. Require our original
 	// receipt, then verify the end date before any new write.
 	if len(remaining) > 0 {
-		finished := finishedRotations(in.Mappings, it.Key, p.Window.Start, remaining)
+		finished := finishedRotations(in.Mappings, it.Key, p.Window.Start, remaining, target.RotationEnds)
 		if len(remaining) != 0 {
 			return nil, "The destination contains unrecognized rotations. Review the recorded schedule in JSM.", nil
 		}
@@ -324,6 +334,27 @@ func (d destination) children(in run.PlanInput, it review.Item, p *preview, targ
 		group = append(group, mask)
 	}
 	deps = append(deps, masks...)
+	for _, scoped := range p.Scoped {
+		key := it.Key + "/override/" + scoped.ID
+		if scoped.Piece {
+			key += "/until/" + stamp(scoped.End)
+		}
+		dep := slices.Clone(deps)
+		if scoped.User != noOne {
+			if !verified(in.Earlier, scoped.User) {
+				group = append(group, review.Item{Key: key, Action: review.Manual, PagerDuty: sourceRef(key, overrideKind), Summary: "Override " + scoped.ID + " needs an Operations-ready account for " + scoped.User + ". Review before cutover."})
+				continue
+			}
+			dep = append(dep, userKey(scoped.User))
+		}
+		o := assignment{User: scoped.User, Start: scoped.Start, End: scoped.End, RotationKey: it.Key + "/" + scoped.Rotation, MaskEnds: maskEnds}
+		title := "override on " + scoped.Rotation + " for " + scoped.User + " from " + stamp(o.Start) + " to " + stamp(o.End)
+		item, err := (proposal{destination: d, Override: &o}).item(in, key, overrideKind, title, dep)
+		if err != nil {
+			return nil, "", err
+		}
+		group = append(group, item)
+	}
 	for _, e := range p.Overrides {
 		u := e.User.ID
 		key := it.Key + "/override/" + stamp(e.End)
@@ -347,6 +378,9 @@ func (d destination) children(in run.PlanInput, it review.Item, p *preview, targ
 		if reason, err := checkOverrideReceipts(in.Mappings, it.Key, group[1:], target, asOf); reason != "" || err != nil {
 			return nil, reason, err
 		}
+	}
+	if p.ShiftBased && len(p.Rotations) == 0 {
+		return nil, emptyShiftPlan, nil
 	}
 	return group, "", nil
 }
@@ -390,19 +424,27 @@ func verified(items map[string]review.Item, user string) bool {
 	return it.Action == review.Verify && it.ApprovalFor == user && user != ""
 }
 
-func finishedRotations(links run.Mappings, parent string, start time.Time, remaining map[string]bool) map[string]time.Time {
+func finishedRotations(links run.Mappings, parent string, start time.Time, remaining map[string]bool, ends map[string]time.Time) map[string]time.Time {
 	out := make(map[string]time.Time)
 	for link := range links.All() {
 		if !link.Called || link.JSM.Type != rotationKind || !remaining[link.JSM.ID] || link.PagerDuty != *sourceRef(link.Item, rotationKind) {
 			continue
 		}
-		suffix, ok := strings.CutPrefix(link.Item, parent+"/rotation/")
-		parts := strings.Split(suffix, "/")
-		if !ok || len(parts) != 3 {
+		suffix, ok := strings.CutPrefix(link.Item, parent+"/")
+		if !ok {
 			continue
 		}
-		end, err := time.Parse(time.RFC3339, parts[2])
-		if err == nil && !end.After(start) {
+		parts := strings.Split(suffix, "/")
+		var end time.Time
+		switch {
+		case len(parts) == 4 && parts[0] == "rotation" && parts[2] != "event":
+			end, _ = time.Parse(time.RFC3339, parts[3])
+		case len(parts) == 4 && parts[0] == "rotation" && parts[2] == "event" && validID(parts[1]) && validID(parts[3]):
+			end = ends[link.JSM.ID]
+		case len(parts) == 2 && parts[0] == "custom" && validID(parts[1]):
+			end = ends[link.JSM.ID]
+		}
+		if !end.IsZero() && !end.After(start) {
 			out[link.Item] = end
 			delete(remaining, link.JSM.ID)
 		}

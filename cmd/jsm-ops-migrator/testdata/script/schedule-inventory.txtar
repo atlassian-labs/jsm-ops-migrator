@@ -48,5 +48,5 @@ stderr 'Mapping CSV plan identifier differs from plan v2'
 ! exists $W/plans/v2/mapping-approval.json
 
 exec jsm-ops-migrator plan --only pagerduty
-grep 'No layer-based schedules were available' $W/schedule-preview.md
+grep 'No schedules were available' $W/schedule-preview.md
 ! grep 'Whole-schedule override' $W/schedule-preview.md

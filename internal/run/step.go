@@ -80,7 +80,7 @@ type TeamReviewer interface {
 }
 
 type Planned struct {
-	// A non-nil slice refreshes the schedule report even when no v2 schedules remain.
+	// A non-nil slice refreshes the schedule report even when no schedules remain.
 	SchedulePreviews []review.SchedulePreview
 	// Items start with the step's name: "<step>/<id>", built from PagerDuty
 	// IDs, so the same object has the same key in every plan version. An

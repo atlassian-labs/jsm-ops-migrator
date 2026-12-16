@@ -30,13 +30,13 @@ func teamFixture() pdSchedule {
 	end := at("2029-01-01T00:00:00Z")
 	makeLayer := func(id string, until time.Time) layer {
 		return layer{reference: reference{id}, Start: start, End: until, Anchor: start, Turn: 86400, Users: []layerUser{{reference{id}}}, Restrictions: []restriction{},
-			rendered: rendered{[]entry{{start, end, reference{id}}}}}
+			rendered: rendered{Entries: []entry{{start, end, reference{id}}}}}
 	}
 	a, b := makeLayer("A", change), makeLayer("B", time.Time{})
 	a.Entries[0].End = change
 	override := entry{at("2027-01-04T10:00:00Z"), at("2027-01-04T14:00:00Z"), reference{"D"}}
 	return pdSchedule{ID: "S", Type: "schedule", Name: "Support", Zone: "Etc/UTC", Teams: []reference{{"T"}}, Policies: []reference{{"P"}}, Layers: []layer{a, b},
-		Overrides: rendered{[]entry{override}}, Final: rendered{[]entry{a.Entries[0], {change, override.Start, reference{"B"}}, override, {override.End, end, reference{"B"}}}}}
+		Overrides: rendered{Entries: []entry{override}}, Final: rendered{Entries: []entry{a.Entries[0], {change, override.Start, reference{"B"}}, override, {override.End, end, reference{"B"}}}}}
 }
 
 // Four disjoint layers contribute 1,000 participant slots in the refreshed plan.

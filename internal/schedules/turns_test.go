@@ -117,7 +117,7 @@ func TestTwelveHourTurnsAtSpringClockChange(t *testing.T) {
 		start := w.Start.Add(time.Duration(i) * 12 * time.Hour)
 		l.Entries = append(l.Entries, entry{start, start.Add(12 * time.Hour), reference{id}})
 	}
-	s := pdSchedule{Zone: loc.String(), Layers: []layer{l}, Final: l.rendered, Overrides: rendered{[]entry{}}}
+	s := pdSchedule{Zone: loc.String(), Layers: []layer{l}, Final: l.rendered, Overrides: rendered{Entries: []entry{}}}
 	if p := s.convert(w); !strings.Contains(p.Problem, "Converted final differs from 2027-03-14T13:00:00Z to 2027-03-14T14:00:00Z: expected B, got A.") {
 		t.Fatal(p.Problem)
 	}

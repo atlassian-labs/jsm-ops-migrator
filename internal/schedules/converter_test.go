@@ -23,15 +23,15 @@ func overlapFixture(swapped bool) (pdSchedule, period) {
 	e := func(a, b int, id string) entry { return entry{h(a), h(b), reference{id}} }
 	day := layer{reference: reference{"DAY"}, Start: h(-24), Anchor: h(-24), Turn: 86400,
 		Users: []layerUser{{reference{"Lee"}}}, Restrictions: []restriction{{Type: "daily_restriction", Start: "09:00:00", Duration: 8 * 3600}},
-		rendered: rendered{[]entry{e(9, 17, "Lee"), e(33, 41, "Lee")}}}
+		rendered: rendered{Entries: []entry{e(9, 17, "Lee"), e(33, 41, "Lee")}}}
 	night := layer{reference: reference{"PRIMARY"}, Start: h(-48), Anchor: h(-48), Turn: 86400,
 		Users: []layerUser{{reference{"Sam"}}, {reference{"Kim"}}}, Restrictions: []restriction{},
-		rendered: rendered{[]entry{e(24, 48, "Kim"), e(0, 24, "Sam")}}}
-	s := pdSchedule{Zone: "Etc/UTC", Layers: []layer{day, night}, Overrides: rendered{[]entry{e(16, 18, "Pat")}},
-		Final: rendered{[]entry{e(0, 9, "Sam"), e(9, 16, "Lee"), e(16, 18, "Pat"), e(18, 24, "Sam"), e(24, 33, "Kim"), e(33, 41, "Lee"), e(41, 48, "Kim")}}}
+		rendered: rendered{Entries: []entry{e(24, 48, "Kim"), e(0, 24, "Sam")}}}
+	s := pdSchedule{Zone: "Etc/UTC", Layers: []layer{day, night}, Overrides: rendered{Entries: []entry{e(16, 18, "Pat")}},
+		Final: rendered{Entries: []entry{e(0, 9, "Sam"), e(9, 16, "Lee"), e(16, 18, "Pat"), e(18, 24, "Sam"), e(24, 33, "Kim"), e(33, 41, "Lee"), e(41, 48, "Kim")}}}
 	if swapped {
 		s.Layers = []layer{night, day}
-		s.Final = rendered{[]entry{e(0, 16, "Sam"), e(16, 18, "Pat"), e(18, 24, "Sam"), e(24, 48, "Kim")}}
+		s.Final = rendered{Entries: []entry{e(0, 16, "Sam"), e(16, 18, "Pat"), e(18, 24, "Sam"), e(24, 48, "Kim")}}
 	}
 	return s, period{h(0), h(48)}
 }
@@ -79,8 +79,8 @@ func TestOverlappingLayersMatchRenderedFinalInBothOrders(t *testing.T) {
 func TestPrecedenceGuardDetectsOneSecondInGap(t *testing.T) {
 	s, w := overlapFixture(false)
 	s.Layers = s.Layers[:1]
-	s.Overrides = rendered{[]entry{{w.Start.Add(time.Second), w.Start.Add(2 * time.Second), reference{"Pat"}}}}
-	s.Final = rendered{append(slices.Clone(s.Layers[0].Entries), s.Overrides.Entries...)}
+	s.Overrides = rendered{Entries: []entry{{w.Start.Add(time.Second), w.Start.Add(2 * time.Second), reference{"Pat"}}}}
+	s.Final = rendered{Entries: append(slices.Clone(s.Layers[0].Entries), s.Overrides.Entries...)}
 	if p := s.convert(w); p.Problem != "" {
 		t.Fatal(p.Problem)
 	}
@@ -126,16 +126,16 @@ func TestTuesdayOnlyLayerCannotShortenMondayCoverage(t *testing.T) {
 	}
 	upper := layer{reference: reference{"TUE"}, Start: tuesday, End: tuesday.AddDate(0, 0, 1), Anchor: tuesday, Turn: 86400,
 		Users:    []layerUser{{reference{"Kim"}}},
-		rendered: rendered{[]entry{{tuesday.Add(9*time.Hour + 30*time.Minute), tuesday.Add(17 * time.Hour), reference{"Kim"}}}}}
+		rendered: rendered{Entries: []entry{{tuesday.Add(9*time.Hour + 30*time.Minute), tuesday.Add(17 * time.Hour), reference{"Kim"}}}}}
 	// Both rules describe the same single Tuesday shift. A Monday 09:00–09:30
 	// remainder in that segment would exist only on the repeating weekly mask.
-	final := rendered{append(slices.Clone(lower.Entries), upper.Entries...)}
+	final := rendered{Entries: append(slices.Clone(lower.Entries), upper.Entries...)}
 	for _, rule := range []restriction{
 		{Type: "daily_restriction", Start: "09:30:00", Duration: 27000},
 		{Type: "weekly_restriction", Day: 2, Start: "09:30:00", Duration: 27000},
 	} {
 		t.Run(rule.Type, func(t *testing.T) {
-			s := pdSchedule{Zone: "Etc/UTC", Layers: []layer{upper, lower}, Final: final, Overrides: rendered{[]entry{}}}
+			s := pdSchedule{Zone: "Etc/UTC", Layers: []layer{upper, lower}, Final: final, Overrides: rendered{Entries: []entry{}}}
 			s.Layers[0].Restrictions = []restriction{rule}
 			if p := s.convert(w); p.Problem != "" {
 				t.Fatal(p.Problem)
@@ -192,7 +192,7 @@ func TestRoundingAndMissingEvidenceAreVisible(t *testing.T) {
 	if p := s.convert(w); !strings.Contains(p.Problem, "override layer") {
 		t.Fatal(p)
 	}
-	s.Overrides = rendered{[]entry{}}
+	s.Overrides = rendered{Entries: []entry{}}
 	s.Layers[0].Entries = nil
 	if p := s.convert(w); !strings.Contains(p.Problem, "layer DAY") {
 		t.Fatal(p)
@@ -202,7 +202,7 @@ func TestRoundingAndMissingEvidenceAreVisible(t *testing.T) {
 func TestOverrideCannotHideAnIncorrectBase(t *testing.T) {
 	s, w := overlapFixture(false)
 	full := entry{w.Start, w.End, reference{"Pat"}}
-	s.Final, s.Overrides = rendered{[]entry{full}}, rendered{[]entry{full}}
+	s.Final, s.Overrides = rendered{Entries: []entry{full}}, rendered{Entries: []entry{full}}
 	s.Layers[0].Users[0].User.ID = "Kim"
 	p := s.convert(w)
 	if !strings.HasPrefix(p.Problem, "Converted base differs") || strings.Contains(p.Problem, "Converted final differs") {
@@ -214,8 +214,8 @@ func TestQuarterHourZoneRoundsTheUTCAnchor(t *testing.T) {
 	a := at("2026-03-02T09:00:00+05:45")
 	w := period{a, a.Add(2 * time.Hour)}
 	l := layer{reference: reference{"DAY"}, Start: a, Anchor: a, Turn: 3600, Users: []layerUser{{reference{"Lee"}}, {reference{"Kim"}}}, Restrictions: []restriction{},
-		rendered: rendered{[]entry{{a, a.Add(time.Hour), reference{"Lee"}}, {a.Add(time.Hour), w.End, reference{"Kim"}}}}}
-	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{[]entry{}}}
+		rendered: rendered{Entries: []entry{{a, a.Add(time.Hour), reference{"Lee"}}, {a.Add(time.Hour), w.End, reference{"Kim"}}}}}
+	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{Entries: []entry{}}}
 	p := s.convert(w)
 	if len(p.Notes) != 2 || !strings.Contains(p.Problem, "04:00:00Z to 2026-03-02T04:15:00Z: expected Lee, got Kim") {
 		t.Fatalf("%+v", p)
@@ -229,8 +229,8 @@ func TestHistoricalAnchorExplainsRoundedDailyHandoff(t *testing.T) {
 	w := period{start, start.AddDate(0, 0, 2)}
 	l := layer{reference: reference{"DAY"}, Start: anchor, Anchor: anchor, Turn: 86400,
 		Users: []layerUser{{reference{"Lee"}}, {reference{"Kim"}}}, Restrictions: []restriction{},
-		rendered: rendered{[]entry{{start, handoff, reference{"Lee"}}, {handoff, w.End, reference{"Kim"}}}}}
-	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{[]entry{}}}
+		rendered: rendered{Entries: []entry{{start, handoff, reference{"Lee"}}, {handoff, w.End, reference{"Kim"}}}}}
+	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{Entries: []entry{}}}
 	p := s.convert(w)
 	if !strings.Contains(p.Problem, "Converted final differs from 2026-03-03T03:00:00Z to 2026-03-03T03:15:00Z: expected Lee, got Kim.") {
 		t.Fatal(p.Problem)
