@@ -71,6 +71,14 @@ type PlanSettings struct {
 	// as empty are repeated as empty, and choices that were not recorded
 	// are taken from the workspace as any plan takes them.
 	Services *ServiceChoices `json:"services,omitempty"`
+	// A repeated migration plan must preserve review-only mode too, even
+	// when the workspace has since opted into staging.
+	Schedules *ScheduleChoices `json:"schedules,omitempty"`
+}
+
+type ScheduleChoices struct {
+	Mode   string `json:"mode"`
+	Owners string `json:"owners"`
 }
 
 // ServiceChoices are the four settings that hold the operator's choices
@@ -117,7 +125,7 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 	if err != nil {
 		return PlanResult{}, err
 	}
-	in := PlanInput{PagerDuty: pagerDuty, JSM: jsm, Mappings: mappings}
+	in := PlanInput{PagerDuty: pagerDuty, JSM: jsm, Mappings: mappings, Earlier: make(map[string]review.Item)}
 	var items []review.Item
 	var previews []review.SchedulePreview
 	msgs := append(pagerDuty.Problems(), jsm.Problems()...)
@@ -130,6 +138,9 @@ func (e *Engine) Plan(ctx context.Context, pagerDuty, jsm *discover.Snapshot) (P
 			return PlanResult{}, err
 		}
 		items = append(items, planned.Items...)
+		for _, it := range planned.Items {
+			in.Earlier[it.Key] = it
+		}
 		if planned.SchedulePreviews != nil {
 			previews = planned.SchedulePreviews
 		}

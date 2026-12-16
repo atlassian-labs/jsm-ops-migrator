@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
@@ -19,12 +20,16 @@ import (
 )
 
 type Step struct {
-	PD  *pd.Client
-	Ops *ops.Client
+	PD      *pd.Client
+	Ops     *ops.Client
+	Stage   bool
+	Owners  map[string]string
+	JSMPlan string
+	now     func() time.Time
 }
 
 func (Step) Name() string     { return "schedules" }
-func (Step) ReadVersion() int { return 2 }
+func (Step) ReadVersion() int { return 3 }
 
 // A nil owner list means the source omitted ownership. The v2 preview
 // retains the proposed rotations and evidence needed for operator review.
@@ -115,6 +120,7 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 
 func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	plan := run.Planned{SchedulePreviews: []review.SchedulePreview{}}
+	sources, targets := map[string]inventory{}, map[string]inventory{}
 	for _, snap := range []*discover.Snapshot{in.PagerDuty, in.JSM} {
 		rows, err := snap.List(ctx, s.Name(), "schedule")
 		if err != nil {
@@ -128,10 +134,12 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 			item := review.Item{Action: review.Skip}
 			ref := &review.Ref{Type: "schedule", ID: row.ID}
 			if snap.Side() == review.PagerDuty {
+				sources[row.ID] = schedule
 				item.Key = "schedules/" + row.ID
 				item.PagerDuty = ref
 				item.Summary = "PagerDuty " + modelName(schedule.Model) + " schedule " + schedule.Name
 			} else {
+				targets[row.ID] = schedule
 				item.Key = "schedules/existing/" + row.ID
 				item.JSM = ref
 				item.Summary = "Existing JSM schedule " + schedule.Name
@@ -147,6 +155,11 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 				item.Details = append(item.Details, "See "+review.SchedulePreviewFile+" in the artifacts directory for the latest coverage check.")
 			}
 			plan.Items = append(plan.Items, item)
+		}
+	}
+	if s.Stage {
+		if err := s.stage(&plan, in, sources, targets); err != nil {
+			return plan, err
 		}
 	}
 	unavailable, err := in.PagerDuty.List(ctx, s.Name(), "unavailable")
@@ -207,15 +220,4 @@ func ids(refs []reference) string {
 		out[i] = r.ID
 	}
 	return strings.Join(out, ", ")
-}
-
-// Inventory items only appear in the review. None can create a mapping.
-var errInventoryOnly = errors.New("schedule discovery has no executable items")
-
-func (Step) Apply(context.Context, review.Item, run.Results) (run.Outcome, error) {
-	return run.Outcome{}, errInventoryOnly
-}
-
-func (Step) Lookup(context.Context, review.Item, run.Results, *discover.Snapshot) (run.Lookup, error) {
-	return run.Lookup{}, errInventoryOnly
 }

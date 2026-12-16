@@ -29,6 +29,9 @@ stdout '^# User notifications$'
 exec jsm-ops-migrator docs account-roles
 stdout '^# Account roles$'
 stdout '^## Report or assign$'
+exec jsm-ops-migrator docs schedules
+stdout '^# Schedules$'
+stdout 'schedule-owners'
 exec jsm-ops-migrator docs services
 stdout '^# Services$'
 stdout '--service-owners'

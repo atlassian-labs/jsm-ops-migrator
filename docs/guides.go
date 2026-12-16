@@ -21,6 +21,9 @@ var AccountRoles string
 //go:embed domains/services.md
 var Services string
 
+//go:embed domains/schedules.md
+var Schedules string
+
 //go:embed commands.md
 var Commands string
 

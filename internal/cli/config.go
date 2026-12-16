@@ -34,6 +34,8 @@ type Config struct {
 	// not settle by itself.
 	Teams              string `mapstructure:"teams" yaml:"teams,omitempty"`
 	TeamDecisions      string `mapstructure:"team_decisions" yaml:"team_decisions,omitempty"`
+	Schedules          string `mapstructure:"schedules" yaml:"schedules,omitempty"`
+	ScheduleOwners     string `mapstructure:"schedule_owners" yaml:"schedule_owners,omitempty"`
 	Site               string `mapstructure:"site" yaml:"site,omitempty"`
 	CloudID            string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
 	OrgID              string `mapstructure:"org_id" yaml:"org_id,omitempty"`
@@ -65,6 +67,8 @@ var configKeys = []configKey{
 	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: users and teams are for review only)"},
 	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
 	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
+	{"schedules", "schedules", "stage verified layer-based schedules disabled in JSM (stage or review, default review)"},
+	{"schedule_owners", "schedule-owners", "comma-separated SCHEDULE=TEAM pairs of PagerDuty IDs for shared or teamless schedules"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
 	{"cloud_id", "cloud-id", "cloudId of the site (overrides the workspace config)"},
 	{"org_id", "org-id", "Atlassian organization ID (overrides the workspace config)"},
@@ -122,6 +126,11 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	case "", accountRolesReport, accountRolesAssign:
 	default:
 		return Config{}, errors.New("account-roles must be report or assign")
+	}
+	switch c.Schedules {
+	case "", "review", "stage":
+	default:
+		return Config{}, errors.New("schedules must be review or stage")
 	}
 	switch c.Teams {
 	case "", "migrate", "review":

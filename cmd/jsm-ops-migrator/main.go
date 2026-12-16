@@ -153,6 +153,10 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 		// be read, so the command ends as it does for that one.
 		return nil, messages.ValidationFailed(err)
 	}
+	owners, err := schedules.ParseOwners(cfg.ScheduleOwners)
+	if err != nil {
+		return nil, messages.ValidationFailed(err)
+	}
 	// Teams follow the users: a plan that verifies users migrates teams too,
 	// unless the operator holds them back. Asked for by name, they are
 	// migrated or the plan says why it cannot.
@@ -180,6 +184,9 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			// on as it was typed, so it is put in the check's form here.
 			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
 		},
-		schedules.Step{PD: pd.New(h), Ops: operations},
+		schedules.Step{
+			PD: pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage",
+			Owners: owners, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
+		},
 	}, nil
 }

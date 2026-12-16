@@ -1,0 +1,149 @@
+package schedules
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+)
+
+type scheduleBody struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Zone        string `json:"timezone"`
+	Team        string `json:"teamId,omitempty"`
+	Enabled     *bool  `json:"enabled"`
+}
+
+type responder struct {
+	Type string `json:"type"`
+	ID   string `json:"id,omitempty"`
+}
+
+type rotationBody struct {
+	ID           string           `json:"id,omitempty"`
+	Name         string           `json:"name"`
+	Type         string           `json:"type"`
+	Length       int              `json:"length"`
+	Start        time.Time        `json:"startDate"`
+	End          *time.Time       `json:"endDate,omitempty"`
+	Participants []responder      `json:"participants"`
+	Restriction  *timeRestriction `json:"timeRestriction,omitempty"`
+}
+
+type timeRestriction struct {
+	Type   string        `json:"type"`
+	Daily  *clockWindow  `json:"restriction,omitempty"`
+	Weekly []clockWindow `json:"restrictions,omitempty"`
+}
+
+type clockWindow struct {
+	StartDay  string `json:"startDay,omitempty"`
+	StartHour int    `json:"startHour"`
+	StartMin  int    `json:"startMin"`
+	EndDay    string `json:"endDay,omitempty"`
+	EndHour   int    `json:"endHour"`
+	EndMin    int    `json:"endMin"`
+}
+
+type overrideBody struct {
+	Alias       string    `json:"alias,omitempty"`
+	Responder   responder `json:"responder"`
+	Start       time.Time `json:"startDate"`
+	End         time.Time `json:"endDate"`
+	RotationIDs []string  `json:"rotationIds"`
+}
+
+func (d destination) body(deps run.Results) scheduleBody {
+	b := scheduleBody{Name: d.Name, Zone: d.Zone, Enabled: new(bool), Description: "Staged by jsm-ops-migrator from PagerDuty schedule " + d.Source}
+	if d.OwnerKey != "" {
+		b.Team = deps[d.OwnerKey].JSM.ID
+	}
+	return b
+}
+
+func (b scheduleBody) matches(want scheduleBody, window period) bool {
+	return validID(b.ID) && b.Name == want.Name && b.Description == want.Description && sameZone(b.Zone, want.Zone, window) && b.Team == want.Team && b.Enabled != nil && !*b.Enabled
+}
+
+func (rs restrictions) body() *timeRestriction {
+	if len(rs.Windows) == 0 {
+		return nil
+	}
+	day := func(n int) string { return strings.ToLower(((time.Monday + time.Weekday(n/slotsPerDay)) % 7).String()) }
+	result := &timeRestriction{Type: "weekday-and-time-of-day"}
+	for _, w := range rs.Windows {
+		v := clockWindow{StartHour: w.From % slotsPerDay / 2, StartMin: w.From % 2 * 30, EndHour: w.To % slotsPerDay / 2, EndMin: w.To % 2 * 30}
+		if rs.Daily {
+			return &timeRestriction{Type: "time-of-day", Daily: &v}
+		}
+		v.StartDay, v.EndDay = day(w.From), day(w.To)
+		result.Weekly = append(result.Weekly, v)
+	}
+	return result
+}
+
+func (r rotation) body(deps run.Results) rotationBody {
+	b := rotationBody{Name: r.Name, Type: r.Type, Length: r.Length, Start: r.StartDate, End: r.EndDate, Restriction: r.Restrictions.body()}
+	for _, u := range r.Participants {
+		b.Participants = append(b.Participants, responder{"user", deps[userKey(u)].JSM.ID})
+	}
+	return b
+}
+
+func (b rotationBody) matches(want rotationBody) bool {
+	sameEnd := b.End == nil && want.End == nil || b.End != nil && want.End != nil && b.End.Equal(*want.End)
+	return validID(b.ID) && b.Name == want.Name && b.Type == want.Type && b.Length == want.Length &&
+		b.Start.Equal(want.Start) && sameEnd && slices.Equal(b.Participants, want.Participants) && reflect.DeepEqual(b.Restriction, want.Restriction)
+}
+
+func (o assignment) body(deps run.Results, now time.Time) overrideBody {
+	b := overrideBody{Start: o.Start, End: o.End}
+	if b.Start.Before(now) {
+		b.Start = now
+	}
+	if o.RotationKey != "" {
+		b.Responder.Type = "noone"
+		b.RotationIDs = []string{deps[o.RotationKey].JSM.ID}
+	} else {
+		b.Responder = responder{"user", deps[userKey(o.User)].JSM.ID}
+	}
+	return b
+}
+
+// An in-progress interval was clamped by the first attempt. Its original
+// start cannot identify the write. A future interval still has both edges.
+func (b overrideBody) matches(want overrideBody, now time.Time) bool {
+	return validID(b.Alias) && b.Start.Before(b.End) && b.Responder == want.Responder && b.End.Equal(want.End) &&
+		slices.Equal(b.RotationIDs, want.RotationIDs) && (b.Start.Equal(want.Start) ||
+		!want.Start.After(now) && !b.Start.After(now) && !b.Start.IsZero())
+}
+
+func (p proposal) ready(it review.Item, deps run.Results) string {
+	for _, key := range it.DependsOn {
+		d := deps[key]
+		if d.State != review.Done || d.JSM == nil || d.JSM.ID == "" {
+			return fmt.Sprintf("Cannot stage this item because %s is unavailable. Check the user approvals, Operations access and schedule results.", key)
+		}
+		kind := rotationKind
+		switch {
+		case strings.HasPrefix(key, "users/"):
+			kind = "user"
+		case key == p.OwnerKey:
+			kind = "team"
+		case key == scheduleKey(p.Source):
+			kind = staged
+		case strings.HasSuffix(key, "/suppress"):
+			kind = overrideKind
+		}
+		if d.JSM.Type != kind || kind != "user" && !validID(d.JSM.ID) {
+			return "Unexpected result for " + key + ". Check the recorded mapping."
+		}
+	}
+	return ""
+}

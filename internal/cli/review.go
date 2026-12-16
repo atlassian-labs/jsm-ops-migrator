@@ -259,6 +259,9 @@ func (s *reviewSession) planOptions() (tui.PlanOptions, string, error) {
 	var o tui.PlanOptions
 	s.choices = nil
 	if made := s.v.MadeWith; made != nil {
+		if c := s.scheduleChoices(); c != nil && c.Mode == "stage" {
+			notes = append(notes, "The repeated plan will stage eligible layer-based schedules disabled on apply.")
+		}
 		o = tui.PlanOptions{Provisioning: made.UserProvisioning, Stakeholders: stakeholderIDs(made.IncludeStakeholders), Only: made.Only, Kind: made.Kind}
 		// A flag of this run is what the operator says now, for this run:
 		// the form starts from it, and the plan made from the form runs
@@ -375,6 +378,20 @@ func (s *reviewSession) accountRoles() string {
 	return s.env.Config.AccountRoles
 }
 
+func (s *reviewSession) scheduleChoices() *engine.ScheduleChoices {
+	if s.v.MadeWith == nil || s.v.MadeWith.Schedules == nil {
+		return nil
+	}
+	c := *s.v.MadeWith.Schedules
+	if s.env.flagged["schedules"] {
+		c.Mode = s.env.Config.Schedules
+	}
+	if s.env.flagged["schedule_owners"] {
+		c.Owners = s.env.Config.ScheduleOwners
+	}
+	return &c
+}
+
 // planAgain has plan run once the review has ended, with the settings the
 // operator chose. Who grants access and the stakeholders are settings of
 // the workspace: apply needs the same policy as the plan it runs, so one
@@ -402,6 +419,9 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 	args := []string{"plan", "--user-provisioning=" + o.Provisioning, "--include-stakeholders=" + o.Stakeholders, "--account-roles=" + s.accountRoles()}
 	if s.choices != nil {
 		args = append(args, choiceFlags(s.choices)...)
+	}
+	if c := s.scheduleChoices(); c != nil {
+		args = append(args, "--schedules="+c.Mode, "--schedule-owners="+c.Owners)
 	}
 	if o.Only != "" {
 		args = append(args, "--only="+o.Only)

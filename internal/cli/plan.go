@@ -165,6 +165,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	// its review would show, a setting that nothing checked.
 	if !e.ContactPlan {
 		e.Settings.Services = serviceChoices(env.Config)
+		e.Settings.Schedules = &engine.ScheduleChoices{Mode: env.Config.Schedules, Owners: env.Config.ScheduleOwners}
 	}
 	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])
