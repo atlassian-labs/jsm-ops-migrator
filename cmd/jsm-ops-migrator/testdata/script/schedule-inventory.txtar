@@ -18,16 +18,27 @@ grep 'Owner teams: T1' $W/plans/v1/plan.md
 grep 'Layers, highest precedence first: L1' $W/plans/v1/plan.md
 grep 'schedules/existing/JS1.*skip .*Existing JSM schedule Support \(inventory only\)' $W/plans/v1/plan.md
 grep 'Rotations: R1' $W/plans/v1/plan.md
+grep 'See schedule-preview.md' $W/plans/v1/plan.md
+grep 'modeled JSM rotations match PagerDuty' $W/schedule-preview.md
+grep 'Proposed participant order .*: P1' $W/schedule-preview.md
 
 exec jsm-ops-migrator plan --only jsm
 stdout 'Plan v1 is unchanged'
 exec jsm-ops-migrator plan --only pagerduty
 stdout 'Plan v1 is unchanged'
 
-# Removing only the destination schedule changes the reviewed version.
+# A refreshed override changes the preview while preserving the approval.
 cp $W/plans/v1/mapping.csv reviewed.csv
 review-all reviewed.csv defer
 exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+cp $W/plans/v1/mapping-approval.json approval.json
+env TEST_SCHEDULE_OVERRIDE=1
+exec jsm-ops-migrator plan --only pagerduty
+stdout 'Plan v1 is unchanged'
+grep 'Whole-schedule override .*P2' $W/schedule-preview.md
+cmp approval.json $W/plans/v1/mapping-approval.json
+
+# Removing only the destination schedule changes the reviewed version.
 env TEST_SCHEDULE_INVENTORY=0
 exec jsm-ops-migrator plan --only jsm
 stdout 'Plan v2: 0 calls'
@@ -35,3 +46,7 @@ grep 'schedules/existing/JS1' $W/plans/v2/diff.md
 ! exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
 stderr 'Mapping CSV plan identifier differs from plan v2'
 ! exists $W/plans/v2/mapping-approval.json
+
+exec jsm-ops-migrator plan --only pagerduty
+grep 'No layer-based schedules were available' $W/schedule-preview.md
+! grep 'Whole-schedule override' $W/schedule-preview.md

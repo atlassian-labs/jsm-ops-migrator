@@ -104,9 +104,19 @@ func healthyAPIs() httpx.Config {
 	if os.Getenv("TEST_SCHEDULE_INVENTORY") == "1" {
 		schedules = []any{map[string]string{"id": "PS1"}}
 		existingSchedules = []any{map[string]any{"id": "JS1", "name": "Support", "rotations": []any{map[string]string{"id": "R1"}}}}
+		entries := []any{map[string]any{"start": "2000-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z", "user": map[string]string{"id": "P1"}}}
+		final, overrides := entries, []any{}
+		if os.Getenv("TEST_SCHEDULE_OVERRIDE") == "1" {
+			overrides = []any{map[string]any{"start": "2000-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z", "user": map[string]string{"id": "P2"}}}
+			final = overrides
+		}
 		account.Answer("/schedules/PS1", map[string]any{"schedule": map[string]any{
 			"id": "PS1", "type": "schedule", "name": "Primary", "time_zone": "Etc/UTC",
-			"teams": []any{map[string]string{"id": "T1"}}, "schedule_layers": []any{map[string]string{"id": "L1"}},
+			"teams": []any{map[string]string{"id": "T1"}}, "schedule_layers": []any{map[string]any{
+				"id": "L1", "start": "2000-01-01T00:00:00Z", "rotation_virtual_start": "2000-01-01T00:00:00Z", "rotation_turn_length_seconds": 86400,
+				"users": []any{map[string]any{"user": map[string]string{"id": "P1"}}}, "restrictions": []any{}, "rendered_schedule_entries": entries,
+			}},
+			"final_schedule": map[string]any{"rendered_schedule_entries": final}, "overrides_subschedule": map[string]any{"rendered_schedule_entries": overrides},
 		}})
 	}
 	account.List("/schedules", "schedules", schedules)
