@@ -365,6 +365,16 @@ func (s *reviewSession) settingsRead(ctx context.Context) bool {
 	return err == nil
 }
 
+// accountRoles is the account roles policy a new plan made from here runs
+// with. The form has no field for it, so it is the one the plan on screen
+// was made with, unless a flag of this run says otherwise.
+func (s *reviewSession) accountRoles() string {
+	if made := s.v.MadeWith; made != nil && !s.env.flagged["account_roles"] {
+		return made.AccountRoles
+	}
+	return s.env.Config.AccountRoles
+}
+
 // planAgain has plan run once the review has ended, with the settings the
 // operator chose. Who grants access and the stakeholders are settings of
 // the workspace: apply needs the same policy as the plan it runs, so one
@@ -389,7 +399,7 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 	if !slices.Contains(onlyValues, o.Only) {
 		return fmt.Errorf("plan reads pagerduty, jsm or both, not %s", review.Quote(o.Only))
 	}
-	args := []string{"plan", "--user-provisioning=" + o.Provisioning, "--include-stakeholders=" + o.Stakeholders}
+	args := []string{"plan", "--user-provisioning=" + o.Provisioning, "--include-stakeholders=" + o.Stakeholders, "--account-roles=" + s.accountRoles()}
 	if s.choices != nil {
 		args = append(args, choiceFlags(s.choices)...)
 	}

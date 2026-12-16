@@ -1,0 +1,47 @@
+# The reviewer's skip or defer of a user holds for the user's Admin role too.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_TEST_EVERY_ROLE=1
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=scim
+env JSM_OPS_MIGRATOR_ACCOUNT_ROLES=assign
+env TEST_ACCESS_PHASE=operator
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# A first run verifies the Account Owner and the Global Admin.
+exec jsm-ops-migrator plan
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1 P8
+exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "completed"'
+
+# The plan proposes the role for both. The reviewer skips one and defers the other.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 2 update'
+grep 'account_roles/P8.*if you accept the user and this run verifies the same account again' $W/plans/v2/plan.md
+cp $W/plans/v2/mapping.csv reviewed.csv
+review-all reviewed.csv skip P8
+replace-text reviewed.csv ,accept ,defer
+exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
+
+# The site would refuse an assignment here, so a run without a failure sent none.
+env TEST_ROLE_ASSIGNMENT=gate-off
+exec jsm-ops-migrator apply --version 2 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+! stdout 'admin_not_assignable'
+
+# No role was recorded either, so the next plan still proposes both.
+env TEST_ROLE_ASSIGNMENT=
+exec jsm-ops-migrator plan
+stdout 'account_roles: 2 update'
+
+! stdout 'canary'
+! stderr 'canary'

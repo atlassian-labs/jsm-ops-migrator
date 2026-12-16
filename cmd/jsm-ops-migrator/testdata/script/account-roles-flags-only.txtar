@@ -1,0 +1,58 @@
+# The provisioning policy comes from flags alone, and a plan made without it proposes no role it could not give.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env TEST_ACCESS_PHASE=operator
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# A first run verifies the admin's account, with the policy given as a flag.
+exec jsm-ops-migrator plan --user-provisioning scim
+stdout 'account_roles: 1 manual'
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "completed"'
+
+# Without the policy the plan verifies no users, so the role stays an item for the operator that names the setting.
+exec jsm-ops-migrator plan --account-roles assign
+stdout 'account_roles: 1 manual'
+grep 'account_roles/P1.*This plan verifies no users' $W/plans/v2/plan.md
+grep 'account_roles/P1.*--user-provisioning scim or non-scim' $W/plans/v2/plan.md
+! grep '"type": "account_role"' $W/plans/v2/plan.json
+cp $W/plans/v2/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 2 --csv reviewed.csv
+
+# Applying that plan declines nothing: a call here would be refused, and none is made.
+env TEST_ROLE_ASSIGNMENT=gate-off
+exec jsm-ops-migrator apply --version 2 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+! stdout 'account_not_verified'
+! stdout 'admin_not_assignable'
+env TEST_ROLE_ASSIGNMENT=
+
+# With both flags the plan names the verified account, and apply gives it the role.
+exec jsm-ops-migrator plan --account-roles assign --user-provisioning scim
+stdout 'account_roles: 1 update'
+grep 'account_roles/P1.*Give this user.s verified Atlassian account the Admin role' $W/plans/v3/plan.md
+cp $W/plans/v3/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 3 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 3 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+
+# The role was given, so a plan without either flag links the user.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 map'
+
+! stdout 'canary'
+! stderr 'canary'

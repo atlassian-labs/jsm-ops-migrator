@@ -22,7 +22,9 @@ stdout 'Read PagerDuty: complete'
 stdout 'Read JSM: complete'
 stdout 'Plan v1: 0 calls'
 stdout 'Edit .*mapping[.]csv and enter one choice in review_decision for every user row'
-stdout 'Messages: 0 blockers, 0 warnings, 0 manual tasks, 0 information'
+# The admin and the managers are reported for the operator, and no role is assigned.
+stdout 'account_roles: 1 manual'
+stdout 'Messages: 0 blockers, 0 warnings, 2 manual tasks, 0 information'
 exists $W/plans/v1/plan.json
 exists $W/plans/v1/plan.md
 exists $W/plans/v1/diff.md
@@ -101,7 +103,7 @@ stderr '^Error: Confirm plan v1 with --version 1 or --accept-file PATH when runn
 ! exists $W/runs
 ! exists $W/plans/v1/confirmation.md
 exec jsm-ops-migrator apply --version 1
-stdout 'of plan v1: 7 of 7 items done'
+stdout 'of plan v1: 8 of 8 items done'
 exists $W/plans/v1/confirmation.md
 grep 'account-of-org-1' $W/plans/v1/confirmation.md
 grep 'through the --version flag' $W/plans/v1/confirmation.md

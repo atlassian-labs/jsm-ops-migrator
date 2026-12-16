@@ -149,6 +149,13 @@ const (
 	// blocks the create in a plan built from the JSM read the run compared
 	// with, or from an earlier one (jsm_read_older_than_skip).
 	LookupUnattributed
+	// LookupUnreadable means JSM has no call that reads the effect, so no
+	// lookup will ever tell. A step answers it only for an update that
+	// changes nothing when sent twice. The engine sends such an update
+	// again after the delay and within the attempts of LookupNotFound, and
+	// its messages say that the outcome was never known. For any other
+	// action it is LookupUnknown.
+	LookupUnreadable
 )
 
 // Lookup is what Step.Lookup found.

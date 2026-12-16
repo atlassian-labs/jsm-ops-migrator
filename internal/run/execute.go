@@ -399,9 +399,9 @@ func (x *executor) crashed(p crashPoint, key string) error {
 // made, so its row stays sending: the call may have reached JSM, and resume
 // looks it up before anything else.
 //
-// prev is the item's latest row when a lookup on resume found that its call
-// did not take effect: the call is sent again as the next attempt.
-func (x *executor) take(ctx, db context.Context, it review.Item, prev *journalRow) (res Result, inFlight bool, err error) {
+// again is set when resume sends an update again as the next attempt: a
+// lookup found that it did not take effect, or JSM has no call to read it.
+func (x *executor) take(ctx, db context.Context, it review.Item, again *resend) (res Result, inFlight bool, err error) {
 	deps := x.deps(it)
 	x.seq++
 	row := journalRow{seq: x.seq, key: it.Key, state: review.Done, started: x.e.now(), jsm: it.JSM}
@@ -425,13 +425,13 @@ func (x *executor) take(ctx, db context.Context, it review.Item, prev *journalRo
 	}
 
 	row.attempt, row.state = 1, sending
-	if prev != nil {
-		row.attempt = prev.attempt + 1
+	if again != nil {
+		row.attempt = again.prev.attempt + 1
 	}
 	if err := x.crashed(beforeSending, it.Key); err != nil {
 		return Result{}, false, err
 	}
-	if err := x.send(db, row, it, prev); err != nil {
+	if err := x.send(db, row, it, again); err != nil {
 		return Result{}, false, err
 	}
 	if err := x.crashed(afterSending, it.Key); err != nil {
@@ -477,8 +477,8 @@ func (x *executor) take(ctx, db context.Context, it review.Item, prev *journalRo
 	default:
 		acknowledged = x.failed(ctx, step, it, deps, callErr, &row) && it.Action == review.Create
 	}
-	if prev != nil {
-		row.msgs = append([]messages.Message{sentAgain(it)}, row.msgs...)
+	if again != nil {
+		row.msgs = append([]messages.Message{sentAgain(it, again.unread)}, row.msgs...)
 	}
 	x.checkAnswer(it, &row)
 	row.preserveCreateEvidence(acknowledged, it.Action == review.Create)
@@ -495,7 +495,20 @@ func (x *executor) take(ctx, db context.Context, it review.Item, prev *journalRo
 	return res, false, nil
 }
 
-func sentAgain(it review.Item) messages.Message {
+// resend is the attempt an update is sent again after. unread says that no
+// lookup can tell whether that attempt took effect.
+type resend struct {
+	prev   journalRow
+	unread bool
+}
+
+func sentAgain(it review.Item, unread bool) messages.Message {
+	if unread {
+		// Not "did not take effect": nobody knows, and the message must not claim it.
+		return messages.Message{Class: messages.Information, Code: "sent_again_unread", Item: it.Key,
+			Text: fmt.Sprintf("It is not known whether an earlier %s call took effect, because JSM has no call that reads it. "+
+				"Sending it twice changes nothing, so it was sent again.", it.Action)}
+	}
 	return messages.Message{Class: messages.Information, Code: "sent_again", Item: it.Key,
 		Text: fmt.Sprintf("A lookup found that an earlier %s call did not take effect, so it was sent again.", it.Action)}
 }
@@ -504,25 +517,25 @@ func sentAgain(it review.Item) messages.Message {
 // call is sent again, the earlier attempt is marked failed in the same
 // transaction, so the item never has two rows that may still take effect.
 // The item then counts as its new row does, which is not yet written.
-func (x *executor) send(ctx context.Context, row journalRow, it review.Item, prev *journalRow) error {
+func (x *executor) send(ctx context.Context, row journalRow, it review.Item, again *resend) error {
 	var sealed []byte
-	if prev != nil {
-		data, err := json.Marshal([]messages.Message{sentAgain(it)})
+	if again != nil {
+		data, err := json.Marshal([]messages.Message{sentAgain(it, again.unread)})
 		if err != nil {
 			return err
 		}
-		if sealed, err = x.e.Store.Cipher().Seal(journalRef(x.info.ID, prev.seq), data); err != nil {
+		if sealed, err = x.e.Store.Cipher().Seal(journalRef(x.info.ID, again.prev.seq), data); err != nil {
 			return err
 		}
 	}
 	var written, failed int
 	err := x.e.Store.WithTx(ctx, func(tx *sql.Tx) error {
-		if prev != nil {
+		if again != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE journal SET state = ?, finished_at = ?, messages = ? WHERE run_id = ? AND seq = ?`,
-				string(review.Failed), formatTime(row.started), sealed, x.info.ID, prev.seq); err != nil {
+				string(review.Failed), formatTime(row.started), sealed, x.info.ID, again.prev.seq); err != nil {
 				return err
 			}
-			written, failed = x.delta(prev.state, sending)
+			written, failed = x.delta(again.prev.state, sending)
 			if _, err := tx.ExecContext(ctx, `UPDATE runs SET written = written + ?, failed = failed + ? WHERE id = ?`,
 				written, failed, x.info.ID); err != nil {
 				return err
@@ -547,7 +560,8 @@ func (x *executor) send(ctx context.Context, row journalRow, it review.Item, pre
 // the call and never changed, and the count is the journal's attempt number,
 // which rises with each attempt in the transaction that writes it, so no
 // number of resumes gets an update sent sooner or more often. A lookup
-// miss before an update is old enough stops the pass.
+// miss before an update is old enough stops the pass. An update whose effect
+// JSM cannot read (LookupUnreadable) is held to the same age and count.
 func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRow) (Result, bool, error) {
 	deps := x.deps(it)
 	found, err := x.e.step(it.Step()).Lookup(ctx, it, deps, x.jsm)
@@ -561,12 +575,15 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 	// is neither a match, which would link someone else's object, nor a
 	// miss, which would let an update be sent again.
 	unattributed := err == nil && found.Outcome == LookupUnattributed
+	// Sent again like a miss, but every message keeps saying that nobody
+	// knows whether the call took effect.
+	unreadable := err == nil && found.Outcome == LookupUnreadable && it.Action == review.Update
 	acknowledged := it.Action == review.Create && (foundObject || row.createAcknowledged())
 	canSkip := it.Action == review.Create && row.canSkipCreate()
 	skipRequested := canSkip && x.skipCreates[it.Key]
 	believed := row.started.Add(resendAfter)
-	if it.Action == review.Update && notFound && !now.Before(believed) && row.attempt < maxAttempts {
-		return x.take(ctx, db, it, &row)
+	if it.Action == review.Update && (notFound || unreadable) && !now.Before(believed) && row.attempt < maxAttempts {
+		return x.take(ctx, db, it, &resend{prev: row, unread: unreadable})
 	}
 	before := row.state
 	row.finished = now
@@ -617,6 +634,18 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 			Text: fmt.Sprintf("A lookup when the run was resumed found that the %s call did not take effect, but it was tried %d times "+
 				"already, so it is not sent again: a lookup that keeps finding nothing can be wrong. Check in JSM whether it took "+
 				"effect before you plan again.", it.Action, row.attempt)}}
+	case unreadable && row.attempt < maxAttempts:
+		// Too soon to send again. Out of attempts, waiting would teach nothing.
+		row.state, row.jsm, stop = review.Unknown, nil, true
+		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "resend_too_soon",
+			Text: fmt.Sprintf("It is not known whether the %s call sent at %s took effect, and JSM has no call that reads it. "+
+				"The call may still be in flight, so the run stopped here. Resume it after %s: the call is sent again then, "+
+				"which changes nothing if it took effect.", it.Action, messageTime(row.started), messageTime(believed))}}
+	case unreadable:
+		row.state, row.jsm = review.Failed, nil
+		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "not_sent_again_unread",
+			Text: fmt.Sprintf("It is still not known whether the %s call took effect: JSM has no call that reads it, and it was "+
+				"tried %d times without an answer, so it is not sent again. Check it in JSM before you plan again.", it.Action, row.attempt)}}
 	default:
 		row.state, row.jsm = review.Unknown, nil
 		text := fmt.Sprintf("It is still not known whether the %s call took effect: the lookup when the run was resumed "+
@@ -701,6 +730,17 @@ func (x *executor) failed(ctx context.Context, step Step, it review.Item, deps R
 		return true
 	}
 	row.state, row.jsm = review.Unknown, nil
+	if lookErr == nil && found.Outcome == LookupUnreadable && it.Action == review.Update {
+		text := fmt.Sprintf("It is not known whether the update call took effect: %v. JSM has no call that reads it.", callErr)
+		if row.attempt < maxAttempts {
+			text += fmt.Sprintf(" Sending it twice changes nothing, so resume sends it again once the call is %d minutes old.",
+				int(resendAfter/time.Minute))
+		} else {
+			text += fmt.Sprintf(" It was tried %d times, so resume does not send it again. Check it in JSM.", row.attempt)
+		}
+		row.msgs = append(row.msgs, messages.Message{Class: messages.ManualTask, Code: "outcome_unknown", Text: text})
+		return false
+	}
 	text := fmt.Sprintf("It is not known whether the %s call took effect: %v. Check it in JSM. Resume looks it up again.", it.Action, callErr)
 	if it.Action == review.Update {
 		text += fmt.Sprintf(" Resume may retry the update if a lookup at least %d minutes later finds it did not take effect.",
