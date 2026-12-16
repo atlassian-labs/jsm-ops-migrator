@@ -50,9 +50,13 @@ account_roles: assign
 | `--account-roles` | Account Owner or Global Admin with a verified account | Without a verified account |
 | --- | --- | --- |
 | Omitted or `report` | A manual item. The plan lists who needs Admin, and you give the role by hand. | The same manual item. |
-| `assign` | An `update` item that names the account. Apply gives that account the Admin role. | A manual item that asks you to verify the user first. |
+| `assign` | An `update` item that names the account. Apply gives that account the Admin role, if you accept the user and the same run verifies the account again. | A manual item that asks you to verify the user first. |
 
 An account is verified when a run of the users step has finished for that user: the mapping was accepted, the account has JSM access, and Operations recognizes it. So assigning takes two rounds. Apply the user plan and resume any pending users. Then plan again with `--account-roles assign`, review the accounts the plan names, and apply.
+
+The role follows your review of the user. If you set `skip` or `defer` for a user in `mapping.csv`, apply sends no assignment for that user and records no role.
+
+Apply also checks the account again. The role item waits for the user's own item in the same run, and the role is given only when that item verifies the account the plan names. If the user is now matched to another account, or the check declines, the role item is declined with `account_not_verified` and nothing is sent. Plan again: the new plan names the account the user is verified with.
 
 The policy is read when the plan is made. `apply` and `resume` run what the reviewed plan holds, so they do not need the flag again. A new plan started from `review` repeats the policy of the plan on screen, unless you give `review` the flag.
 
@@ -80,6 +84,10 @@ JSM Operations has no call that reads a user's role. For that reason the plan ca
 | `admin_not_assignable` | The site does not take the Admin role through the API. | Give the role by hand. |
 | `roles_not_allowed` | The API token may not assign roles. | Check that the token's user is an Operations admin and that the site's JSM plan includes custom user roles, then plan again. Otherwise give the role by hand. |
 | `operations_user_missing` | Operations has no user for the account. | Check that the account still has JSM access on the site, then plan again. |
-| `outcome_unknown` | JSM did not answer the request. | Run `jsm-ops-migrator resume` ten minutes later or more. Because the role cannot be read, resume sends the assignment again, up to three times in all. |
+| `account_not_verified` | This run did not verify the account the plan names: the user is matched to another account, the check declined, or the user was not checked. Nothing was sent. | See the user's own item, then plan again. |
+| `outcome_unknown` | JSM did not answer the request, and no call reads a role, so it is not known whether the role was given. | Run `jsm-ops-migrator resume` ten minutes later or more. Resume sends the assignment again, up to three times in all. Sending it twice changes nothing. |
+| `resend_too_soon` | Resume ran less than ten minutes after the unanswered request, which may still be in flight. The run stopped at this item. | Run `jsm-ops-migrator resume` after the time the message names. |
+| `sent_again_unread` | Resume sent the assignment again. It is still not known whether the earlier request took effect. | None, if the item is done. |
+| `not_sent_again_unread` | The request was sent three times without an answer, so it is not sent again and the item fails. It is still not known whether the role was given. | Check the user's role in the JSM Operations user role settings, then plan again. |
 
 For the shared resume flags, run `jsm-ops-migrator docs commands`. [Command reference](../commands.md#resume)

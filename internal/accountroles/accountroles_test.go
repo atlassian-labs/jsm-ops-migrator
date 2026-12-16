@@ -26,6 +26,9 @@ import (
 type knownUsers struct {
 	users    []user
 	accounts map[string]string
+	// refused are the users whose check declines in this run, as the users
+	// step's does when the directory no longer gives the reviewed account.
+	refused map[string]bool
 }
 
 func (*knownUsers) Name() string { return usersStep }
@@ -49,13 +52,19 @@ func (k *knownUsers) Plan(context.Context, run.PlanInput) (run.Planned, error) {
 		if account := k.accounts[u.ID]; account != "" {
 			it.Action, it.Summary, it.JSM = review.Map, "Verified.", &review.Ref{Type: userKind, ID: account}
 		}
+		if k.refused[u.ID] {
+			it.Action, it.Summary, it.JSM = review.Verify, "Checked again.", nil
+		}
 		p.Items = append(p.Items, it)
 	}
 	return p, nil
 }
 
-func (*knownUsers) Apply(context.Context, review.Item, run.Results) (run.Outcome, error) {
-	return run.Outcome{}, errors.New("the stand-in makes no call")
+func (*knownUsers) Apply(_ context.Context, it review.Item, _ run.Results) (run.Outcome, error) {
+	if it.Action != review.Verify {
+		return run.Outcome{}, errors.New("the stand-in makes no call")
+	}
+	return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.ManualTask, Code: "identity_changed", Text: "The reviewed login changed."}}}, nil
 }
 
 func (*knownUsers) Lookup(context.Context, review.Item, run.Results, *discover.Snapshot) (run.Lookup, error) {
@@ -70,6 +79,9 @@ type world struct {
 	users *knownUsers
 	e     *run.Engine
 	now   time.Time
+	// decisions are the reviewer's decisions by PagerDuty user; a user
+	// without one is accepted.
+	decisions map[string]string
 }
 
 func newWorld(t *testing.T, assign bool, users ...user) *world {
@@ -120,10 +132,22 @@ func (w *world) plan() *run.PlanVersion {
 	return result.Version
 }
 
-// apply plans and applies the plan, and returns the record of the run.
+// apply plans, records the reviewer's decisions and applies the plan, and
+// returns the record of the run.
 func (w *world) apply() review.Run {
 	w.t.Helper()
 	v := w.plan()
+	var decisions []review.MappingDecision
+	for _, u := range w.users.users {
+		d := review.MappingDecision{PagerDutyID: u.ID, Decision: "accept"}
+		if chosen := w.decisions[u.ID]; chosen != "" {
+			d.Decision = chosen
+		}
+		decisions = append(decisions, d)
+	}
+	if _, err := w.e.SaveMappingApproval(w.t.Context(), v, "operator", decisions); err != nil {
+		w.t.Fatal(err)
+	}
 	res, err := w.e.Apply(w.t.Context(), v, review.Confirmation{
 		PlanVersion: v.Version, PlanHash: v.Hash, Via: review.ViaFile, AccountID: "operator", At: w.now,
 	})
@@ -157,6 +181,16 @@ func (w *world) assignments() []assignRequest {
 		sent = append(sent, body)
 	}
 	return sent
+}
+
+// roleLinks is how many users a run has recorded the Admin role for.
+func (w *world) roleLinks() int {
+	w.t.Helper()
+	var n int
+	if err := w.e.Store.DB().QueryRowContext(w.t.Context(), `SELECT count(*) FROM mappings WHERE jsm_type = ?`, roleRef).Scan(&n); err != nil {
+		w.t.Fatal(err)
+	}
+	return n
 }
 
 func itemOf(t *testing.T, p review.Plan, userID string) review.Item {
@@ -258,7 +292,8 @@ func TestAnAdminWithAVerifiedAccountIsGivenTheRoleOnce(t *testing.T) {
 	w.site.Answer(http.MethodPost, w.assignPath(), http.StatusOK, map[string]any{"id": "Admin", "name": "Admin", "message": "Assigned"})
 	v := w.plan()
 	it := itemOf(t, v.Plan, "P1")
-	if it.Action != review.Update || it.JSM == nil || *it.JSM != (review.Ref{Type: roleRef, ID: "A1"}) || len(it.Payload) != 0 || len(it.DependsOn) != 0 {
+	if it.Action != review.Update || it.JSM == nil || *it.JSM != (review.Ref{Type: roleRef, ID: "A1"}) || len(it.Payload) != 0 ||
+		it.ApprovalFor != "P1" || !slices.Equal(it.DependsOn, []string{"users/P1"}) {
 		t.Errorf("P1 once verified: %+v", it)
 	}
 	if it := itemOf(t, v.Plan, "P2"); it.Action != review.Manual {
@@ -304,6 +339,76 @@ func TestARoleGivenToAnotherAccountIsNotTakenForThisOne(t *testing.T) {
 	w.verify(map[string]string{"P1": "A9"})
 	if it := itemOf(t, w.plan().Plan, "P1"); it.Action != review.Update || it.JSM == nil || it.JSM.ID != "A9" {
 		t.Errorf("P1 after its account changed: %+v", it)
+	}
+}
+
+// The reviewer's skip or defer of a user holds for the user's role too: no
+// assignment is sent and no role is recorded, so a later plan proposes it again.
+func TestASkippedOrDeferredAdminIsNotGivenTheRole(t *testing.T) {
+	for _, decision := range []string{"skip", "defer"} {
+		t.Run(decision, func(t *testing.T) {
+			w := newWorld(t, true, person("P1", roleAdmin), person("P2", roleOwner))
+			w.site.Answer(http.MethodPost, w.assignPath(), http.StatusOK, map[string]any{})
+			w.verify(map[string]string{"P1": "A1", "P2": "A2"})
+			w.decisions = map[string]string{"P1": decision}
+			record := w.apply()
+			if entry := entryOf(t, record, "P1"); entry.Action != review.Skip || entry.State != review.Done || entry.JSM != nil || entry.Status != 0 {
+				t.Errorf("P1 in the run: %+v", entry)
+			}
+			if entry := entryOf(t, record, "P2"); entry.Action != review.Update || entry.State != review.Done {
+				t.Errorf("P2, who was accepted: %+v", entry)
+			}
+			if sent := w.assignments(); len(sent) != 1 || sent[0].AccountID != "A2" {
+				t.Errorf("the site was sent %+v", sent)
+			}
+			if n := w.roleLinks(); n != 1 {
+				t.Errorf("%d users have a recorded role, want only P2", n)
+			}
+			if next := itemOf(t, w.plan().Plan, "P1"); next.Action != review.Update {
+				t.Errorf("P1 in the next plan: %+v", next)
+			}
+		})
+	}
+}
+
+// The plan names the account an earlier run verified, and the role goes to
+// it only if this run verifies that same account. Otherwise nothing is sent
+// or recorded, and the next plan names the account the user then has.
+func TestTheRoleIsGivenOnlyToTheAccountThisRunVerifies(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		accounts map[string]string
+		refused  bool
+		next     string
+	}{
+		{"this run verifies another account", map[string]string{"P1": "A9"}, false, "A9"},
+		{"this run's check declines", map[string]string{"P1": "A1"}, true, "A1"},
+		{"this run does not check the user", nil, false, "A1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t, true, person("P1", roleAdmin))
+			w.site.Answer(http.MethodPost, w.assignPath(), http.StatusOK, map[string]any{})
+			w.verify(map[string]string{"P1": "A1"})
+			w.users.accounts, w.users.refused = tc.accounts, map[string]bool{"P1": tc.refused}
+			if it := itemOf(t, w.plan().Plan, "P1"); it.Action != review.Update || it.JSM.ID != "A1" {
+				t.Fatalf("the plan: %+v", it)
+			}
+			entry := entryOf(t, w.apply(), "P1")
+			if entry.State != review.Declined || len(entry.Messages) != 1 || entry.Messages[0].Code != "account_not_verified" ||
+				entry.Messages[0].Class != messages.ManualTask {
+				t.Errorf("P1 in the run: %+v", entry)
+			}
+			if sent := w.assignments(); len(sent) != 0 {
+				t.Errorf("the site was sent %+v", sent)
+			}
+			if n := w.roleLinks(); n != 0 {
+				t.Errorf("%d users have a recorded role", n)
+			}
+			w.users.refused = nil
+			if next := itemOf(t, w.plan().Plan, "P1"); next.Action != review.Update || next.JSM.ID != tc.next {
+				t.Errorf("the next plan: %+v", next)
+			}
+		})
 	}
 }
 
@@ -369,7 +474,9 @@ func TestAnUnansweredAssignmentIsSentAgain(t *testing.T) {
 	w.verify(map[string]string{"P1": "A1"})
 	w.site.Answer(http.MethodPost, w.assignPath(), http.StatusOK, map[string]any{})
 	w.site.Fail(http.MethodPost, w.assignPath(), jsmfake.Fault{Status: http.StatusBadGateway})
-	if entry := entryOf(t, w.apply(), "P1"); entry.State != review.Unknown {
+	entry := entryOf(t, w.apply(), "P1")
+	if entry.State != review.Unknown || len(entry.Messages) != 1 || entry.Messages[0].Code != "outcome_unknown" ||
+		!strings.Contains(entry.Messages[0].Text, "JSM has no call that reads it") {
 		t.Fatalf("P1 after the call JSM did not answer: %+v", entry)
 	}
 	if sent := w.assignments(); len(sent) != 1 {
@@ -381,11 +488,46 @@ func TestAnUnansweredAssignmentIsSentAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry := entryOf(t, res.Record, "P1"); entry.State != review.Done || entry.JSM == nil || entry.JSM.ID != "A1" {
+	entry = entryOf(t, res.Record, "P1")
+	if entry.State != review.Done || entry.JSM == nil || entry.JSM.ID != "A1" {
 		t.Errorf("P1 after resume: %+v", entry)
+	}
+	// No role was read, so the entry must not say that a lookup found anything.
+	if len(entry.Messages) != 1 || entry.Messages[0].Code != "sent_again_unread" || strings.Contains(entry.Messages[0].Text, "lookup") {
+		t.Errorf("P1's messages after resume: %+v", entry.Messages)
 	}
 	if sent := w.assignments(); len(sent) != 2 || sent[1] != (assignRequest{AccountID: "A1", RoleID: "Admin"}) {
 		t.Errorf("the site was sent %+v", sent)
+	}
+}
+
+// A site that never answers gets the assignment as often as the engine
+// allows. The item then fails, still saying that the outcome is not known.
+func TestAnAssignmentThatIsNeverAnsweredEndsUnknownToTheLast(t *testing.T) {
+	w := newWorld(t, true, person("P1", roleAdmin))
+	w.verify(map[string]string{"P1": "A1"})
+	unanswered := jsmfake.Fault{Status: http.StatusBadGateway}
+	w.site.Fail(http.MethodPost, w.assignPath(), unanswered, unanswered, unanswered)
+	w.apply()
+	var res run.RunResult
+	for range 3 {
+		w.now = w.now.Add(time.Hour)
+		var err error
+		if res, err = w.e.Resume(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := entryOf(t, res.Record, "P1")
+	if res.Info.State != review.Completed || entry.State != review.Failed || len(entry.Messages) != 1 ||
+		entry.Messages[0].Code != "not_sent_again_unread" || !strings.Contains(entry.Messages[0].Text, "still not known") ||
+		strings.Contains(entry.Messages[0].Text, "lookup") {
+		t.Errorf("run %s, P1: %+v", res.Info.State, entry)
+	}
+	if sent := w.assignments(); len(sent) != 3 {
+		t.Errorf("the site was sent %d assignments, want 3", len(sent))
+	}
+	if n := w.roleLinks(); n != 0 {
+		t.Errorf("%d users have a recorded role", n)
 	}
 }
 
@@ -398,6 +540,10 @@ func TestAnItemThatIsNotAnAssignmentIsRefused(t *testing.T) {
 		{Key: itemKey("P1"), Action: review.Update, JSM: &review.Ref{Type: userKind, ID: "A1"}},
 		{Key: itemKey("P1"), Action: review.Create, JSM: &review.Ref{Type: roleRef, ID: "A1"}},
 		{Key: itemKey("P1"), Action: review.Update, JSM: &review.Ref{Type: roleRef, ID: "A1/../A2"}},
+		// Nothing would check the account in this run, or the reviewer's decision.
+		{Key: itemKey("P1"), Action: review.Update, JSM: &review.Ref{Type: roleRef, ID: "A1"}, PagerDuty: &review.Ref{Type: userKind, ID: "P1"}, ApprovalFor: "P1"},
+		{Key: itemKey("P1"), Action: review.Update, JSM: &review.Ref{Type: roleRef, ID: "A1"}, PagerDuty: &review.Ref{Type: userKind, ID: "P1"}, DependsOn: []string{"users/P1"}},
+		{Key: itemKey("P1"), Action: review.Update, JSM: &review.Ref{Type: roleRef, ID: "A1"}, PagerDuty: &review.Ref{Type: userKind, ID: "P1"}, ApprovalFor: "P1", DependsOn: []string{"users/P2"}},
 	} {
 		if _, err := s.Apply(t.Context(), it, nil); !errors.Is(err, errInvalid) {
 			t.Errorf("apply of %+v: %v", it, err)

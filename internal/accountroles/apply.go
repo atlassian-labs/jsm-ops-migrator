@@ -32,20 +32,31 @@ type assignRequest struct {
 
 var errInvalid = errors.New("invalid role assignment in plan")
 
-// accountOf is the account the item gives the Admin role.
+// accountOf is the account the item gives the Admin role. An item without
+// the reviewer's decision or the user's own item is refused: nothing would
+// check the account in this run.
 func accountOf(it review.Item) (string, error) {
 	if it.Action != review.Update || it.JSM == nil || it.JSM.Type != roleRef ||
-		it.JSM.ID == "" || url.PathEscape(it.JSM.ID) != it.JSM.ID {
+		it.JSM.ID == "" || url.PathEscape(it.JSM.ID) != it.JSM.ID ||
+		it.PagerDuty == nil || it.PagerDuty.Type != userKind || it.ApprovalFor != it.PagerDuty.ID ||
+		len(it.DependsOn) != 1 || it.DependsOn[0] != userKey(it.PagerDuty.ID) {
 		return "", messages.ValidationFailed(errInvalid)
 	}
 	return it.JSM.ID, nil
 }
 
 // Apply makes the item's one call, which gives its account the Admin role.
-func (s Step) Apply(ctx context.Context, it review.Item, _ run.Results) (run.Outcome, error) {
+func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {
 	account, err := accountOf(it)
 	if err != nil {
 		return run.Outcome{}, err
+	}
+	// The plan names the account an earlier run verified. The role goes to
+	// it only if this run's users item verified that same account.
+	if r := deps[it.DependsOn[0]]; r.State != review.Done || r.JSM == nil || r.JSM.Type != userKind || r.JSM.ID != account {
+		return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.ManualTask, Code: "account_not_verified",
+			Text: "This run did not verify the account the plan names for this user, so the role was not given. " +
+				"See the user's own item, then plan again: the new plan names the account the user is verified with."}}}, nil
 	}
 	res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: assignPath, Body: assignRequest{AccountID: account, RoleID: adminRole}}, nil)
 	out := run.Outcome{Status: res.Status, RequestID: res.RequestID}
@@ -101,14 +112,12 @@ func explain(err error) []messages.Message {
 }
 
 // Lookup answers for an assignment JSM did not answer. JSM Operations has no
-// call that reads a user's role, so nothing can show whether the assignment
-// took effect, and an item left unknown would keep the run unfinished for
-// good. Giving an account the role it already has changes nothing, so the
-// assignment is reported as absent: resume then sends it again, as often as
-// the engine allows for an update.
+// call that reads a user's role, and giving an account the role it already
+// has changes nothing, so the outcome is unreadable: resume sends the
+// assignment again, as often as the engine allows, and says it never knew.
 func (Step) Lookup(_ context.Context, it review.Item, _ run.Results, _ *discover.Snapshot) (run.Lookup, error) {
 	if _, err := accountOf(it); err != nil {
 		return run.Lookup{}, err
 	}
-	return run.Lookup{Outcome: run.LookupNotFound}, nil
+	return run.Lookup{Outcome: run.LookupUnreadable}, nil
 }

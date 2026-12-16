@@ -230,8 +230,14 @@ func everyRole() []person {
 	if os.Getenv("JSM_OPS_MIGRATOR_TEST_EVERY_ROLE") != "1" {
 		return nil
 	}
+	// TEST_ADMIN_ACCOUNT is the account the directory now gives the Global
+	// Admin's login, for a match that changes between two commands.
+	admin := "account-of-admin"
+	if other := os.Getenv("TEST_ADMIN_ACCOUNT"); other != "" {
+		admin = other
+	}
 	return []person{
-		{"P8", "admin@example.com", "admin", "account-of-admin"},
+		{"P8", "admin@example.com", "admin", admin},
 		{"P9", "manager@example.com", "user", "account-of-manager"},
 		{"P10", "responder@example.com", "limited_user", "account-of-responder"},
 		{"P11", "observer@example.com", "observer", "account-of-observer"},

@@ -31,13 +31,18 @@ env TEST_ROLE_ASSIGNMENT=unanswered
 stdout '"state": "interrupted"'
 stdout '"unknown": 1'
 stdout '"code": "outcome_unknown"'
+stdout 'JSM has no call that reads it'
 
 # The site answers again here. A call this recent may still take effect, so resume waits instead of assigning twice.
+# No role can be read, so nothing says that a lookup found the call without effect.
 env TEST_ROLE_ASSIGNMENT=
 ! exec jsm-ops-migrator resume --output json
 stdout '"state": "interrupted"'
 stdout '"unknown": 1'
-stdout '"code": "lookup_too_soon"'
+stdout '"code": "resend_too_soon"'
+stdout 'JSM has no call that reads it'
+! stdout 'lookup_too_soon'
+! stdout 'did not take effect'
 
 # Nothing is planned over the open run.
 ! exec jsm-ops-migrator plan

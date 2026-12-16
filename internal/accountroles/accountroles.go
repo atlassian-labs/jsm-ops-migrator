@@ -84,6 +84,9 @@ func label(role string) string {
 
 func itemKey(userID string) string { return stepName + "/" + userID }
 
+// userKey is the key of the users step's item for the user.
+func userKey(userID string) string { return usersStep + "/" + userID }
+
 // links are what earlier runs recorded for each PagerDuty user: the account
 // a users item verified, and the account an item of this step gave Admin.
 func links(m run.Mappings) (verified, assigned map[string]string) {
@@ -94,7 +97,7 @@ func links(m run.Mappings) (verified, assigned map[string]string) {
 		}
 		id := link.PagerDuty.ID
 		switch {
-		case link.JSM.Type == userKind && link.Item == usersStep+"/"+id:
+		case link.JSM.Type == userKind && link.Item == userKey(id):
 			verified[id] = link.JSM.ID
 		case link.JSM.Type == roleRef && link.Item == itemKey(id):
 			assigned[id] = link.JSM.ID
@@ -184,7 +187,11 @@ func (s Step) item(u user, verified, assigned map[string]string) review.Item {
 		it.Summary = who + " No run has verified an Atlassian account for this user yet. Apply the user plan, resume any pending users, then plan again."
 	default:
 		it.Action, it.JSM = review.Update, &review.Ref{Type: roleRef, ID: account}
-		it.Summary = who + " Give this user's verified Atlassian account the Admin role in JSM Operations."
+		// The account is an earlier run's. The reviewer's decision for the
+		// user and this run's check of the account both gate the role.
+		it.ApprovalFor, it.DependsOn = u.ID, []string{userKey(u.ID)}
+		it.Summary = who + " Give this user's verified Atlassian account the Admin role in JSM Operations, " +
+			"if you accept the user and this run verifies the same account again."
 	}
 	return it
 }

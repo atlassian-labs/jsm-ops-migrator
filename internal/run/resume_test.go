@@ -404,6 +404,123 @@ func TestResumeSendsACallAtMostMaxAttemptsTimes(t *testing.T) {
 	}
 }
 
+// entryCodes are the codes of the entry's messages, in order. It fails the
+// test when a message claims that a lookup read the call's effect.
+func entryCodes(t *testing.T, when string, en review.Entry) string {
+	t.Helper()
+	var codes []string
+	for _, m := range en.Messages {
+		codes = append(codes, m.Code)
+		for _, claim := range []string{"lookup", "did not take effect"} {
+			if strings.Contains(strings.ToLower(m.Text), claim) {
+				t.Errorf("%s: %s claims %q: %s", when, m.Code, claim, m.Text)
+			}
+		}
+	}
+	return strings.Join(codes, ",")
+}
+
+// An update whose effect JSM cannot read is sent again after the delay and
+// within the attempts of a lookup miss. No message says that a lookup found
+// anything: from the first attempt to the last, nobody knows.
+func TestResumeSendsAnUnreadableUpdateAgainAndKeepsSayingItIsUnknown(t *testing.T) {
+	t.Parallel()
+	w := newWorkspace(t)
+	r := &remote{objects: map[string]int{}}
+	teams := newStep("teams", r)
+	teams.plan = teamUpdates("T1")
+	teams.errs["teams/T1"] = fmt.Errorf("POST /v1/teams: %w: %w", httperr.ErrUnknownOutcome, httperr.ErrUnavailable)
+	teams.found["teams/T1"] = run.Lookup{Outcome: run.LookupUnreadable}
+	e := w.engine(teams)
+	res := w.apply(e, w.plan(e).Version)
+	if got := entryCodes(t, "apply", res.Record.Entries[0]); res.Info.State != review.Interrupted || got != "outcome_unknown" ||
+		!strings.Contains(res.Record.Entries[0].Messages[0].Text, "resume sends it again once the call is 10 minutes old") {
+		t.Fatalf("apply: run %s, entry %+v", res.Info.State, res.Record.Entries[0])
+	}
+
+	for i, step := range []struct {
+		wait  time.Duration
+		calls int
+		run   review.RunState
+		state review.EntryState
+		codes string
+	}{
+		{0, 1, review.Interrupted, review.Unknown, "resend_too_soon"},
+		{run.ResendAfter, 2, review.Interrupted, review.Unknown, "sent_again_unread,outcome_unknown"},
+		{run.ResendAfter / 2, 2, review.Interrupted, review.Unknown, "resend_too_soon"},
+		{run.ResendAfter, 3, review.Interrupted, review.Unknown, "sent_again_unread,outcome_unknown"},
+		// Out of attempts, waiting teaches nothing, so the item ends at once.
+		{0, 3, review.Completed, review.Failed, "not_sent_again_unread"},
+	} {
+		w.wait(step.wait)
+		res = w.resume(e)
+		en := res.Record.Entries[0]
+		when := fmt.Sprintf("resume %d", i+1)
+		if got := entryCodes(t, when, en); r.objects["teams/T1"] != step.calls || res.Info.State != step.run || en.State != step.state || got != step.codes {
+			t.Errorf("%s: %d calls, run %s, entry %s with %s; want %d, %s, %s with %s",
+				when, r.objects["teams/T1"], res.Info.State, en.State, got, step.calls, step.run, step.state, step.codes)
+		}
+	}
+	en := res.Record.Entries[0]
+	if en.Attempts != run.MaxAttempts || en.Messages[0].Class != messages.ManualTask ||
+		!strings.Contains(en.Messages[0].Text, "still not known") {
+		t.Errorf("T1 in the end: %+v", en)
+	}
+	if res.Info.Written != 1 || res.Info.Failed != 1 {
+		t.Errorf("counts %d written, %d failed; want 1 and 1", res.Info.Written, res.Info.Failed)
+	}
+}
+
+// The resend that JSM answers ends the item done, and still says that the
+// earlier attempt's outcome was never known.
+func TestAnUnreadableUpdateThatIsAnsweredOnResendIsDone(t *testing.T) {
+	t.Parallel()
+	w := newWorkspace(t)
+	r := &remote{objects: map[string]int{}}
+	teams := newStep("teams", r)
+	teams.plan = teamUpdates("T1")
+	teams.errs["teams/T1"] = fmt.Errorf("POST /v1/teams: %w: %w", httperr.ErrUnknownOutcome, httperr.ErrUnavailable)
+	teams.found["teams/T1"] = run.Lookup{Outcome: run.LookupUnreadable}
+	e := w.engine(teams)
+	w.apply(e, w.plan(e).Version)
+
+	clear(teams.errs)
+	w.wait(run.ResendAfter)
+	res := w.resume(e)
+	allDone(t, res)
+	en := res.Record.Entries[0]
+	if got := entryCodes(t, "resume", en); en.Attempts != 2 || got != "sent_again_unread" || !strings.Contains(en.Messages[0].Text, "It is not known whether") {
+		t.Errorf("T1: %+v", en)
+	}
+	if r.objects["teams/T1"] != 2 {
+		t.Errorf("%d calls, want 2", r.objects["teams/T1"])
+	}
+}
+
+// Only an update may be sent twice. A create whose step answers unreadable
+// is left unknown, however old it gets.
+func TestAnUnreadableCreateIsNeverSentAgain(t *testing.T) {
+	t.Parallel()
+	w := newWorkspace(t)
+	r := &remote{objects: map[string]int{}}
+	teams := newStep("teams", r)
+	teams.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{{Key: "teams/T1", Action: review.Create, Summary: "Create team T1", PagerDuty: pdRef("T1")}}}, nil
+	}
+	teams.errs["teams/T1"] = fmt.Errorf("POST /v1/teams: %w: %w", httperr.ErrUnknownOutcome, httperr.ErrUnavailable)
+	teams.found["teams/T1"] = run.Lookup{Outcome: run.LookupUnreadable}
+	e := w.engine(teams)
+	w.apply(e, w.plan(e).Version)
+	for range 2 {
+		w.wait(2 * run.ResendAfter)
+		res := w.resume(e)
+		if en := res.Record.Entries[0]; r.objects["teams/T1"] != 1 || res.Info.State != review.Interrupted || en.State != review.Unknown ||
+			len(en.Messages) == 0 || en.Messages[0].Code != "outcome_unknown" {
+			t.Errorf("%d calls, run %s, entry %+v", r.objects["teams/T1"], res.Info.State, en)
+		}
+	}
+}
+
 // pause asked while resume runs its checks stops the run before its first
 // item, after a clean pause as after a crash: the resume command announces
 // the run before its checks. A request left from before the command is not
