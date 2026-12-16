@@ -156,7 +156,7 @@ func TestALostCreateEndsWithASkipAndANewJSMRead(t *testing.T) {
 
 	c.now = c.now.Add(11 * time.Minute)
 	code, out = c.run("resume", "--skip-create", "services/PSVC1")
-	want(t, "the skip", out, "services/PSVC1/create_skipped_unattributed", "without --only or with --only jsm", "11 of 12 items done; 1 failed")
+	want(t, "the skip", out, "services/PSVC1/create_skipped_unattributed", "without --only or with --only jsm", "12 of 13 items done; 1 failed")
 	if code != 6 {
 		t.Errorf("the skip: exit code %d, want 6\n%s", code, out)
 	}

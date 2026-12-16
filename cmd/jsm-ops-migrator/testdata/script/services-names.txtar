@@ -75,9 +75,9 @@ review-all reviewed.csv defer
 exec jsm-ops-migrator plan approve-mappings --csv reviewed.csv
 replace-text $W/plans/v4/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with the service owners"'
 ! exec jsm-ops-migrator apply --version 4
-stdout 'of plan v4: 13 of 14 items done; 1 failed[.]'
+stdout 'of plan v4: 14 of 15 items done; 1 failed[.]'
 stdout 'warning +services/PSVC4/call_failed +The create call failed: .*A service with this name already exists[.]'
-stderr '1 of 14 items are not done'
+stderr '1 of 15 items are not done'
 ! stdout 'canary'
 ! stderr 'canary'
 grep '"id":"ari:cloud:graph::service/cloud-1/reports","name":"reports"' site.json

@@ -1,0 +1,54 @@
+# The Admin role follows a verified account: reported by default, assigned on request, and given once.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=scim
+env TEST_ACCESS_PHASE=operator
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+! exec jsm-ops-migrator plan --account-roles grant
+stderr 'account-roles must be report or assign'
+
+# No run has verified the admin's account yet, so there is none to give the role to.
+exec jsm-ops-migrator plan --account-roles assign
+stdout 'account_roles: 1 manual'
+grep 'account_roles/P1.*PagerDuty Global Admin[.] No run has verified an Atlassian account for this user yet' $W/plans/v1/plan.md
+grep 'account_roles_managers' $W/plans/v1/risk-queue.md
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "completed"'
+! stdout 'account_role"'
+
+# Without the setting the verified admin is reported, and nothing is assigned.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 manual'
+grep 'account_roles/P1.*This plan reports roles and assigns none' $W/plans/v2/plan.md
+grep 'account_roles_by_hand' $W/plans/v2/risk-queue.md
+
+# With it the plan names the verified account, and apply gives that account the role.
+exec jsm-ops-migrator plan --account-roles assign
+stdout 'account_roles: 1 update'
+grep 'account_roles/P1.*Give this user.s verified Atlassian account the Admin role' $W/plans/v3/plan.md
+grep '"type": "account_role"' $W/plans/v3/plan.json
+cp $W/plans/v3/mapping.csv reviewed.csv
+review-all reviewed.csv defer P1
+exec jsm-ops-migrator plan approve-mappings --version 3 --csv reviewed.csv
+exec jsm-ops-migrator apply --version 3 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+
+# The role was given, so the next plan links the user and has no assignment left.
+exec jsm-ops-migrator plan
+stdout 'account_roles: 1 map'
+grep 'account_roles/P1.*An earlier run gave this user.s account the Admin role' $W/plans/v4/plan.md
+
+! stdout 'canary'
+! stderr 'canary'
