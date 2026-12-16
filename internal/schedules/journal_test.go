@@ -36,6 +36,21 @@ func (verifiedUsers) Apply(_ context.Context, it review.Item, _ run.Results) (ru
 	return run.Outcome{JSM: &review.Ref{Type: "user", ID: it.UserMapping.AccountID}}, nil
 }
 
+func journalEngine(t *testing.T, clock func() time.Time, steps ...run.Step) *run.Engine {
+	t.Helper()
+	ws, err := store.OpenWorkspace(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(t.Context(), ws, testkit.NewMemoryKeyProvider(), store.OpenCreate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return &run.Engine{Store: st, Workspace: ws, Steps: steps, Now: clock,
+		Accounts: map[review.Side]review.MigrationAccount{review.PagerDuty: {ID: "example.pagerduty.com"}, review.JSM: {ID: "cloud", OrgID: "org"}}}
+}
+
 func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 	for _, skip := range []bool{false, true} {
 		name := "resume"
@@ -54,20 +69,10 @@ func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 			src.Answer("/schedules/P1", json.RawMessage(raw))
 			path := site.OpsPath(schedulesPath)
 			site.List("GET", path, "values", nil)
-			ws, err := store.OpenWorkspace(t.TempDir(), true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			st, err := store.Open(ctx, ws, testkit.NewMemoryKeyProvider(), store.OpenCreate)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = st.Close() })
 			now := at("2027-03-12T13:40:00Z")
 			clock := func() time.Time { return now }
 			s := Step{PD: src.Client(), Ops: ops.New(site.Client(), "cloud"), JSMPlan: "premium", Stage: true, now: clock}
-			engine := &run.Engine{Store: st, Workspace: ws, Steps: []run.Step{verifiedUsers{}, s}, Now: clock,
-				Accounts: map[review.Side]review.MigrationAccount{review.PagerDuty: {ID: "example.pagerduty.com"}, review.JSM: {ID: "cloud", OrgID: "org"}}}
+			engine := journalEngine(t, clock, verifiedUsers{}, s)
 			// A destination refresh keeps the exact source proposal. A new
 			// discovery window can drop elapsed weekday windows from it.
 			pd, err := engine.Read(ctx, review.PagerDuty)

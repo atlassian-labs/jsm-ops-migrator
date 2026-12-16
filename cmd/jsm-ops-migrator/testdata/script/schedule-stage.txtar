@@ -22,7 +22,7 @@ stderr 'requires one SCHEDULE=TEAM'
 exec jsm-ops-migrator plan --schedules stage --schedule-owners PS1=T1
 grep 'schedules/PS1.*create: Create disabled JSM schedule Primary' $W/plans/v1/plan.md
 grep 'After .teams/T1/operations., .users/P2.' $W/plans/v1/plan.md
-grep 'schedules/PS1/rotation/1.*create: Create Rotation 1' $W/plans/v1/plan.md
+grep 'schedules/PS1/rotation/L1/1/open.*create: Create Rotation 1' $W/plans/v1/plan.md
 cp $W/plans/v1/mapping.csv reviewed.csv
 review-all reviewed.csv defer P2
 exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv

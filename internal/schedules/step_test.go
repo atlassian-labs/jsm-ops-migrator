@@ -54,6 +54,31 @@ func newSite(t *testing.T) *jsmfake.Fake {
 	return jsmfake.New(t, jsmfake.Account{CloudID: "cloud", OrgID: "org", Site: "acme.atlassian.net", Email: "operator@example.com", Token: "atl-test-value-1234"})
 }
 
+func TestWithheldNameAndUnusedOwners(t *testing.T) {
+	source, site := pdfake.New(t, "test-key"), newSite(t)
+	source.List("/schedules", "schedules", []any{reference{"S"}})
+	source.List("/v3/schedules", "schedules", nil)
+	src := pdSchedule{ID: "S", Type: "schedule", Name: "Support password=private-value", Zone: "Etc/UTC", Teams: []reference{}, Layers: []layer{}, Final: rendered{[]entry{}}, Overrides: rendered{[]entry{}}}
+	source.Answer("/schedules/S", map[string]any{"schedule": src})
+	site.List("GET", site.OpsPath(schedulesPath), "values", nil)
+	s := Step{PD: source.Client(), Ops: ops.New(site.Client(), "cloud"), JSMPlan: "premium", Stage: true}
+	in := run.PlanInput{PagerDuty: read(t, s, review.PagerDuty), JSM: read(t, s, review.JSM)}
+	rows, err := in.PagerDuty.List(t.Context(), "schedules", "schedule")
+	if err != nil || len(rows) != 1 || strings.Contains(string(rows[0].Payload), "private-value") {
+		t.Fatal("sensitive name in snapshot or missing inventory", err)
+	}
+	plan, err := s.Plan(t.Context(), in)
+	if err != nil || len(plan.Items) != 1 || plan.Items[0].Action != review.Manual || len(plan.Messages) != 1 || !strings.Contains(plan.Messages[0].Text, "name") || len(plan.Items[0].Payload) > 0 {
+		t.Fatalf("withheld name: %+v %v", plan, err)
+	}
+	s.Stage = false
+	s.Owners = map[string]string{"S": "T"}
+	plan, err = s.Plan(t.Context(), in)
+	if err != nil || len(plan.Messages) != 1 || plan.Messages[0].Class != messages.Warning || !strings.Contains(plan.Messages[0].Text, "--schedules stage") || plan.Items[0].Action != review.Skip {
+		t.Fatalf("unused owners: %+v %v", plan, err)
+	}
+}
+
 func TestInventoryPreservesPrecedenceAndKeepsSourceAndTargetDistinct(t *testing.T) {
 	source := pdfake.New(t, "test-key")
 	site := newSite(t)

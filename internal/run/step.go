@@ -93,6 +93,9 @@ type Planned struct {
 
 // Outcome is what Apply did.
 type Outcome struct {
+	// Expired means a time-bounded item ended before its turn. No call
+	// was made and the step supplies an explanation instead of a link.
+	Expired bool
 	// Pending leaves a read-only verification for a later resume.
 	Pending bool
 	// Declined means the step made no call: because of what an item it
@@ -105,7 +108,7 @@ type Outcome struct {
 	// mapping with the item's PagerDuty object, so a create of an item with
 	// one must name it: without it, the next plan would create the object
 	// again, so the engine looks it up instead, and the item stays unknown
-	// until something names it.
+	// until something names it or a lookup confirms the effect has expired.
 	JSM       *review.Ref
 	Status    int
 	RequestID string
@@ -159,6 +162,10 @@ const (
 	// its messages say that the outcome was never known. For any other
 	// action it is LookupUnknown.
 	LookupUnreadable
+	// LookupExpired ends a time-bounded create without attributing a
+	// historical write. Its effect cannot outlive the expired interval.
+	// The step must explain this in Note. No object is linked or retried.
+	LookupExpired
 )
 
 // Lookup is what Step.Lookup found.
@@ -169,7 +176,8 @@ type Lookup struct {
 	// can do about it in JSM, in full sentences. The engine adds it to the
 	// item's entry as the step's reason; returned as an error, the same
 	// reason is reported as a lookup that failed. It goes with LookupUnknown
-	// and LookupUnattributed. It leaves the skip to the engine, which offers
+	// and LookupUnattributed, or explains LookupExpired. It leaves the
+	// skip to the engine, which offers
 	// it only where it is open: the step cannot know whether JSM
 	// acknowledged the create.
 	Note string

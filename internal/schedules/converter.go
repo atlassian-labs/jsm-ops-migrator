@@ -26,6 +26,7 @@ type layer struct {
 // at the preview's start; moving StartDate instead would restart the cycle.
 type rotation struct {
 	Name, Layer, Type      string
+	SourceKey              string
 	Length                 int
 	StartDate              time.Time
 	EndDate, SuppressUntil *time.Time
@@ -41,6 +42,11 @@ type preview struct {
 	Notes      []string
 	Problem    string
 }
+
+const (
+	maxScheduleRotations    = 500
+	maxScheduleParticipants = 1000
+)
 
 func (p preview) details(zone string) []string {
 	var lines []string
@@ -254,9 +260,16 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 			if err != nil {
 				return nil, notes, fmt.Errorf("layer %s: %w", p.rotation.Layer, err)
 			}
-			for _, chunk := range chunks {
+			// Discovery advances the beginning of a segment. Its end and
+			// layer stay fixed when earlier segments fall out of the window.
+			end := "open"
+			if !span.end.IsZero() {
+				end = stamp(span.end)
+			}
+			for j, chunk := range chunks {
 				r := p.rotation
-				r.Name = fmt.Sprintf("Rotation %d (%s)", len(out)+1, r.Layer)
+				r.SourceKey = fmt.Sprintf("rotation/%s/%d/%s", r.Layer, j+1, end)
+				r.Name = fmt.Sprintf("Rotation %d (%s)", j+1, r.Layer)
 				r.Restrictions = chunk
 				r.Participants, err = r.participantsForWindows(loc)
 				if err != nil {
@@ -264,12 +277,13 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 				}
 				if !span.end.IsZero() {
 					r.EndDate = &span.end
+					r.Name += " until " + end
 				}
 				if span.start.After(from) && span.start.After(r.StartDate) {
 					r.SuppressUntil = &span.start
 				}
 				participantCount += len(r.Participants)
-				if len(out) >= 500 || participantCount > 1000 {
+				if len(out) >= maxScheduleRotations || participantCount > maxScheduleParticipants {
 					return nil, notes, fmt.Errorf("conversion exceeds the JSM schedule limit of 500 rotations or 1000 participants")
 				}
 				out = append(out, r)

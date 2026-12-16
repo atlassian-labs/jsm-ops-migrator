@@ -59,8 +59,10 @@ type overrideBody struct {
 	RotationIDs []string  `json:"rotationIds"`
 }
 
+const stagedDescription = "Staged by jsm-ops-migrator from PagerDuty schedule "
+
 func (d destination) body(deps run.Results) scheduleBody {
-	b := scheduleBody{Name: d.Name, Zone: d.Zone, Enabled: new(bool), Description: "Staged by jsm-ops-migrator from PagerDuty schedule " + d.Source}
+	b := scheduleBody{Name: d.Name, Zone: d.Zone, Enabled: new(bool), Description: stagedDescription + d.Source}
 	if d.OwnerKey != "" {
 		b.Team = deps[d.OwnerKey].JSM.ID
 	}
@@ -124,8 +126,15 @@ func (b overrideBody) matches(want overrideBody, now time.Time) bool {
 		!want.Start.After(now) && !b.Start.After(now) && !b.Start.IsZero())
 }
 
-func (p proposal) ready(it review.Item, deps run.Results) string {
+func (p proposal) ready(it review.Item, deps run.Results, now time.Time) string {
 	for _, key := range it.DependsOn {
+		// Once the exclusion ends it cannot mask a later assignment, even
+		// if the earlier attempt failed. Live exclusions still need receipts.
+		if p.Override != nil && strings.HasSuffix(key, "/suppress") {
+			if end, ok := p.Override.MaskEnds[key]; ok && !end.IsZero() && !end.After(now) {
+				continue
+			}
+		}
 		d := deps[key]
 		if d.State != review.Done || d.JSM == nil || d.JSM.ID == "" {
 			return fmt.Sprintf("Cannot stage this item because %s is unavailable. Check the user approvals, Operations access and schedule results.", key)

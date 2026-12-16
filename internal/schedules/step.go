@@ -29,21 +29,25 @@ type Step struct {
 }
 
 func (Step) Name() string     { return "schedules" }
-func (Step) ReadVersion() int { return 3 }
+func (Step) ReadVersion() int { return 6 }
 
 // A nil owner list means the source omitted ownership. The v2 preview
 // retains the proposed rotations and evidence needed for operator review.
 type inventory struct {
-	Model     string
-	Name      string
-	Zone      string
-	Owners    []reference
-	Policies  []reference
-	Layers    []reference // PagerDuty precedence order, highest first.
-	Rotations []reference
-	Enabled   *bool
-	Partial   bool
-	Preview   *preview `json:",omitempty"`
+	Model         string
+	Name          string
+	NameWithheld  bool   `json:",omitempty"`
+	StagedFrom    string `json:",omitempty"`
+	Zone          string
+	Owners        []reference
+	Policies      []reference
+	Layers        []reference // PagerDuty precedence order, highest first.
+	Rotations     []reference
+	RotationSizes map[string]int       `json:",omitempty"`
+	OverrideEnds  map[string]time.Time `json:",omitempty"`
+	Enabled       *bool
+	Partial       bool
+	Preview       *preview `json:",omitempty"`
 }
 
 func (s Step) Read(ctx context.Context, side review.Side, w *discover.Writer) error {
@@ -70,13 +74,18 @@ func (i inventory) store(w *discover.Writer, id string) error {
 }
 
 func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
+	type rotationSummary struct {
+		reference
+		Participants []struct{} `json:"participants"`
+	}
 	type schedule struct {
-		ID        string      `json:"id"`
-		Name      string      `json:"name"`
-		Zone      string      `json:"timezone"`
-		Team      string      `json:"teamId"`
-		Enabled   *bool       `json:"enabled"`
-		Rotations []reference `json:"rotations"`
+		ID          string            `json:"id"`
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		Zone        string            `json:"timezone"`
+		Team        string            `json:"teamId"`
+		Enabled     *bool             `json:"enabled"`
+		Rotations   []rotationSummary `json:"rotations"`
 	}
 	list, err := ops.List[schedule](ctx, s.Ops, ops.ListRequest{Path: "/v1/schedules", Query: url.Values{"expand": {"rotation"}}})
 	var problems readProblems
@@ -98,12 +107,32 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 		// omitted, use the dedicated endpoint before declaring the row complete.
 		rotations := t.Rotations
 		var rotationErr error
-		if rotations == nil {
-			rotations, rotationErr = ops.List[reference](ctx, s.Ops, ops.ListRequest{Path: "/v1/schedules/" + t.ID + "/rotations"})
+		source, marked := strings.CutPrefix(t.Description, stagedDescription)
+		stagedHere := marked && validID(source)
+		missingSizes := stagedHere && slices.ContainsFunc(rotations, func(r rotationSummary) bool { return r.Participants == nil })
+		if rotations == nil || missingSizes {
+			rotations, rotationErr = ops.List[rotationSummary](ctx, s.Ops, ops.ListRequest{Path: "/v1/schedules/" + t.ID + "/rotations"})
 		}
 		item := inventory{
 			Name: messages.Clean(t.Name), Zone: t.Zone, Enabled: t.Enabled,
-			Rotations: rotations, Owners: []reference{}, Partial: rotationErr != nil,
+			Owners: []reference{}, Partial: rotationErr != nil,
+		}
+		for _, r := range rotations {
+			item.Rotations = append(item.Rotations, r.reference)
+		}
+		if stagedHere {
+			item.StagedFrom = source
+			item.RotationSizes = make(map[string]int, len(rotations))
+			for _, r := range rotations {
+				if r.Participants != nil {
+					item.RotationSizes[r.ID] = len(r.Participants)
+				}
+			}
+			item.OverrideEnds, err = s.readOverrideEnds(ctx, t.ID)
+			if err != nil {
+				item.Partial = true
+				problems = append(problems, incomplete("reading overrides of JSM schedule "+t.ID, err))
+			}
 		}
 		if t.Team != "" {
 			item.Owners = append(item.Owners, reference{ID: t.Team})
@@ -116,6 +145,29 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 		}
 	}
 	return problems.err()
+}
+
+// Discovery needs only attribution and expiry, never responder details.
+func (s Step) readOverrideEnds(ctx context.Context, scheduleID string) (map[string]time.Time, error) {
+	type interval struct {
+		Alias string    `json:"alias"`
+		End   time.Time `json:"endDate"`
+	}
+	rows, err := ops.List[interval](ctx, s.Ops, ops.ListRequest{Path: schedulesPath + "/" + scheduleID + "/overrides"})
+	if err != nil {
+		return nil, err
+	}
+	ends := make(map[string]time.Time, len(rows))
+	for _, row := range rows {
+		if !validID(row.Alias) || row.End.IsZero() {
+			return nil, errors.New("override is missing a valid alias or end date")
+		}
+		if _, duplicate := ends[row.Alias]; duplicate {
+			return nil, errors.New("override list contains a duplicate alias")
+		}
+		ends[row.Alias] = row.End
+	}
+	return ends, nil
 }
 
 func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
@@ -161,6 +213,9 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 		if err := s.stage(&plan, in, sources, targets); err != nil {
 			return plan, err
 		}
+	} else if len(s.Owners) != 0 {
+		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_owners",
+			Text: "The --schedule-owners setting has no effect in review mode. Use --schedules stage to apply these choices."})
 	}
 	unavailable, err := in.PagerDuty.List(ctx, s.Name(), "unavailable")
 	if err != nil {
