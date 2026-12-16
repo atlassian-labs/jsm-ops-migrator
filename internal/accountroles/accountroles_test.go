@@ -29,6 +29,9 @@ type knownUsers struct {
 	// refused are the users whose check declines in this run, as the users
 	// step's does when the directory no longer gives the reviewed account.
 	refused map[string]bool
+	// reviewOnly plans every user for review, as the users step does in a
+	// plan without a provisioning policy.
+	reviewOnly bool
 }
 
 func (*knownUsers) Name() string { return usersStep }
@@ -49,7 +52,7 @@ func (k *knownUsers) Plan(context.Context, run.PlanInput) (run.Planned, error) {
 	var p run.Planned
 	for _, u := range k.users {
 		it := review.Item{Key: usersStep + "/" + u.ID, Action: review.Manual, Summary: "Not verified.", PagerDuty: &review.Ref{Type: userKind, ID: u.ID}}
-		if account := k.accounts[u.ID]; account != "" {
+		if account := k.accounts[u.ID]; account != "" && !k.reviewOnly {
 			it.Action, it.Summary, it.JSM = review.Map, "Verified.", &review.Ref{Type: userKind, ID: account}
 		}
 		if k.refused[u.ID] {
@@ -99,7 +102,7 @@ func newWorld(t *testing.T, assign bool, users ...user) *world {
 	t.Cleanup(func() { _ = st.Close() })
 	w.e = &run.Engine{
 		Store: st, Workspace: ws,
-		Steps: []run.Step{w.users, Step{Ops: ops.New(w.site.Client(), "cloud-1"), Assign: assign}},
+		Steps: []run.Step{w.users, Step{Ops: ops.New(w.site.Client(), "cloud-1"), Assign: assign, UsersVerified: true}},
 		Accounts: map[review.Side]review.MigrationAccount{
 			review.PagerDuty: {ID: "example.pagerduty.com"},
 			review.JSM:       {ID: "cloud-1", OrgID: "org-1"},
@@ -107,6 +110,15 @@ func newWorld(t *testing.T, assign bool, users ...user) *world {
 		Now: func() time.Time { return w.now },
 	}
 	return w
+}
+
+// verifiesUsers says whether the next plans verify users, as a plan with a
+// provisioning policy does. The role step is told as the command tells it.
+func (w *world) verifiesUsers(yes bool) {
+	w.users.reviewOnly = !yes
+	s := w.e.Steps[1].(Step)
+	s.UsersVerified = yes
+	w.e.Steps[1] = s
 }
 
 func person(id, role string) user {
@@ -339,6 +351,56 @@ func TestARoleGivenToAnotherAccountIsNotTakenForThisOne(t *testing.T) {
 	w.verify(map[string]string{"P1": "A9"})
 	if it := itemOf(t, w.plan().Plan, "P1"); it.Action != review.Update || it.JSM == nil || it.JSM.ID != "A9" {
 		t.Errorf("P1 after its account changed: %+v", it)
+	}
+}
+
+// A plan without a provisioning policy verifies no users, so no run of it
+// could give the role. Each admin stays an item for the operator that names
+// the setting to plan with, and a role already given is still linked.
+func TestAPlanThatVerifiesNoUsersProposesNoRole(t *testing.T) {
+	w := newWorld(t, true, person("P1", roleOwner), person("P2", roleAdmin), person("P3", roleAdmin))
+	w.site.Answer(http.MethodPost, w.assignPath(), http.StatusOK, map[string]any{})
+	w.verify(map[string]string{"P1": "A1", "P3": "A3"})
+	w.decisions = map[string]string{"P1": "defer"}
+	w.apply()
+	w.decisions = nil
+	if sent := w.assignments(); len(sent) != 1 || sent[0].AccountID != "A3" {
+		t.Fatalf("before the plan without a policy, the site was sent %+v", sent)
+	}
+
+	w.verifiesUsers(false)
+	p := w.plan().Plan
+	for _, id := range []string{"P1", "P2"} {
+		it := itemOf(t, p, id)
+		if it.Action != review.Manual || it.JSM != nil || it.ApprovalFor != "" || len(it.DependsOn) != 0 ||
+			!strings.Contains(it.Summary, "This plan verifies no users") || !strings.Contains(it.Summary, "--user-provisioning scim or non-scim") {
+			t.Errorf("%s in a plan that verifies no users: %+v", id, it)
+		}
+	}
+	if it := itemOf(t, p, "P3"); it.Action != review.Map || it.JSM == nil || it.JSM.ID != "A3" {
+		t.Errorf("P3, who has the role: %+v", it)
+	}
+	record := w.apply()
+	for _, id := range []string{"P1", "P2"} {
+		if entry := entryOf(t, record, id); entry.Action != review.Manual || entry.State == review.Declined || len(entry.Messages) != 0 {
+			t.Errorf("%s in the run: %+v", id, entry)
+		}
+	}
+	if sent := w.assignments(); len(sent) != 1 {
+		t.Errorf("the site was sent %d assignments in all", len(sent))
+	}
+	if n := w.roleLinks(); n != 1 {
+		t.Errorf("%d users have a recorded role, want only P3", n)
+	}
+
+	// With the policy again, the plan names the account an earlier run verified.
+	w.verifiesUsers(true)
+	p = w.plan().Plan
+	if it := itemOf(t, p, "P1"); it.Action != review.Update || it.JSM == nil || it.JSM.ID != "A1" {
+		t.Errorf("P1 in a plan that verifies users: %+v", it)
+	}
+	if it := itemOf(t, p, "P2"); it.Action != review.Manual || !strings.Contains(it.Summary, "No run has verified an Atlassian account") {
+		t.Errorf("P2 in a plan that verifies users: %+v", it)
 	}
 }
 

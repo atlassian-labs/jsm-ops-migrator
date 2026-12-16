@@ -51,6 +51,9 @@ type Step struct {
 	// Assign makes the plan propose the role assignments. Without it the
 	// plan only lists who needs the Admin role, for the operator to give.
 	Assign bool
+	// UsersVerified reports that the users step verifies accounts in this
+	// plan. Without it no run of the plan can check an account again.
+	UsersVerified bool
 }
 
 // Name is the step's name.
@@ -183,6 +186,10 @@ func (s Step) item(u user, verified, assigned map[string]string) review.Item {
 		it.Summary = who + " An earlier run gave this user's account the Admin role."
 	case !s.Assign:
 		it.Summary = who + " This plan reports roles and assigns none. To have the tool give the Admin role, plan with --account-roles assign."
+	case !s.UsersVerified:
+		// An update here would be declined by every run of this plan.
+		it.Summary = who + " This plan verifies no users, and the role is given only to an account the same run verifies. " +
+			"Plan again with --account-roles assign and a user provisioning policy: --user-provisioning scim or non-scim."
 	case !ok:
 		it.Summary = who + " No run has verified an Atlassian account for this user yet. Apply the user plan, resume any pending users, then plan again."
 	default:

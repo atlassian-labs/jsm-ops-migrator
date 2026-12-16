@@ -165,7 +165,7 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			OrgID: cfg.OrgID, CloudID: cfg.CloudID,
 			Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
 		},
-		accountroles.Step{Ops: operations, Assign: cfg.AssignAccountRoles()},
+		accountroles.Step{Ops: operations, Assign: cfg.AssignAccountRoles(), UsersVerified: usersVerified},
 		teams.Step{
 			PD: pd.New(h), Teams: teamsapi.New(h, cfg.Site, cfg.OrgID, cfg.CloudID), Ops: operations,
 			Operator: func(ctx context.Context) (string, error) {

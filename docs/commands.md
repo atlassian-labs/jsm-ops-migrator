@@ -243,7 +243,7 @@ The following settings can also come from the workspace's `config.yaml` or an en
 | `--jsm-plan` | Operator-stated site tier of `free`, `standard`, `premium` or `enterprise`. |
 | `--user-provisioning` | Omit to leave users and teams for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
 | `--include-stakeholders` | Comma-separated PagerDuty stakeholder IDs to consider for standard JSM access. |
-| `--account-roles` | Omit or use `report` to list who needs the Admin role. Use `assign` to have the plan propose it for verified PagerDuty admins. Read when the plan is made. |
+| `--account-roles` | Omit or use `report` to list who needs the Admin role. Use `assign` to have the plan propose it for verified PagerDuty admins, in a plan that also has `--user-provisioning`. Read when the plan is made. |
 | `--teams` | Omit to migrate teams in a plan that has a user provisioning policy: create or link teams, add members and turn on Operations. Use `review` to only list what would be done. |
 | `--team-decisions` | Comma-separated choices for PagerDuty teams the plan does not settle: `<team ID>=<Atlassian team ID>`, `=create` or `=skip`. `plan review-teams` saves this setting for you. |
 | `--service-owners` | Comma-separated `SERVICE=TEAM` pairs of PagerDuty IDs: the owner team of each service that has several teams. [Services](domains/services.md#your-choices) |

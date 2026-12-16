@@ -50,9 +50,19 @@ account_roles: assign
 | `--account-roles` | Account Owner or Global Admin with a verified account | Without a verified account |
 | --- | --- | --- |
 | Omitted or `report` | A manual item. The plan lists who needs Admin, and you give the role by hand. | The same manual item. |
-| `assign` | An `update` item that names the account. Apply gives that account the Admin role, if you accept the user and the same run verifies the account again. | A manual item that asks you to verify the user first. |
+| `assign`, with a user provisioning policy | An `update` item that names the account. Apply gives that account the Admin role, if you accept the user and the same run verifies the account again. | A manual item that asks you to verify the user first. |
+| `assign`, without one | A manual item that asks for a plan with `--user-provisioning`. | The same manual item. |
 
 An account is verified when a run of the users step has finished for that user: the mapping was accepted, the account has JSM access, and Operations recognizes it. So assigning takes two rounds. Apply the user plan and resume any pending users. Then plan again with `--account-roles assign`, review the accounts the plan names, and apply.
+
+```bash
+jsm-ops-migrator plan --user-provisioning scim
+jsm-ops-migrator apply
+jsm-ops-migrator plan --user-provisioning scim --account-roles assign
+jsm-ops-migrator apply
+```
+
+Both plans need a user provisioning policy, `scim` or `non-scim`: the first verifies the accounts, and the second verifies them again before it gives the role. Pass `--user-provisioning` to both, or keep `user_provisioning` in `config.yaml`. A plan without the policy verifies no users, so it proposes no role. Each Account Owner and Global Admin is then a manual item that names the setting to plan with. See [Users](users.md) for the two policies.
 
 The role follows your review of the user. If you set `skip` or `defer` for a user in `mapping.csv`, apply sends no assignment for that user and records no role.
 
