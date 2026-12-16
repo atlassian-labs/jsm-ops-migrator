@@ -156,7 +156,8 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	// teams are not: that plan takes them as any plan does.
 	e.Settings = &engine.PlanSettings{
 		UserProvisioning: env.Config.UserProvisioning, IncludeStakeholders: stakeholderIDs(env.Config.IncludeStakeholders),
-		Only: f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
+		AccountRoles: env.Config.AccountRoles,
+		Only:         f.Only, Kind: strings.TrimPrefix(domainFlag, "--"),
 	}
 	// Only a plan of the migration keeps them: building its steps reads
 	// them, and fails at a setting the steps cannot take as a choice. No

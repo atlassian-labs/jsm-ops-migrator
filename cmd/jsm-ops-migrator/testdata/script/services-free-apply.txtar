@@ -34,7 +34,7 @@ stderr 'State the plan the site has with --jsm-plan'
 # Nothing was used up: the same plan is applied once the stated plan is
 # the one it was made for.
 exec jsm-ops-migrator apply --version 1 --jsm-plan premium
-stdout 'of plan v1: 12 of 12 items done'
+stdout 'of plan v1: 13 of 13 items done'
 grep '"name":"Checkout API"' site.json
 
 ! stdout 'canary'

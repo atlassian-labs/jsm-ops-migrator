@@ -48,7 +48,7 @@ stdout 'invitation_pending'
 env TEST_ACCESS_PHASE=ready
 exec jsm-ops-migrator resume --output json
 stdout '"state": "completed"'
-stdout '"done": 13'
+stdout '"done": 14'
 
 # The next plan knows the team the run created by its link, not by its name,
 # and leaves the Operations it now has alone. The operator links the other.
