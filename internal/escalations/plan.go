@@ -108,6 +108,9 @@ type choice struct {
 	// linked means an earlier run migrated the policy, so this plan decides
 	// nothing more about it.
 	linked bool
+	// operations means the plan turns Operations on for the team the
+	// escalation goes to, so the create waits for that item too.
+	operations bool
 	// inTurn means the escalation notifies every target of a round robin
 	// rule, so it notifies more people than the policy does.
 	inTurn bool
@@ -196,9 +199,15 @@ type planner struct {
 	// held counts the escalations of each team: those the site has, and
 	// those the plan creates for the policies before this one.
 	held map[string]int
+	// own are the names of the escalations JSM gives the teams this plan
+	// turns Operations on for.
+	own map[string]bool
 	// teams are the teams that have Operations.
 	teams map[string]bool
-	home  placement
+	// planned is what the plan does for each PagerDuty team, as the teams
+	// step plans it.
+	planned map[string]plannedTeam
+	home    placement
 	// uses are the services that use each policy. unlinked means PagerDuty
 	// gave a service without its policy, so a policy that looks unused may
 	// not be.
@@ -212,7 +221,7 @@ type planner struct {
 func (s Step) planner(ctx context.Context, in run.PlanInput) (*planner, error) {
 	p := &planner{
 		s: s, in: in, users: map[string]bool{}, escalations: map[string]bool{}, taken: map[string]bool{},
-		teams: map[string]bool{}, uses: map[string][]service{}, held: map[string]int{},
+		teams: map[string]bool{}, uses: map[string][]service{}, held: map[string]int{}, own: map[string]bool{},
 	}
 	users, err := in.PagerDuty.List(ctx, usersStep, userKind)
 	if err != nil {
@@ -258,6 +267,25 @@ func (s Step) planner(ctx context.Context, in run.PlanInput) (*planner, error) {
 	}
 	p.incomplete = !read
 	p.home = s.teamless(site.Available, p.teams)
+	if p.planned, err = s.plannedTeams(ctx, in); err != nil {
+		return nil, err
+	}
+	// JSM gives a team an escalation of its own when Operations is turned
+	// on for it, which is after the plan is made. It takes a place in the
+	// team and, on the whole site, its name.
+	counted := map[string]bool{}
+	for source, t := range p.planned {
+		if !t.operations {
+			continue
+		}
+		if at := (payload{Team: t.jsm, TeamOf: source}).slot(); !counted[at] {
+			counted[at] = true
+			p.held[at]++
+		}
+		if t.name != "" {
+			p.own[ownName(t.name)], p.taken[ownName(t.name)] = true, true
+		}
+	}
 	return p, nil
 }
 
@@ -303,8 +331,8 @@ func (p *planner) decide(pol policy) choice {
 	default:
 		c.action = review.Create
 		p.taken[c.create.Name] = true
-		if team := c.create.Team; team != "" {
-			p.held[team]++
+		if at := c.create.slot(); at != "" {
+			p.held[at]++
 		}
 		p.describe(pol, levels, &c)
 		c.summary = c.create.summary()
@@ -451,8 +479,24 @@ func (p *planner) place(pol policy, c *choice) {
 	}
 	// The first team: an escalation belongs to one.
 	source := pol.Teams[0]
+	planned, known := p.planned[source]
 	const later = "Plan again once the team is migrated, or create the escalation by hand in JSM."
-	p.follow(source, c, later)
+	switch {
+	case known && planned.hosts():
+		// The team's ID is taken from its item when the escalation is
+		// created: a team the run creates has none yet.
+		c.create.TeamOf, c.create.Team, c.operations = source, planned.jsm, planned.operations
+	case known && planned.action == review.Skip:
+		c.leave("team_not_migrated",
+			fmt.Sprintf("The policy belongs to the PagerDuty team %s, which the plan leaves out.", review.Quote(source)),
+			"Choose an Atlassian team for it with plan review-teams and plan again, or create the escalation by hand in JSM.")
+	case known:
+		c.leave("team_not_migrated",
+			fmt.Sprintf("The policy belongs to the PagerDuty team %s, which this plan does not migrate. The item %s says why.", review.Quote(source), review.Quote(teamItemKey(source))),
+			later)
+	default:
+		p.follow(source, c, later)
+	}
 }
 
 // room leaves the policy to the operator when the team its escalation goes
@@ -460,13 +504,23 @@ func (p *planner) place(pol policy, c *choice) {
 // go to one team, so it is the plan that sees a team fill up, before apply
 // is refused one create at a time.
 func (p *planner) room(c *choice) {
-	team := c.create.Team
-	if team == "" || p.held[team] < maxInTeam {
+	at := c.create.slot()
+	if at == "" || p.held[at] < maxInTeam {
 		return
 	}
-	c.leave("team_full",
-		fmt.Sprintf("The Atlassian team %s holds %d escalations, with those this plan creates before this one, and a team holds at most %d.", review.Quote(team), p.held[team], maxInTeam),
-		"Make room in the team, or send the policies that have no PagerDuty team to another team with --escalation-owner-team, and plan again. Or create the escalation by hand in JSM.")
+	team := "The Atlassian team " + review.Quote(c.create.Team)
+	if c.create.Team == "" {
+		team = "The Atlassian team this plan creates for the PagerDuty team " + review.Quote(c.create.TeamOf)
+	}
+	why := fmt.Sprintf("%s holds %d escalations, with those this plan creates before this one, and a team holds at most %d.", team, p.held[at], maxInTeam)
+	if c.operations {
+		why = fmt.Sprintf("%s gets %d escalations in this plan, with the one JSM gives a team when Operations is turned on, and a team holds at most %d.", team, p.held[at], maxInTeam)
+	}
+	how := "Make room in the team, or send the policies that have no PagerDuty team to another team with --escalation-owner-team, and plan again. Or create the escalation by hand in JSM."
+	if c.create.TeamOf != "" {
+		how = "Create the escalation by hand in JSM, or plan again once the team has room."
+	}
+	c.leave("team_full", why, how)
 }
 
 // follow sends c's escalation to the Atlassian team an earlier run linked
@@ -501,6 +555,9 @@ func (p *planner) describe(pol policy, levels spread, c *choice) {
 			info("name_changed", "The policy's name is longer than the %d characters a JSM escalation's name takes, so it is cut there.", maxName)
 		case reserved(short):
 			info("name_changed", "JSM takes no escalation named %s, so the policy's ID is added to the name: %s.", nameIn(short), nameIn(name))
+		case p.own[short]:
+			info("name_changed", "JSM gives a team this plan turns Operations on for an escalation of its own named %s, so the policy's ID is added to the name: %s.",
+				nameIn(short), nameIn(name))
 		default:
 			info("name_changed", "An escalation named %s is on the site already, or is planned for another policy, so the policy's ID is added to the name: %s.",
 				nameIn(short), nameIn(name))
@@ -597,7 +654,7 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	if err != nil {
 		return run.Planned{}, err
 	}
-	teamless := 0
+	teamless, enabled := 0, 0
 	var inTurn []string
 	for _, pol := range policies {
 		c := p.decide(pol)
@@ -615,6 +672,13 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 			}
 			for _, r := range c.create.Rules {
 				it.DependsOn = append(it.DependsOn, userKey(r.User))
+			}
+			if team := c.create.TeamOf; team != "" {
+				it.DependsOn = append(it.DependsOn, teamItemKey(team))
+				if c.operations {
+					it.DependsOn = append(it.DependsOn, operationsKey(team))
+					enabled++
+				}
 			}
 			slices.Sort(it.DependsOn)
 			it.DependsOn = slices.Compact(it.DependsOn)
@@ -642,6 +706,12 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	}
 	if teamless > 0 && !p.incomplete {
 		step(messages.Information, "escalations_teamless", p.home.note(teamless))
+	}
+	if enabled > 0 {
+		step(messages.Information, "escalations_team_defaults_kept", fmt.Sprintf(
+			"%s to a team this plan turns Operations on for. JSM gives such a team an escalation of its own, and the team's default routing rule sends alerts to that one. "+
+				"This build leaves both as they are, so a migrated escalation of such a team gets no alerts until a routing rule names it.",
+			count(enabled, "escalation goes", "escalations go")))
 	}
 	step(messages.Information, "escalations_settings_not_migrated",
 		"PagerDuty's on-call hand-off notification setting and the tags of an escalation policy are not migrated.")

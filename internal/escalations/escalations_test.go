@@ -69,6 +69,9 @@ type world struct {
 	step Step
 	// users stands in for the users step.
 	users linked
+	// teams stands in for what the teams step reads of the site, where a
+	// test has it read anything.
+	teams siteTeams
 }
 
 func newWorld(t *testing.T) *world {
@@ -121,6 +124,9 @@ func (w *world) read() (source, target *discover.Snapshot) {
 	w.t.Helper()
 	st := testkit.NewStore(w.t)
 	readers := []discover.Reader{w.users, w.step}
+	if w.teams != nil {
+		readers = append(readers, w.teams)
+	}
 	source, err := discover.Read(w.t.Context(), st, review.PagerDuty, review.MigrationAccount{ID: "example.pagerduty.com"}, readers, time.Now)
 	if err != nil {
 		w.t.Fatal(err)
@@ -156,6 +162,13 @@ func (w *world) plan() planned {
 		w.t.Fatal(err)
 	}
 	before := users.Items
+	if w.step.Teams != nil {
+		teams, err := w.step.Teams.Plan(w.t.Context(), run.PlanInput{PagerDuty: source, JSM: target})
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		before = append(before, teams.Items...)
+	}
 	p := review.Plan{
 		Version: 1, Reads: []review.Read{source.Read(), target.Read()},
 		Items:    append(before, got.Items...),

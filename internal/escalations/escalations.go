@@ -69,6 +69,11 @@ type Step struct {
 	// UsersVerified reports that the users step verifies accounts in this
 	// plan. Without it no target has a verified account to notify.
 	UsersVerified bool
+	// Teams is the teams step of the same plan. Without it a policy with a
+	// PagerDuty team only follows the link an earlier run made. In a plan
+	// that verifies no users it is the teams step as it plans once they
+	// are verified, so each escalation is shown as that plan would make it.
+	Teams TeamPlanner
 }
 
 // Name is the step's name.
