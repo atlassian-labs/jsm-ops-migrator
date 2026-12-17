@@ -522,3 +522,207 @@ func TestAServiceKeepsTheSettingsThatChangeEscalation(t *testing.T) {
 		}
 	}
 }
+
+// A site that answers the global list with a 404 does not have it, and one
+// that answers with a 402 is on a plan without global escalations. The read
+// is complete all the same and says so; any other failure of that list is a
+// read that failed.
+func TestASiteWithoutTheGlobalListReadsAsComplete(t *testing.T) {
+	for name, status := range map[string]int{
+		"not found":   http.StatusNotFound,
+		"not in plan": http.StatusPaymentRequired,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.site.Fail(http.MethodGet, w.escalationsPath(""), jsmfake.Fault{Status: status})
+			w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams"), http.StatusOK, []any{map[string]any{"teamId": "team-1"}})
+			w.escalations("team-1", map[string]any{"id": "E1", "name": "Platform"})
+			_, target := w.read()
+			got := complete[escalation](t, target, escalationKind)
+			if len(got) != 1 || got[0] != (escalation{ID: "E1", Name: "Platform", Team: "team-1"}) {
+				t.Errorf("escalations %+v", got)
+			}
+			global, read, err := globalEndpoint(t.Context(), target)
+			if err != nil || !read || global.Available {
+				t.Errorf("the global list: %+v, read %t, %v", global, read, err)
+			}
+		})
+	}
+	for name, faults := range map[string][]jsmfake.Fault{
+		"forbidden": {{Status: http.StatusForbidden}},
+		// A list that was there for its first page did not answer in full.
+		"not found after the first page": {
+			{Status: http.StatusOK, Body: map[string]any{
+				"values": []any{map[string]any{"id": "E1", "name": "Global on-call"}},
+				"links":  map[string]any{"next": "/v1/escalations?offset=1&size=50"},
+			}},
+			{Status: http.StatusNotFound},
+		},
+		// Nor is a list whose plan ran out after its first page one the site
+		// does not have: the teams were never read.
+		"not in plan after the first page": {
+			{Status: http.StatusOK, Body: map[string]any{
+				"values": []any{map[string]any{"id": "E1", "name": "Global on-call"}},
+				"links":  map[string]any{"next": "/v1/escalations?offset=1&size=50"},
+			}},
+			{Status: http.StatusPaymentRequired},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.site.Fail(http.MethodGet, w.escalationsPath(""), faults...)
+			_, target := w.read()
+			blocker(t, target)
+			if got := objectsOf[escalation](t, target, escalationKind); len(got) != 0 {
+				t.Errorf("stored %+v", got)
+			}
+			if _, read, err := globalEndpoint(t.Context(), target); err != nil || read {
+				t.Errorf("the global list is stored as read: %t, %v", read, err)
+			}
+		})
+	}
+}
+
+// Every escalation of the site is kept with the team that owns it, whichever
+// way JSM gives the list of teams, and a name the workspace never stores is
+// withheld.
+func TestJSMReadKeepsEveryEscalationWithItsTeam(t *testing.T) {
+	teams := []any{map[string]any{"teamId": "team-1", "teamName": "Platform"}, map[string]any{"teamId": "ari:cloud:identity::team/team-2"}, map[string]any{"teamId": "team-1"}}
+	for name, answer := range map[string]any{
+		"a bare list":         teams,
+		"under platformTeams": map[string]any{"platformTeams": teams},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams"), http.StatusOK, answer)
+			w.escalations("",
+				map[string]any{"id": "E1", "name": " Global on-call "},
+				map[string]any{"id": "E2", "name": "Page +1 415 555 0123"},
+			)
+			many := []map[string]any{{"id": "E3", "name": "Platform"}, {"id": "E1", "name": "Listed twice"}}
+			for i := range ops.MaxSize {
+				many = append(many, map[string]any{"id": fmt.Sprintf("M%02d", i), "name": fmt.Sprintf("Rota %d", i)})
+			}
+			w.escalations("team-1", many...)
+			w.escalations("team-2", map[string]any{"id": "E4", "name": "Platform"})
+			_, target := w.read()
+
+			byID := map[string]escalation{}
+			for _, e := range complete[escalation](t, target, escalationKind) {
+				byID[e.ID] = e
+			}
+			if len(byID) != 4+ops.MaxSize {
+				t.Errorf("%d escalations", len(byID))
+			}
+			for _, want := range []escalation{
+				{ID: "E1", Name: "Global on-call"},
+				{ID: "E2", NameWithheld: true},
+				{ID: "E3", Name: "Platform", Team: "team-1"},
+				{ID: "E4", Name: "Platform", Team: "team-2"},
+				{ID: fmt.Sprintf("M%02d", ops.MaxSize-1), Name: fmt.Sprintf("Rota %d", ops.MaxSize-1), Team: "team-1"},
+			} {
+				if got := byID[want.ID]; got != want {
+					t.Errorf("got %+v, want %+v", got, want)
+				}
+			}
+			if got := fmt.Sprint(complete[opsTeam](t, target, teamKind)); got != "[{team-1} {team-2}]" {
+				t.Errorf("teams %s", got)
+			}
+			global, read, err := globalEndpoint(t.Context(), target)
+			if err != nil || !read || !global.Available {
+				t.Errorf("the global list: %+v, read %t, %v", global, read, err)
+			}
+		})
+	}
+}
+
+// One team whose escalations cannot be listed leaves a name that looks free
+// unproven, so the read fails as a whole and keeps nothing.
+func TestAFailedTeamEscalationListFailsTheRead(t *testing.T) {
+	w := newWorld(t)
+	w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams"), http.StatusOK, []any{map[string]any{"teamId": "team-1"}, map[string]any{"teamId": "team-2"}})
+	w.escalations("", map[string]any{"id": "E1", "name": "Global on-call"})
+	w.escalations("team-1", map[string]any{"id": "E2", "name": "Platform"})
+	w.escalations("team-2", map[string]any{"id": "E3", "name": "Database"})
+	w.site.Fail(http.MethodGet, w.escalationsPath("team-2"), jsmfake.Fault{Status: http.StatusForbidden})
+	_, target := w.read()
+	if text := blocker(t, target); !strings.Contains(text, `"team-2"`) {
+		t.Errorf("the blocker does not name the team: %s", text)
+	}
+	if got := objectsOf[escalation](t, target, escalationKind); len(got) != 0 {
+		t.Errorf("stored %+v", got)
+	}
+	if _, read, err := globalEndpoint(t.Context(), target); err != nil || read {
+		t.Errorf("the global list is stored as read: %t, %v", read, err)
+	}
+}
+
+// unread is the blocker of a JSM read that failed, which must have kept
+// nothing.
+func unread(t *testing.T, target *discover.Snapshot) string {
+	t.Helper()
+	text := blocker(t, target)
+	if escalations, teams := objectsOf[escalation](t, target, escalationKind), objectsOf[opsTeam](t, target, teamKind); len(escalations)+len(teams) != 0 {
+		t.Errorf("stored %+v and %+v", escalations, teams)
+	}
+	if _, read, err := globalEndpoint(t.Context(), target); err != nil || read {
+		t.Errorf("the global list is stored as read: %t, %v", read, err)
+	}
+	return text
+}
+
+// The teams that have Operations are read on every site, whatever its plan.
+// A list of them that fails is a failed read, for a plan that does not
+// include it as for any other reason: read as complete, it would leave every
+// policy waiting for a read that never comes.
+func TestAFailedTeamListFailsTheRead(t *testing.T) {
+	for name, status := range map[string]int{
+		"forbidden":   http.StatusForbidden,
+		"not in plan": http.StatusPaymentRequired,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.escalations("", map[string]any{"id": "E1", "name": "Global on-call"})
+			w.site.Fail(http.MethodGet, w.site.OpsPath("/v1/teams"), jsmfake.Fault{Status: status})
+			_, target := w.read()
+			unread(t, target)
+		})
+	}
+}
+
+// The teams are taken from a list, bare or under platformTeams, which may
+// be empty. An answer in any other shape fails the read: taken as no team,
+// it would read as a site where no team has Operations.
+func TestAnAnswerWithoutATeamListFailsTheRead(t *testing.T) {
+	for _, tc := range []struct {
+		answer string
+		fails  bool
+	}{
+		{`[]`, false},
+		{`{"platformTeams": []}`, false},
+		{`{}`, true},
+		{`{"platformTeams": null}`, true},
+		{`null`, true},
+		{`{"values":[{"teamId":"team-1"}]}`, true},
+	} {
+		t.Run(tc.answer, func(t *testing.T) {
+			w := newWorld(t)
+			w.escalations("", map[string]any{"id": "E1", "name": "Global on-call"})
+			w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams"), http.StatusOK, json.RawMessage(tc.answer))
+			_, target := w.read()
+			if tc.fails {
+				unread(t, target)
+				return
+			}
+			if got := complete[opsTeam](t, target, teamKind); len(got) != 0 {
+				t.Errorf("teams %+v", got)
+			}
+			if got := complete[escalation](t, target, escalationKind); len(got) != 1 {
+				t.Errorf("escalations %+v", got)
+			}
+			if _, read, err := globalEndpoint(t.Context(), target); err != nil || !read {
+				t.Errorf("the global list: read %t, %v", read, err)
+			}
+		})
+	}
+}
