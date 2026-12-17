@@ -23,7 +23,7 @@ export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
 
 ## docs
 
-Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs account-roles` for the Admin role, `docs teams` for team creation, linking and Operations, `docs services` for services and their owners, `docs schedules` for schedule staging and recovery, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
+Run `jsm-ops-migrator docs` for the domain coverage index or `jsm-ops-migrator docs --help` to list topics. Choose `docs users` for provisioning and recovery, `docs account-roles` for the Admin role, `docs teams` for team creation, linking and Operations, `docs escalation-policies` for escalations and the policies left for manual setup, `docs services` for services and their owners, `docs schedules` for schedule staging and recovery, `docs user-notifications` for contact methods and rules, `docs review-user-mappings` for the CSV walkthrough, or `docs commands` for this reference.
 
 The binary prints Markdown to standard output, so you can pipe a long guide to a pager. Use `--output json` for an object with `topic` and `markdown` fields. The guides work without credentials, a workspace or a network connection.
 
@@ -60,7 +60,7 @@ jsm-ops-migrator plan
 
 The first full plan checks both systems, reads PagerDuty first, then looks up the source users in the destination directory. It saves snapshots and review files locally. Planning makes no changes to either account. Supply the site's actual JSM tier when prompted, or set `--jsm-plan` for a script. Finish any outstanding write run with `resume` before planning again.
 
-Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. By default, users and teams are for review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access. In a terminal you can also choose it after a first plan: press `r` in its [review](#review) and plan again with the policy, the stakeholders and the side to read that you pick there.
+Choose the [user provisioning policy](domains/users.md#choose-who-provisions-access) before planning. By default, users, teams and escalation policies are for review only. For example, `plan --user-provisioning scim` prepares mappings for a site where an identity provider grants access. In a terminal you can also choose it after a first plan: press `r` in its [review](#review) and plan again with the policy, the stakeholders and the side to read that you pick there. With a provisioning policy, the same plan also proposes one JSM escalation for each PagerDuty escalation policy it can migrate. [Escalation policies](domains/escalation-policies.md)
 
 The plan also proposes JSM services, whatever the policy: `apply` creates a service for each PagerDuty service that has no team, and links the ones the site already has once you accept that. A service that has a PagerDuty team waits until a run has migrated the team, which takes a provisioning policy. A service that has several PagerDuty teams is a blocker until you name its owner, for example `plan --service-owners PSVC5=PT2`, or leave it out. [Services](domains/services.md)
 
@@ -219,7 +219,7 @@ Use item keys from `run.md`. Both skip flags are repeatable.
 | `--skip-create ITEM_KEY` | Leave an eligible unsent create for a future plan. For an attempted create with an unknown outcome, run `resume` without this flag first. The item's entry in `run.md` then says what the lookup found and from when the create can be skipped, which is at least ten minutes after the recorded attempt. If the lookup found no match, verify in JSM that the object is absent. If it found matching objects and cannot tell whether the create made one of them, the entry says what to check in JSM. The skip makes its own fresh lookup and applies only when that lookup gives one of these two results. Otherwise the item stays unresolved. An attempted create that is skipped ends as failed and saves no mapping. After a skip that left matching objects, plan again without `--only` or with `--only jsm`: a plan that reuses an earlier JSM snapshot does not see them, and reports a blocker for that create. An acknowledged create must be reconciled to its object. |
 | `--skip-verify ITEM_KEY` | Decline a pending readiness check in this run. Any change already made in the destination stays in effect. |
 
-The domain guides list eligible item keys and explain what happens to dependent work. [User recovery examples](domains/users.md#resume-user-access) · [Team recovery](domains/teams.md#resume-a-team) · [Service recovery](domains/services.md#resume-a-service) · [Contact and rule recovery examples](domains/user-notifications.md#verify-delivery-settings-and-recover)
+The domain guides list eligible item keys and explain what happens to dependent work. [User recovery examples](domains/users.md#resume-user-access) · [Team recovery](domains/teams.md#resume-a-team) · [Escalation recovery examples](domains/escalation-policies.md#resume-an-escalation) · [Service recovery](domains/services.md#resume-a-service) · [Contact and rule recovery examples](domains/user-notifications.md#verify-delivery-settings-and-recover)
 
 Finish any unfinished write run created by a build that predates snapshot coverage with its original build before upgrading that workspace.
 
@@ -241,7 +241,8 @@ The following settings can also come from the workspace's `config.yaml` or an en
 | `--pagerduty-region` | Region (`us` or `eu`). Login can discover the region. |
 | `--pagerduty-subdomain` | Accepted as a configuration setting. This build identifies the source account from the API response to the supplied key. Changing this setting does not switch accounts. |
 | `--jsm-plan` | Operator-stated site tier of `free`, `standard`, `premium` or `enterprise`. |
-| `--user-provisioning` | Omit to leave users and teams for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
+| `--escalation-owner-team` | ID of the Atlassian team that gets the escalation policies PagerDuty lists no team for, where they cannot be global escalations: on JSM Free, or on a site without global escalations. The team must have Operations. |
+| `--user-provisioning` | Omit to leave users, teams and escalation policies for review only. Use `scim` for identity-provider provisioning or `non-scim` for direct invitations. |
 | `--include-stakeholders` | Comma-separated PagerDuty stakeholder IDs to consider for standard JSM access. |
 | `--account-roles` | Omit or use `report` to list who needs the Admin role. Use `assign` to have the plan propose it for verified PagerDuty admins, in a plan that also has `--user-provisioning`. Read when the plan is made. |
 | `--teams` | Omit to migrate teams in a plan that has a user provisioning policy: create or link teams, add members and turn on Operations. Use `review` to only list what would be done. |

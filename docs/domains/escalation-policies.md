@@ -1,7 +1,5 @@
 # Escalation policies
 
-> This guide describes a step that is not in the CLI yet. It is here so that the behavior can be reviewed before the code that implements it.
-
 An escalation policy migration gives each PagerDuty escalation policy one JSM escalation. Each escalation rule becomes one JSM rule for every user it notifies. A policy is migrated whole or not at all. Where JSM cannot hold a part of a policy, such as a schedule target, the plan leaves the policy to you and states the reason. An escalation with a part missing would look migrated until an incident needs that part.
 
 ## Choose whether the plan writes

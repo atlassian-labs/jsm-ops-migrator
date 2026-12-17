@@ -74,6 +74,15 @@ type PlanSettings struct {
 	// A repeated migration plan must preserve review-only mode too, even
 	// when the workspace has since opted into staging.
 	Schedules *ScheduleChoices `json:"schedules,omitempty"`
+	// Escalations are the operator's choices about escalations, or nil for
+	// a version that recorded none. A repeated plan sends the policies
+	// that PagerDuty lists no team for to the same team, also when only a
+	// flag of the plan on screen named it.
+	Escalations *EscalationChoices `json:"escalations,omitempty"`
+}
+
+type EscalationChoices struct {
+	OwnerTeam string `json:"owner_team"`
 }
 
 type ScheduleChoices struct {

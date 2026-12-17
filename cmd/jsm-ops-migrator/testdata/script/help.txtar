@@ -18,12 +18,16 @@ stdout '^# Migration domains$'
 stdout 'jsm-ops-migrator docs user-notifications'
 exec jsm-ops-migrator docs --help
 stdout '^  users '
+stdout '^  escalation-policies '
 stdout '^  user-notifications +Migrate contact methods, stage rules and activate notifications$'
 stdout '^  services '
 stdout '^  account-roles '
 exec jsm-ops-migrator docs users
 stdout '^# Users$'
 stdout '^## Resume user access$'
+exec jsm-ops-migrator docs escalation-policies
+stdout '^# Escalation policies$'
+stdout '^## Resume an escalation$'
 exec jsm-ops-migrator docs user-notifications
 stdout '^# User notifications$'
 exec jsm-ops-migrator docs account-roles
