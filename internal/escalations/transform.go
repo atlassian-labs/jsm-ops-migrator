@@ -14,6 +14,10 @@ const (
 	maxDelay = 1440
 	// maxRepeats is the most times an escalation repeats.
 	maxRepeats = 20
+	// maxRules is the most rules an escalation holds, and maxInTeam the most
+	// escalations a team does.
+	maxRules  = 50
+	maxInTeam = 300
 	// maxName and maxDescription are the longest name and description, in
 	// UTF-16 code units.
 	maxName        = 100
