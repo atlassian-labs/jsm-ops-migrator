@@ -29,9 +29,9 @@ type Step struct {
 }
 
 func (Step) Name() string     { return "schedules" }
-func (Step) ReadVersion() int { return 6 }
+func (Step) ReadVersion() int { return 10 }
 
-// A nil owner list means the source omitted ownership. The v2 preview
+// A nil owner list means the source omitted ownership. The preview
 // retains the proposed rotations and evidence needed for operator review.
 type inventory struct {
 	Model         string
@@ -43,6 +43,7 @@ type inventory struct {
 	Policies      []reference
 	Layers        []reference // PagerDuty precedence order, highest first.
 	Rotations     []reference
+	RotationEnds  map[string]time.Time `json:",omitempty"`
 	RotationSizes map[string]int       `json:",omitempty"`
 	OverrideEnds  map[string]time.Time `json:",omitempty"`
 	Enabled       *bool
@@ -77,6 +78,7 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 	type rotationSummary struct {
 		reference
 		Participants []struct{} `json:"participants"`
+		End          *time.Time `json:"endDate"`
 	}
 	type schedule struct {
 		ID          string            `json:"id"`
@@ -109,8 +111,8 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 		var rotationErr error
 		source, marked := strings.CutPrefix(t.Description, stagedDescription)
 		stagedHere := marked && validID(source)
-		missingSizes := stagedHere && slices.ContainsFunc(rotations, func(r rotationSummary) bool { return r.Participants == nil })
-		if rotations == nil || missingSizes {
+		// Expanded references can omit participant counts and finite end dates.
+		if rotations == nil || stagedHere && len(rotations) > 0 {
 			rotations, rotationErr = ops.List[rotationSummary](ctx, s.Ops, ops.ListRequest{Path: "/v1/schedules/" + t.ID + "/rotations"})
 		}
 		item := inventory{
@@ -123,7 +125,11 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 		if stagedHere {
 			item.StagedFrom = source
 			item.RotationSizes = make(map[string]int, len(rotations))
+			item.RotationEnds = make(map[string]time.Time)
 			for _, r := range rotations {
+				if r.End != nil {
+					item.RotationEnds[r.ID] = *r.End
+				}
 				if r.Participants != nil {
 					item.RotationSizes[r.ID] = len(r.Participants)
 				}
@@ -198,7 +204,7 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 			}
 			item.Summary = strings.TrimSpace(item.Summary) + " (inventory only)"
 			item.Details = schedule.details()
-			if snap.Side() == review.PagerDuty && schedule.Model == "v2" {
+			if snap.Side() == review.PagerDuty {
 				lines := []string{"Coverage unverified. Schedule details were unavailable."}
 				if schedule.Preview != nil {
 					lines = schedule.Preview.details(schedule.Zone)

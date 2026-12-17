@@ -1,0 +1,177 @@
+package schedules
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// A v3 override replaces one member on one rotation or custom shift. The
+// other concurrent rotations must continue to contribute their responders.
+func shiftKey(rotation, custom string) (string, error) {
+	switch {
+	case custom == "" && validID(rotation):
+		return "rotation/" + rotation, nil
+	case rotation == "" && validID(custom):
+		return "custom/" + custom, nil
+	default:
+		return "", fmt.Errorf("missing or ambiguous shift source")
+	}
+}
+
+func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride, loc *time.Location) error {
+	base := make([]timeline, len(p.Rotations))
+	targets := make(map[string]int, len(base))
+	for i, r := range p.Rotations {
+		base[i] = r.render(loc, p.Window)
+		targets[r.SourceKey] = i
+	}
+	var scoped []scopedShift
+	slices.SortFunc(overrides, func(a, b shiftOverride) int {
+		return cmp.Or(a.Start.Compare(b.Start), a.End.Compare(b.End), cmp.Compare(a.ID, b.ID))
+	})
+	seen := map[string]bool{}
+	for _, o := range overrides {
+		if !validID(o.ID) || seen[o.ID] || o.Start.IsZero() || !o.Start.Before(o.End) {
+			return fmt.Errorf("invalid shift override identity or dates")
+		}
+		seen[o.ID] = true
+		if !o.End.After(p.Window.Start) || !o.Start.Before(p.Window.End) {
+			continue
+		}
+		pieces, err := o.assignments(p, base, loc)
+		if err != nil {
+			return err
+		}
+		scoped = append(scoped, pieces...)
+	}
+	slices.SortFunc(scoped, func(a, b scopedShift) int {
+		return cmp.Or(a.Start.Compare(b.Start), a.End.Compare(b.End), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Rotation, b.Rotation))
+	})
+	masks := make([]timeline, len(base))
+	for _, o := range scoped {
+		i := targets[o.Rotation]
+		start, end := o.Start, o.End
+		if end.After(p.Window.End) {
+			end = p.Window.End
+		}
+		if m := masks[i]; len(m) > 0 && m[len(m)-1].End.After(start) {
+			return fmt.Errorf("overlapping overrides on %s require review", o.Rotation)
+		}
+		masks[i].add(period{start, end}, o.User)
+	}
+	p.Scoped = scoped
+
+	// Compare per source before taking the union. One rotation otherwise
+	// hides a missing shift on another when they have the same responder.
+	got := map[string]timeline{}
+	for i, r := range p.Rotations {
+		lane := combine(p.Window, []timeline{masks[i], base[i]}, false)
+		got[r.Layer] = append(got[r.Layer], lane...)
+	}
+	want := map[string]timeline{}
+	for _, a := range final {
+		if a.Start.IsZero() || !a.Start.Before(a.End) {
+			return fmt.Errorf("invalid computed shift interval")
+		}
+		if !a.End.After(p.Window.Start) || !a.Start.Before(p.Window.End) {
+			continue
+		}
+		key, err := shiftKey(a.Source.Rotation, a.Source.Shift)
+		if err != nil {
+			return fmt.Errorf("computed shift: %w", err)
+		}
+		if _, ok := got[key]; !ok {
+			return fmt.Errorf("computed shift names an unknown source %s", key)
+		}
+		who, err := a.Member.participant()
+		if err != nil {
+			return fmt.Errorf("computed shift: %w", err)
+		}
+		if a.Start.Before(p.Window.Start) {
+			a.Start = p.Window.Start
+		}
+		if a.End.After(p.Window.End) {
+			a.End = p.Window.End
+		}
+		want[key] = append(want[key], interval{period{a.Start, a.End}, who})
+	}
+	for _, r := range p.Rotations {
+		actual, found := got[r.Layer]
+		if !found {
+			continue
+		}
+		delete(got, r.Layer)
+		expected := want[r.Layer]
+		for _, lane := range []timeline{expected, actual} {
+			slices.SortFunc(lane, func(a, b interval) int { return a.Start.Compare(b.Start) })
+			for i, x := range lane {
+				if i > 0 && x.Start.Before(lane[i-1].End) {
+					return fmt.Errorf("overlapping assignments within %s require review", r.Layer)
+				}
+				if x.who == noOne {
+					lane[i].who = ""
+				}
+			}
+		}
+		if diff := difference("Converted final for "+r.Layer, p.Window, expected, actual); diff != "" {
+			return fmt.Errorf("%s", diff)
+		}
+	}
+	return nil
+}
+
+// assignments intersects a source override with the shifts of its original member.
+func (o shiftOverride) assignments(p *preview, base []timeline, loc *time.Location) ([]scopedShift, error) {
+	key, err := shiftKey(o.Rotation, o.Shift)
+	if err != nil {
+		return nil, fmt.Errorf("override %s: %w", o.ID, err)
+	}
+	from, err := o.From.participant()
+	if err != nil {
+		return nil, fmt.Errorf("override %s: %w", o.ID, err)
+	}
+	to, err := o.To.participant()
+	if err != nil {
+		return nil, fmt.Errorf("override %s: %w", o.ID, err)
+	}
+	if o.End.After(p.Window.End.AddDate(1, 0, 0)) {
+		return nil, fmt.Errorf("override %s extends beyond the supported range", o.ID)
+	}
+	var pieces []scopedShift
+	for i, r := range p.Rotations {
+		if r.Layer != key {
+			continue
+		}
+		lane := base[i]
+		if o.End.After(p.Window.End) {
+			lane = r.render(loc, period{p.Window.Start, o.End})
+		}
+		for _, x := range lane {
+			if x.who != from || !x.End.After(o.Start) || !x.Start.Before(o.End) {
+				continue
+			}
+			start, end := x.Start, x.End
+			if start.Before(o.Start) {
+				start = o.Start
+			}
+			if end.After(o.End) {
+				end = o.End
+			}
+			pieces = append(pieces, scopedShift{ID: o.ID, Rotation: r.SourceKey, User: to,
+				Start: start, End: end, Piece: end.Before(o.End)})
+		}
+	}
+	if len(pieces) == 0 && !o.Start.Before(p.Window.Start) {
+		return nil, fmt.Errorf("override %s does not match one member on %s", o.ID, key)
+	}
+	remainingStart := o.Start
+	if remainingStart.Before(p.Window.Start) {
+		remainingStart = p.Window.Start
+	}
+	if o.End.After(p.Window.End) && (len(pieces) != 1 || pieces[0].Start.After(remainingStart) || !pieces[0].End.Equal(o.End)) {
+		return nil, fmt.Errorf("override %s spans multiple shifts beyond the verified window", o.ID)
+	}
+	return pieces, nil
+}

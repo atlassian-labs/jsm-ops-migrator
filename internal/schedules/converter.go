@@ -35,9 +35,11 @@ type rotation struct {
 }
 
 type preview struct {
+	ShiftBased bool `json:",omitempty"`
 	Window     period
 	Rotations  []rotation
-	Overrides  []entry  // Resolved assignments intersecting the window, including overflow.
+	Overrides  []entry // Resolved assignments intersecting the window, including overflow.
+	Scoped     []scopedShift
 	LayerUsers []string // Includes participants hidden by a higher-priority layer.
 	Notes      []string
 	Problem    string
@@ -51,16 +53,27 @@ const (
 func (p preview) details(zone string) []string {
 	var lines []string
 	if !p.Window.Start.IsZero() {
-		lines = append(lines, fmt.Sprintf("Layer-based (v2) preview from %s to %s (UTC, end exclusive).", stamp(p.Window.Start), stamp(p.Window.End)))
+		label := "Layer-based (v2)"
+		if p.ShiftBased {
+			label = "Shift-based (v3)"
+		}
+		lines = append(lines, fmt.Sprintf("%s preview from %s to %s (UTC, end exclusive).", label, stamp(p.Window.Start), stamp(p.Window.End)))
 	}
 	if p.Problem != "" {
 		lines = append(lines, "Coverage unverified. "+p.Problem)
+	} else if p.ShiftBased && len(p.Rotations) == 0 {
+		lines = append(lines, emptyShiftPlan)
+	} else if p.ShiftBased {
+		lines = append(lines, "The modeled JSM rotations and scoped overrides match PagerDuty's computed shift assignments throughout this window.")
 	} else {
 		lines = append(lines, "The modeled JSM rotations match PagerDuty's base and final responders throughout this window.")
 	}
 	lines = append(lines, p.Notes...)
 	for _, o := range p.Overrides {
 		lines = append(lines, fmt.Sprintf("Whole-schedule override from %s to %s: %s.", stamp(o.Start), stamp(o.End), o.User.ID))
+	}
+	for _, o := range p.Scoped {
+		lines = append(lines, fmt.Sprintf("Override %s on %s from %s to %s: %s.", o.ID, o.Rotation, stamp(o.Start), stamp(o.End), o.User))
 	}
 	for _, r := range p.Rotations {
 		s := fmt.Sprintf("%s uses %s × %d anchored at %s (UTC). Proposed participant order (PagerDuty IDs): %s.", r.Name, r.Type, r.Length, stamp(r.StartDate), strings.Join(r.Participants, ", "))
@@ -349,7 +362,7 @@ func (r rotation) render(loc *time.Location, window period) timeline {
 
 func (p preview) verify(loc *time.Location, base, final timeline) string {
 	window := p.Window
-	overrides, err := (rendered{p.Overrides}).timeline(window)
+	overrides, err := (rendered{Entries: p.Overrides}).timeline(window)
 	if err != nil {
 		return "Converted overrides: " + err.Error()
 	}

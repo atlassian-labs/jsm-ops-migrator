@@ -159,7 +159,7 @@ func TestFailedSuppressionOnlyBlocksUntilItsEnd(t *testing.T) {
 func TestOverrideKeepsHorizonOverflowAndCoversGap(t *testing.T) {
 	w := period{at("2027-01-01T00:00:00Z"), at("2028-01-01T00:00:00Z")}
 	o := entry{w.End.Add(-time.Hour), w.End.Add(3 * time.Hour), reference{"Pat"}}
-	source := pdSchedule{Zone: "Etc/UTC", Overrides: rendered{[]entry{o}}, Final: rendered{[]entry{o}}}
+	source := pdSchedule{Zone: "Etc/UTC", Overrides: rendered{Entries: []entry{o}}, Final: rendered{Entries: []entry{o}}}
 	p := source.convert(w)
 	if p.Problem != "" || len(p.Rotations) != 0 || len(p.Overrides) != 1 || p.Overrides[0] != o {
 		t.Fatalf("gap: %+v", p)

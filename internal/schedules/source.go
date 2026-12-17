@@ -25,21 +25,27 @@ type reference struct {
 }
 
 type pdSchedule struct {
-	ID        string      `json:"id"`
-	Type      string      `json:"type"`
-	Name      string      `json:"name"`
-	Zone      string      `json:"time_zone"`
-	Teams     []reference `json:"teams"`
-	Policies  []reference `json:"escalation_policies"`
-	Layers    []layer     `json:"schedule_layers"`
-	Rotations []reference `json:"rotations"`
-	Final     rendered    `json:"final_schedule"`
-	Overrides rendered    `json:"overrides_subschedule"`
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`
+	Name      string          `json:"name"`
+	Zone      string          `json:"time_zone"`
+	Teams     []reference     `json:"teams"`
+	Policies  []reference     `json:"escalation_policies"`
+	Layers    []layer         `json:"schedule_layers"`
+	Rotations []shiftRotation `json:"rotations"`
+	Custom    []customShift   `json:"custom_shifts"`
+	Final     rendered        `json:"final_schedule"`
+	Overrides rendered        `json:"overrides_subschedule"`
 }
 
 type scheduleAPI struct {
 	path, kind, label string
 }
+
+var (
+	layerAPI = scheduleAPI{"/schedules", "schedule", "v2"}
+	shiftAPI = scheduleAPI{"/v3/schedules", "schedule_v3", "v3"}
+)
 
 func modelName(model string) string {
 	if model == "v2" {
@@ -78,10 +84,7 @@ func (p readProblems) err() error {
 func (s Step) readPagerDuty(ctx context.Context, w *discover.Writer) error {
 	var problems readProblems
 	seen := map[string]string{}
-	for _, api := range []scheduleAPI{
-		{"/schedules", "schedule", "v2"},
-		{"/v3/schedules", "schedule_v3", "v3"},
-	} {
+	for _, api := range []scheduleAPI{layerAPI, shiftAPI} {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -157,15 +160,16 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 		return detail.inventory(id, api)
 	}
 	var item inventory
-	if api.label != "v2" || zone == "" {
+	if zone == "" {
 		var err error
 		item, err = plain()
-		if err != nil || api.label != "v2" {
+		if err != nil {
 			return item, err
 		}
 		zone = item.Zone
 	}
 	unverified := func(p preview) (inventory, error) {
+		p.ShiftBased = api.label == "v3"
 		if item.Model == "" {
 			var err error
 			item, err = plain()
@@ -186,6 +190,9 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	}
 	window := period{start.UTC(), start.AddDate(1, 0, 0).UTC()}
 	query := url.Values{"since": {stamp(window.Start)}, "until": {stamp(window.End)}, "overflow": {"true"}, "time_zone": {zone}}
+	if api.label == "v3" {
+		query.Set("include[]", "final_schedule")
+	}
 	bounded, err := get(query)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -198,10 +205,19 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 		return inventory{}, err
 	}
 	if item.Zone != zone {
-		item.Preview = &preview{Problem: "The schedule time zone changed during discovery. Refresh the PagerDuty read."}
+		item.Preview = &preview{ShiftBased: api.label == "v3", Problem: "The schedule time zone changed during discovery. Refresh the PagerDuty read."}
 		return item, nil
 	}
-	p := bounded.convert(window)
+	var p preview
+	if api.label == "v3" {
+		query.Del("include[]")
+		p = s.readShifts(ctx, path, query, bounded, window, loc)
+		if ctx.Err() != nil {
+			return item, ctx.Err()
+		}
+	} else {
+		p = bounded.convert(window)
+	}
 	item.Preview = &p
 	return item, nil
 }
@@ -217,29 +233,36 @@ func (p pdSchedule) inventory(id string, api scheduleAPI) (inventory, error) {
 	for i, l := range p.Layers {
 		layers[i] = l.reference
 	}
+	var rotations []reference
+	for _, r := range p.Rotations {
+		rotations = append(rotations, r.reference)
+	}
 	name := messages.Clean(p.Name)
 	return inventory{
 		Name: name, NameWithheld: name != p.Name, Zone: p.Zone, Model: api.label,
-		Owners: p.Teams, Policies: p.Policies, Layers: layers, Rotations: p.Rotations,
+		Owners: p.Teams, Policies: p.Policies, Layers: layers, Rotations: rotations,
 	}, nil
 }
 
 // A schedule can keep its ID across a model change between plan and apply.
 func (s Step) checkSourceModel(ctx context.Context, p proposal) (string, error) {
 	const refresh = "Cannot confirm the planned PagerDuty schedule model. Refresh PagerDuty discovery and plan again."
-	if p.Model != "" && p.Model != "v2" {
+	api := layerAPI
+	if p.Model == shiftAPI.label {
+		api = shiftAPI
+	} else if p.Model != "" && p.Model != layerAPI.label {
 		return refresh, nil
 	}
 	var detail struct {
 		Schedule struct{ ID, Type string }
 	}
-	if err := s.PD.Get(ctx, "/schedules/"+p.Source, nil, &detail); err != nil {
+	if err := s.PD.Get(ctx, api.path+"/"+p.Source, nil, &detail); err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		return refresh + " " + messages.Clean(err.Error()), nil
 	}
-	if detail.Schedule.ID != p.Source || detail.Schedule.Type != "schedule" {
+	if detail.Schedule.ID != p.Source || detail.Schedule.Type != api.kind {
 		return refresh, nil
 	}
 	return "", nil

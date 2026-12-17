@@ -1,0 +1,6 @@
+{"overrides":[
+  {"id":"O1","type":"override_shift","rotation_id":"R1","start_time":"2027-01-04T11:00:00Z","end_time":"2027-01-04T13:00:00Z",
+    "overridden_member":{"type":"user_member","user_id":"A"},"overriding_member":{"type":"user_member","user_id":"B"}},
+  {"id":"O2","type":"override_shift","custom_shift_id":"CS","start_time":"2027-01-04T12:00:00Z","end_time":"2027-01-04T13:00:00Z",
+    "overridden_member":{"type":"user_member","user_id":"D"},"overriding_member":{"type":"empty_member"}}
+]}

@@ -260,7 +260,7 @@ func (s *reviewSession) planOptions() (tui.PlanOptions, string, error) {
 	s.choices = nil
 	if made := s.v.MadeWith; made != nil {
 		if c := s.scheduleChoices(); c != nil && c.Mode == "stage" {
-			notes = append(notes, "The repeated plan will stage eligible layer-based schedules disabled on apply.")
+			notes = append(notes, "The repeated plan will stage eligible schedules disabled on apply.")
 		}
 		o = tui.PlanOptions{Provisioning: made.UserProvisioning, Stakeholders: stakeholderIDs(made.IncludeStakeholders), Only: made.Only, Kind: made.Kind}
 		// A flag of this run is what the operator says now, for this run:
