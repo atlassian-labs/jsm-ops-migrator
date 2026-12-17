@@ -30,11 +30,17 @@ func declined(reason string) run.Outcome {
 	return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.ManualTask, Code: "schedule_unavailable", Text: reason}}}
 }
 
+func expiredOverride() run.Outcome {
+	return run.Outcome{Expired: true, Messages: []messages.Message{{Class: messages.Information, Code: "override_expired",
+		Text: "The override interval has ended. No further call is needed."}}}
+}
+
 func decode(it review.Item) (proposal, error) {
 	var p proposal
 	if (it.Action != review.Create && it.Action != review.Verify) || it.PagerDuty == nil ||
 		json.Unmarshal(it.Payload, &p) != nil || !validID(p.Source) || p.Name == "" || p.Zone == "" ||
-		(p.Rotation != nil && p.Override != nil) {
+		(p.Rotation != nil && p.Override != nil) ||
+		(p.Finished != nil && (it.Action != review.Verify || p.Rotation != nil || p.Override != nil)) {
 		return proposal{}, messages.ValidationFailed(errors.New("invalid schedule item in plan"))
 	}
 	return p, nil
@@ -45,7 +51,11 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 	if err != nil {
 		return run.Outcome{}, err
 	}
-	if reason := p.ready(it, deps); reason != "" {
+	now := s.clock()
+	if p.Override != nil && !p.Override.End.After(now) {
+		return expiredOverride(), nil
+	}
+	if reason := p.ready(it, deps, now); reason != "" {
 		return declined(reason), nil
 	}
 	if it.PagerDuty.Type == "schedule" {
@@ -116,8 +126,11 @@ func (s Step) createOverride(ctx context.Context, path string, o assignment, dep
 	}
 	now := s.clock()
 	body := o.body(deps, now)
+	if !body.End.After(now) {
+		return expiredOverride(), nil
+	}
 	if !body.Start.Before(body.End) {
-		return declined("The override ended before apply. Refresh the schedule plan."), nil
+		return declined("The override has an invalid interval. Refresh the schedule plan."), nil
 	}
 	for _, other := range list {
 		if !other.Start.Before(body.End) || !body.Start.Before(other.End) {
@@ -174,7 +187,7 @@ func sameRotations(current []reference, deps run.Results) bool {
 	return len(ids) == 0
 }
 
-const parentChanged = "The schedule is no longer the disabled schedule this run staged. Check the owner, time zone and enabled state in JSM."
+const parentChanged = "The schedule no longer matches the disabled schedule this run staged. Check the name, description, owner, time zone and enabled state in JSM."
 
 func (s Step) parent(ctx context.Context, p proposal, deps run.Results) (string, error) {
 	parent := deps[scheduleKey(p.Source)].JSM
@@ -198,7 +211,7 @@ func (s Step) verify(ctx context.Context, ref *review.Ref, p proposal, deps run.
 	if ref == nil || !validID(ref.ID) {
 		return false, nil
 	}
-	if p.Rotation == nil && p.Override == nil {
+	if p.Rotation == nil && p.Override == nil && p.Finished == nil {
 		var got scheduleBody
 		err := s.Ops.Get(ctx, schedulesPath+"/"+ref.ID, nil, &got)
 		return ref.Type == staged && got.ID == ref.ID && got.matches(p.body(deps), p.Window), err
@@ -207,9 +220,12 @@ func (s Step) verify(ctx context.Context, ref *review.Ref, p proposal, deps run.
 	if path == "" || err != nil {
 		return false, err
 	}
-	if p.Rotation != nil {
+	if p.Rotation != nil || p.Finished != nil {
 		var got rotationBody
 		err := s.Ops.Get(ctx, path+"/rotations/"+ref.ID, nil, &got)
+		if p.Finished != nil {
+			return ref.Type == rotationKind && got.ID == ref.ID && got.End != nil && got.End.Equal(*p.Finished) && !got.End.After(s.clock()), err
+		}
 		return ref.Type == rotationKind && got.ID == ref.ID && got.matches(p.Rotation.body(deps)), err
 	}
 	var got overrideBody
@@ -223,7 +239,11 @@ func (s Step) Lookup(ctx context.Context, it review.Item, deps run.Results, befo
 	if err != nil {
 		return run.Lookup{}, err
 	}
-	if reason := p.ready(it, deps); reason != "" {
+	now := s.clock()
+	if p.Override != nil && !p.Override.End.After(now) {
+		return run.Lookup{Outcome: run.LookupExpired, Note: "The override interval ended and JSM no longer lists it. This lookup cannot establish whether the create took effect. No link was saved or write repeated."}, nil
+	}
+	if reason := p.ready(it, deps, now); reason != "" {
 		return run.Lookup{Note: reason}, nil
 	}
 	if p.Rotation == nil && p.Override == nil {
@@ -269,7 +289,7 @@ func (s Step) Lookup(ctx context.Context, it review.Item, deps run.Results, befo
 	if err != nil {
 		return run.Lookup{}, err
 	}
-	now := s.clock()
+	now = s.clock()
 	want := p.Override.body(deps, now)
 	var found []string
 	for _, o := range list {

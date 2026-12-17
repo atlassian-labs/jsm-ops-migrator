@@ -293,6 +293,8 @@ func (x *executor) verify(ctx, db context.Context, it review.Item, row journalRo
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "verification_error", Text: fmt.Sprintf("Readiness check failed: %v. Resume to check again.", err)}}
 	case out.Pending:
 		row.state = sending
+	case out.Expired:
+		row.state, row.attempt = review.Done, 0
 	case out.Declined:
 		row.state = review.Declined
 	case out.JSM != nil:
@@ -463,6 +465,8 @@ func (x *executor) take(ctx, db context.Context, it review.Item, again *resend) 
 	}
 	acknowledged := false
 	switch {
+	case callErr == nil && out.Expired && it.Action == review.Create:
+		row.state, row.jsm, row.attempt = review.Done, nil, 0
 	case callErr == nil && out.Declined:
 		row.state, row.jsm, row.attempt = review.Declined, nil, 0
 		if len(row.msgs) == 0 {
@@ -593,6 +597,8 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 	row.finished = now
 	stop := false
 	switch {
+	case err == nil && row.expired(it, found):
+		// The create's effect has ended even if the response was lost.
 	case foundObject && found.JSM != nil:
 		row.state, row.jsm = review.Done, found.JSM
 		row.msgs = []messages.Message{{Class: messages.Information, Code: "outcome_found",
@@ -693,10 +699,24 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 // messageTime is t as a message names it: in UTC, to the second.
 func messageTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// Keep the original attempt and receipt. Expiry settles the remaining work,
+// never the historical question of whether an object was created.
+func (row *journalRow) expired(it review.Item, found Lookup) bool {
+	if it.Action != review.Create || found.Outcome != LookupExpired || found.Note == "" {
+		return false
+	}
+	row.state, row.jsm = review.Done, nil
+	row.msgs = []messages.Message{{Class: messages.Information, Code: "create_expired", Text: found.Note}}
+	return true
+}
+
 // unnamed reconciles a successful create whose response had no object ID.
 // Completing it without a mapping would let the next plan create it again.
 func (x *executor) unnamed(ctx context.Context, step Step, it review.Item, deps Results, row *journalRow) {
 	found, err := step.Lookup(ctx, it, deps, x.jsm)
+	if err == nil && row.expired(it, found) {
+		return
+	}
 	if err == nil && found.Outcome == LookupFound && found.JSM != nil {
 		row.jsm = found.JSM
 		row.msgs = append(row.msgs, messages.Message{Class: messages.Information, Code: "object_found",
@@ -726,6 +746,9 @@ func (x *executor) failed(ctx context.Context, step Step, it review.Item, deps R
 		return false
 	}
 	found, lookErr := step.Lookup(ctx, it, deps, x.jsm)
+	if lookErr == nil && row.expired(it, found) {
+		return false
+	}
 	acknowledged := lookErr == nil && found.Outcome == LookupFound
 	if acknowledged && found.JSM != nil {
 		row.state, row.jsm = review.Done, found.JSM

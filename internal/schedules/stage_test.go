@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/pdfake"
@@ -90,6 +91,69 @@ func TestPlannerRefusesUnsafeStages(t *testing.T) {
 	if len(got.Items) != 3 || got.Items[0].Action != review.Create || got.Items[2].Action != review.Manual {
 		t.Fatalf("missing override responder: %+v", got)
 	}
+	o := got.Items[2]
+	if o.PagerDuty == nil || o.PagerDuty.Type != overrideKind || o.PagerDuty.ID != strings.TrimPrefix(o.Key, "schedules/") ||
+		len(got.Messages) != 1 || got.Messages[0].Class != messages.ManualTask || got.Messages[0].Item != o.Key || !strings.Contains(got.Messages[0].Text, "Pat") {
+		t.Fatalf("missing override task or reference: %+v %+v", o, got.Messages)
+	}
+	s.Owners = map[string]string{"S9": "T", "S2": "T"}
+	if bad := plan(nil).Messages[0]; bad.Code != "invalid_schedule_owner" || bad.Class != messages.Warning || !strings.Contains(bad.Text, "S2, S9") {
+		t.Fatalf("unmatched owner settings: %+v", bad)
+	}
+}
+
+func TestRotationIdentitySurvivesLayerBoundaries(t *testing.T) {
+	src, w := overlapFixture(false)
+	for _, boundary := range []string{"start", "end"} {
+		t.Run(boundary, func(t *testing.T) {
+			layers := slices.Clone(src.Layers)
+			atChange := w.Start.Add(24 * time.Hour)
+			if boundary == "start" {
+				layers[0].Start = atChange
+			} else {
+				layers[0].End = atChange
+			}
+			rotations := func(start time.Time) map[string]string {
+				t.Helper()
+				rs, _, err := planRotations(layers, period{start, w.End}, time.UTC)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[string]string{}
+				for _, r := range rs {
+					if r.EndDate == nil {
+						got[r.Layer] = r.Name + "/" + r.SourceKey
+					}
+				}
+				return got
+			}
+			before, after := rotations(w.Start), rotations(atChange)
+			if before["PRIMARY"] == "" || before["PRIMARY"] != after["PRIMARY"] {
+				t.Fatalf("surviving layer renamed: %v -> %v", before, after)
+			}
+		})
+	}
+}
+
+func TestFailedSuppressionOnlyBlocksUntilItsEnd(t *testing.T) {
+	end := at("2027-01-03T00:00:00Z")
+	key := "schedules/S/rotation/B/1/open/suppress"
+	p := proposal{Override: &assignment{MaskEnds: map[string]time.Time{key: end}}}
+	item := review.Item{DependsOn: []string{key, "users/D"}}
+	deps := run.Results{
+		key:       {State: review.Failed},
+		"users/D": {State: review.Done, JSM: &review.Ref{Type: "user", ID: "account-D"}},
+	}
+	if reason := p.ready(item, deps, end.Add(-time.Nanosecond)); !strings.Contains(reason, key) {
+		t.Fatalf("ignored a live suppression: %q", reason)
+	}
+	if reason := p.ready(item, deps, end); reason != "" {
+		t.Fatalf("expired suppression blocked the override: %q", reason)
+	}
+	delete(deps, "users/D")
+	if reason := p.ready(item, deps, end); !strings.Contains(reason, "users/D") {
+		t.Fatalf("missing user after expiry: %q", reason)
+	}
 }
 
 func TestOverrideKeepsHorizonOverflowAndCoversGap(t *testing.T) {
@@ -153,7 +217,7 @@ func TestRotationScopeAndOverrideLookup(t *testing.T) {
 	}
 	*parent.Enabled = true
 	site.Answer("GET", path, 200, parent)
-	if out, err := s.Apply(t.Context(), mask, deps); err != nil || !out.Declined {
+	if out, err := s.Apply(t.Context(), mask, deps); err != nil || !out.Declined || !strings.Contains(out.Messages[0].Text, "name") || !strings.Contains(out.Messages[0].Text, "description") {
 		t.Fatalf("enabled: %+v %v", out, err)
 	}
 	for _, req := range site.Requests()[before:] {
@@ -169,7 +233,7 @@ func TestScheduleAndRotationRecoveryRequiresAttribution(t *testing.T) {
 	src := pdfake.New(t, "test-key")
 	src.Answer("/schedules/S", map[string]any{"schedule": map[string]string{"id": "S", "type": "schedule"}})
 	s := Step{PD: src.Client(), Ops: ops.New(site.Client(), "cloud")}
-	d := destination{Source: "S", Name: "Support", Zone: "Etc/UTC", OwnerKey: "teams/A"}
+	d := destination{Source: "S", Name: "Support", Zone: "Europe/Zurich", Window: period{at("2027-01-01T00:00:00Z"), at("2028-01-01T00:00:00Z")}, OwnerKey: "teams/A"}
 	deps := run.Results{"teams/A": {State: review.Done, JSM: &review.Ref{Type: "team", ID: "TA"}}}
 	raw, err := json.Marshal(proposal{destination: d})
 	if err != nil {
@@ -179,8 +243,10 @@ func TestScheduleAndRotationRecoveryRequiresAttribution(t *testing.T) {
 	path := site.OpsPath(schedulesPath)
 	parent := d.body(deps)
 	parent.ID = "J1"
+	parent.Zone = "Europe/Belgrade"
 	site.List("GET", path, "values", []any{parent})
 	site.List("GET", path+"/J1/rotations", "values", nil)
+	site.List("GET", path+"/J1/overrides", "values", nil)
 	before := read(t, s, review.JSM)
 	if out, err := s.Apply(ctx, it, deps); err != nil || !out.Declined {
 		t.Fatalf("new name collision: %+v %v", out, err)

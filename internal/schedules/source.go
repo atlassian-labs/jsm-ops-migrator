@@ -217,8 +217,9 @@ func (p pdSchedule) inventory(id string, api scheduleAPI) (inventory, error) {
 	for i, l := range p.Layers {
 		layers[i] = l.reference
 	}
+	name := messages.Clean(p.Name)
 	return inventory{
-		Name: messages.Clean(p.Name), Zone: p.Zone, Model: api.label,
+		Name: name, NameWithheld: name != p.Name, Zone: p.Zone, Model: api.label,
 		Owners: p.Teams, Policies: p.Policies, Layers: layers, Rotations: p.Rotations,
 	}, nil
 }
