@@ -275,7 +275,11 @@ func (x *executor) verify(ctx, db context.Context, it review.Item, row journalRo
 	var err error
 	if x.skipVerifies[it.Key] {
 		out.Declined = true
-		out.Messages = []messages.Message{{Class: messages.ManualTask, Code: "verification_skipped", Text: "The operator stopped waiting for this user. Review any granted site access before planning again."}}
+		note := "The operator skipped this readiness check. Review the object before planning again."
+		if it.Step() == "users" {
+			note = "The operator stopped waiting for this user. Review any granted site access before planning again."
+		}
+		out.Messages = []messages.Message{{Class: messages.ManualTask, Code: "verification_skipped", Text: note}}
 	} else {
 		out, err = x.e.step(it.Step()).Apply(ctx, it, x.deps(it))
 	}

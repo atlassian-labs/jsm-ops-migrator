@@ -110,7 +110,11 @@ func healthyAPIs() httpx.Config {
 	if os.Getenv("TEST_SCHEDULE_INVENTORY") == "1" {
 		schedules = []any{map[string]string{"id": "PS1"}}
 		existingSchedules = []any{map[string]any{"id": "JS1", "name": "Support", "rotations": []any{map[string]string{"id": "R1"}}}}
-		entries := []any{map[string]any{"start": "2000-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z", "user": map[string]string{"id": "P1"}}}
+		participant := "P1"
+		if os.Getenv("TEST_SCHEDULE_STAGE") == "1" {
+			participant = "P2"
+		}
+		entries := []any{map[string]any{"start": "2000-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z", "user": map[string]string{"id": participant}}}
 		final, overrides := entries, []any{}
 		if os.Getenv("TEST_SCHEDULE_OVERRIDE") == "1" {
 			overrides = []any{map[string]any{"start": "2000-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z", "user": map[string]string{"id": "P2"}}}
@@ -120,10 +124,18 @@ func healthyAPIs() httpx.Config {
 			"id": "PS1", "type": "schedule", "name": "Primary", "time_zone": "Etc/UTC",
 			"teams": []any{map[string]string{"id": "T1"}}, "schedule_layers": []any{map[string]any{
 				"id": "L1", "start": "2000-01-01T00:00:00Z", "rotation_virtual_start": "2000-01-01T00:00:00Z", "rotation_turn_length_seconds": 86400,
-				"users": []any{map[string]any{"user": map[string]string{"id": "P1"}}}, "restrictions": []any{}, "rendered_schedule_entries": entries,
+				"users": []any{map[string]any{"user": map[string]string{"id": participant}}}, "restrictions": []any{}, "rendered_schedule_entries": entries,
 			}},
 			"final_schedule": map[string]any{"rendered_schedule_entries": final}, "overrides_subschedule": map[string]any{"rendered_schedule_entries": overrides},
 		}})
+		parent := map[string]any{"id": "staged-primary", "name": "Primary", "timezone": "Etc/UTC", "enabled": false,
+			"teamId": "uuid-platform", "description": "Staged by jsm-ops-migrator from PagerDuty schedule PS1"}
+		site.Answer(http.MethodPost, site.OpsPath("/v1/schedules"), http.StatusCreated, parent)
+		site.Answer(http.MethodGet, site.OpsPath("/v1/schedules/staged-primary"), http.StatusOK, parent)
+		site.Answer(http.MethodPost, site.OpsPath("/v1/schedules/staged-primary/rotations"), http.StatusCreated, map[string]any{
+			"id": "rotation-primary", "name": "Rotation 1 (L1)", "type": "daily", "length": 1,
+			"startDate": "2000-01-01T00:00:00Z", "participants": []any{map[string]string{"type": "user", "id": "invited-user"}},
+		})
 	}
 	account.List("/schedules", "schedules", schedules)
 	account.List("/v3/schedules", "schedules", nil)

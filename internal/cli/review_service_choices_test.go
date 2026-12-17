@@ -178,7 +178,7 @@ func TestAFlagOfTheReviewWinsOverARecordedServiceChoice(t *testing.T) {
 
 // recordedBeforeTheChoices rewrites what plan v1 of s records it was made
 // with as the build before this one sealed it: the same settings, without
-// the choices about services.
+// the choices about services or schedules.
 func recordedBeforeTheChoices(t *testing.T, s *loginSetup) {
 	t.Helper()
 	b := defaultBodies()
@@ -194,6 +194,7 @@ func recordedBeforeTheChoices(t *testing.T, s *loginSetup) {
 		}
 		before := *v.MadeWith
 		before.Services = nil
+		before.Schedules = nil
 		data, err := json.Marshal(before)
 		if err != nil {
 			return err

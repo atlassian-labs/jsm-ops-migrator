@@ -60,6 +60,9 @@ type Step interface {
 // PlanInput is what a step plans from.
 type PlanInput struct {
 	PagerDuty, JSM *discover.Snapshot
+	// Earlier holds items planned by preceding steps. A dependent step
+	// can distinguish a proposed verification from an inventory-only row.
+	Earlier map[string]review.Item
 	// Mappings are the JSM objects earlier runs migrated PagerDuty objects
 	// to, or linked them with. A step plans a map item for an object found
 	// here instead of creating it again.

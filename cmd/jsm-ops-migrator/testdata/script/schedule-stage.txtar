@@ -1,0 +1,39 @@
+# Verify users, wait for the team to gain Operations, and stage without
+# repeating plan flags on apply or resume.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
+env TEST_SCHEDULE_INVENTORY=1
+env TEST_SCHEDULE_STAGE=1
+env TEST_TEAMS=planned
+env W=$WORK/home/jsm-ops-migrator/artifacts
+
+exec jsm-ops-migrator login --site acme --org-id org-1
+! exec jsm-ops-migrator plan --schedules activate
+stderr 'must be review or stage'
+! exec jsm-ops-migrator plan --schedules stage --schedule-owners PS1=
+stderr 'requires one SCHEDULE=TEAM'
+exec jsm-ops-migrator plan --schedules stage --schedule-owners PS1=T1
+grep 'schedules/PS1.*create: Create disabled JSM schedule Primary' $W/plans/v1/plan.md
+grep 'After .teams/T1/operations., .users/P2.' $W/plans/v1/plan.md
+grep 'schedules/PS1/rotation/1.*create: Create Rotation 1' $W/plans/v1/plan.md
+cp $W/plans/v1/mapping.csv reviewed.csv
+review-all reviewed.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --version 1 --csv reviewed.csv
+replace-text $W/plans/v1/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with team leads"'
+env TEST_ACCESS_PHASE=invite
+! exec jsm-ops-migrator apply --version 1 --output json
+stdout '"state": "interrupted"'
+stdout '"pending": 5'
+env TEST_ACCESS_PHASE=ready
+exec jsm-ops-migrator resume --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+stdout '"declined": 0'
+stdout '"pending": 0'

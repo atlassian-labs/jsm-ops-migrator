@@ -223,6 +223,27 @@ func (p pdSchedule) inventory(id string, api scheduleAPI) (inventory, error) {
 	}, nil
 }
 
+// A schedule can keep its ID across a model change between plan and apply.
+func (s Step) checkSourceModel(ctx context.Context, p proposal) (string, error) {
+	const refresh = "Cannot confirm the planned PagerDuty schedule model. Refresh PagerDuty discovery and plan again."
+	if p.Model != "" && p.Model != "v2" {
+		return refresh, nil
+	}
+	var detail struct {
+		Schedule struct{ ID, Type string }
+	}
+	if err := s.PD.Get(ctx, "/schedules/"+p.Source, nil, &detail); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return refresh + " " + messages.Clean(err.Error()), nil
+	}
+	if detail.Schedule.ID != p.Source || detail.Schedule.Type != "schedule" {
+		return refresh, nil
+	}
+	return "", nil
+}
+
 func validID(id string) bool { return segment.MatchString(id) && len(review.ScreenID(id)) == 0 }
 
 // A rejected detail or later page leaves a known collection incomplete, even

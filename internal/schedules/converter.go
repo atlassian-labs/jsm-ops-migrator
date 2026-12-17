@@ -2,6 +2,7 @@ package schedules
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,11 +34,12 @@ type rotation struct {
 }
 
 type preview struct {
-	Window    period
-	Rotations []rotation
-	Overrides []entry // Whole-schedule assignments within the verification window.
-	Notes     []string
-	Problem   string
+	Window     period
+	Rotations  []rotation
+	Overrides  []entry  // Resolved assignments intersecting the window, including overflow.
+	LayerUsers []string // Includes participants hidden by a higher-priority layer.
+	Notes      []string
+	Problem    string
 }
 
 func (p preview) details(zone string) []string {
@@ -110,6 +112,9 @@ func (p pdSchedule) convert(window period) preview {
 			return result
 		}
 		lanes = append(lanes, lane)
+		for _, u := range l.Users {
+			result.LayerUsers = append(result.LayerUsers, u.User.ID)
+		}
 	}
 	base := combine(window, lanes, false)
 	replayed := combine(window, []timeline{overrides, base}, false)
@@ -117,9 +122,14 @@ func (p pdSchedule) convert(window period) preview {
 		return result
 	}
 	result.Overrides = make([]entry, 0, len(overrides))
-	for _, o := range overrides {
-		result.Overrides = append(result.Overrides, entry{o.Start, o.End, reference{o.who}})
+	// Compare only the preview window, but retain the original dates for
+	// apply. A shift that spans the horizon must not lose its last day.
+	for _, o := range p.Overrides.Entries {
+		if o.End.After(window.Start) && o.Start.Before(window.End) {
+			result.Overrides = append(result.Overrides, o)
+		}
 	}
+	slices.SortFunc(result.Overrides, func(a, b entry) int { return a.Start.Compare(b.Start) })
 
 	result.Rotations, result.Notes, err = planRotations(p.Layers, window, loc)
 	if err != nil {
