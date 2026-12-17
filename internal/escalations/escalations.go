@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"strings"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
@@ -37,6 +38,15 @@ const (
 	// The kinds of object the step keeps of PagerDuty.
 	policyKind  = "policy"
 	serviceKind = "service"
+
+	// The kinds of object the step keeps of JSM.
+	escalationKind = "escalation"
+	teamKind       = "team"
+	endpointKind   = "endpoint"
+
+	// globalID is the ID of the one endpoint object, which says whether the
+	// site lists global escalations.
+	globalID = "global_escalations"
 )
 
 // Step is the escalations step.
@@ -66,7 +76,7 @@ func (s Step) Read(ctx context.Context, side review.Side, w *discover.Writer) er
 	if side == review.PagerDuty {
 		return s.readPagerDuty(ctx, w)
 	}
-	return nil
+	return s.readJSM(ctx, w)
 }
 
 // segment reports whether id can be one segment of a path as it is.
@@ -83,6 +93,12 @@ func segment(id string) bool {
 func sensitive(text string) bool {
 	return len(credentials.DetectSecrets(text)) != 0 || len(credentials.DetectSensitive(messages.OneLine(text))) != 0
 }
+
+// teamARI starts a team's ID where an API gives it as a resource identifier.
+const teamARI = "ari:cloud:identity::team/"
+
+// teamID is a team's ID as JSM Operations takes it in a path: bare.
+func teamID(id string) string { return strings.TrimPrefix(strings.TrimSpace(id), teamARI) }
 
 // The kinds of target a level notifies.
 const (
@@ -162,6 +178,27 @@ type service struct {
 	Settings []string `json:"settings,omitempty"`
 }
 
+// endpoint says whether the site lists global escalations. It is written
+// last, so a JSM snapshot that holds it holds everything the step reads.
+type endpoint struct {
+	Available bool `json:"available"`
+}
+
+// opsTeam is a team that has Operations.
+type opsTeam struct {
+	ID string `json:"id"`
+}
+
+// escalation is a JSM escalation as the snapshot keeps it.
+type escalation struct {
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	NameWithheld bool   `json:"name_withheld,omitempty"`
+	// Team is the team that owns the escalation, or empty for a global
+	// one. An escalation is read and changed under its team's path.
+	Team string `json:"team,omitempty"`
+}
+
 // stored returns every object of kind the step wrote to s, by ID.
 func stored[T any](ctx context.Context, s *discover.Snapshot, kind string) ([]T, error) {
 	rows, err := s.List(ctx, stepName, kind)
@@ -175,4 +212,12 @@ func stored[T any](ctx context.Context, s *discover.Snapshot, kind string) ([]T,
 		}
 	}
 	return out, nil
+}
+
+// globalEndpoint returns what the JSM snapshot s says of the global
+// escalations list. read is false when the step's read ended before it
+// could say.
+func globalEndpoint(ctx context.Context, s *discover.Snapshot) (e endpoint, read bool, err error) {
+	read, err = s.Get(ctx, stepName, endpointKind, globalID, &e)
+	return e, read, err
 }
