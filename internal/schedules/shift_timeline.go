@@ -70,32 +70,14 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 		lane := combine(p.Window, []timeline{masks[i], base[i]}, false)
 		got[r.Layer] = append(got[r.Layer], lane...)
 	}
-	want := map[string]timeline{}
-	for _, a := range final {
-		if a.Start.IsZero() || !a.Start.Before(a.End) {
-			return fmt.Errorf("invalid computed shift interval")
-		}
-		if !a.End.After(p.Window.Start) || !a.Start.Before(p.Window.End) {
-			continue
-		}
-		key, err := shiftKey(a.Source.Rotation, a.Source.Shift)
-		if err != nil {
-			return fmt.Errorf("computed shift: %w", err)
-		}
+	want, err := computedTimelines(final, p.Window)
+	if err != nil {
+		return err
+	}
+	for key := range want {
 		if _, ok := got[key]; !ok {
 			return fmt.Errorf("computed shift names an unknown source %s", key)
 		}
-		who, err := a.Member.participant()
-		if err != nil {
-			return fmt.Errorf("computed shift: %w", err)
-		}
-		if a.Start.Before(p.Window.Start) {
-			a.Start = p.Window.Start
-		}
-		if a.End.After(p.Window.End) {
-			a.End = p.Window.End
-		}
-		want[key] = append(want[key], interval{period{a.Start, a.End}, who})
 	}
 	for _, r := range p.Rotations {
 		actual, found := got[r.Layer]
@@ -104,19 +86,55 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 		}
 		delete(got, r.Layer)
 		expected := want[r.Layer]
-		for _, lane := range []timeline{expected, actual} {
-			slices.SortFunc(lane, func(a, b interval) int { return a.Start.Compare(b.Start) })
-			for i, x := range lane {
-				if i > 0 && x.Start.Before(lane[i-1].End) {
-					return fmt.Errorf("overlapping assignments within %s require review", r.Layer)
-				}
-				if x.who == noOne {
-					lane[i].who = ""
-				}
-			}
+		if err := normalizeShifts(actual, r.Layer); err != nil {
+			return err
 		}
 		if diff := difference("Converted final for "+r.Layer, p.Window, expected, actual); diff != "" {
 			return fmt.Errorf("%s", diff)
+		}
+	}
+	return nil
+}
+
+func computedTimelines(final []computedShift, w period) (map[string]timeline, error) {
+	if final == nil {
+		return nil, fmt.Errorf("PagerDuty did not return computed shift assignments")
+	}
+	lanes := map[string]timeline{}
+	for _, a := range final {
+		if a.Start.IsZero() || !a.Start.Before(a.End) {
+			return nil, fmt.Errorf("invalid computed shift interval")
+		}
+		span, ok := intersect(period{a.Start, a.End}, w)
+		if !ok {
+			continue
+		}
+		key, err := shiftKey(a.Source.Rotation, a.Source.Shift)
+		if err != nil {
+			return nil, fmt.Errorf("computed shift: %w", err)
+		}
+		who, err := a.Member.participant()
+		if err != nil {
+			return nil, fmt.Errorf("computed shift: %w", err)
+		}
+		lanes[key] = append(lanes[key], interval{span, who})
+	}
+	for key, lane := range lanes {
+		if err := normalizeShifts(lane, key); err != nil {
+			return nil, err
+		}
+	}
+	return lanes, nil
+}
+
+func normalizeShifts(lane timeline, key string) error {
+	slices.SortFunc(lane, func(a, b interval) int { return a.Start.Compare(b.Start) })
+	for i, x := range lane {
+		if i > 0 && x.Start.Before(lane[i-1].End) {
+			return fmt.Errorf("overlapping assignments within %s require review", key)
+		}
+		if x.who == noOne {
+			lane[i].who = ""
 		}
 	}
 	return nil

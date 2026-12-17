@@ -24,15 +24,19 @@ func (r rotation) turnSeconds() int {
 	}
 }
 
+func (rs restrictions) periodSeconds() int {
+	if rs.Daily {
+		return 86400
+	}
+	return 7 * 86400
+}
+
 // Each entry counts the active turns before that boundary in one repeating
 // restriction cycle. A nil cycle means every turn advances the participant.
 type turnCycle []int
 
 func (r rotation) turnCycle(loc *time.Location) turnCycle {
-	period := 7 * 86400
-	if r.Restrictions.Daily {
-		period = 86400
-	}
+	period := r.Restrictions.periodSeconds()
 	turn := r.turnSeconds()
 	if len(r.Restrictions.Windows) == 0 || turn >= period {
 		return nil

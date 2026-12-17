@@ -15,8 +15,8 @@ env TEST_TEAMS=planned
 env W=$WORK/home/jsm-ops-migrator/artifacts
 
 exec jsm-ops-migrator login --site acme --org-id org-1
-! exec jsm-ops-migrator plan --schedules activate
-stderr 'must be review or stage'
+! exec jsm-ops-migrator plan --schedules unknown
+stderr 'must be review, stage, verify or activate'
 ! exec jsm-ops-migrator plan --schedules stage --schedule-owners PS1=
 stderr 'requires one SCHEDULE=TEAM'
 exec jsm-ops-migrator plan --schedules stage --schedule-owners PS1=T1
