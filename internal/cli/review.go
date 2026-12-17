@@ -399,6 +399,17 @@ func (s *reviewSession) scheduleChoices() *engine.ScheduleChoices {
 	return &c
 }
 
+func (s *reviewSession) escalationChoices() *engine.EscalationChoices {
+	if s.v.MadeWith == nil || s.v.MadeWith.Escalations == nil {
+		return nil
+	}
+	c := *s.v.MadeWith.Escalations
+	if s.env.flagged["escalation_owner_team"] {
+		c.OwnerTeam = s.env.Config.EscalationOwnerTeam
+	}
+	return &c
+}
+
 // planAgain has plan run once the review has ended, with the settings the
 // operator chose. Who grants access and the stakeholders are settings of
 // the workspace: apply needs the same policy as the plan it runs, so one
@@ -429,6 +440,9 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 	}
 	if c := s.scheduleChoices(); c != nil {
 		args = append(args, "--schedules="+c.Mode, "--schedule-owners="+c.Owners)
+	}
+	if c := s.escalationChoices(); c != nil {
+		args = append(args, "--escalation-owner-team="+c.OwnerTeam)
 	}
 	if o.Only != "" {
 		args = append(args, "--only="+o.Only)

@@ -140,6 +140,7 @@ func healthyAPIs() httpx.Config {
 	account.List("/schedules", "schedules", schedules)
 	account.List("/v3/schedules", "schedules", nil)
 	site.List(http.MethodGet, site.OpsPath("/v1/schedules"), "values", existingSchedules)
+	escalationServices := configureEscalationsFake(account, site)
 	roles := []string{"atlassian/org-admin"}
 	if os.Getenv("JSM_OPS_MIGRATOR_TEST_NON_ADMIN") == "1" {
 		roles = nil
@@ -225,7 +226,7 @@ func healthyAPIs() httpx.Config {
 				map[string]any{"id": "JSMCS", "method": "sms", "to": "1-" + digits, "status": map[string]bool{"enabled": true}}}})
 		}
 	}
-	configureServicesFake(account, site, previewServices)
+	configureServicesFake(account, site, append(previewServices, escalationServices...))
 	base := account.Config("")
 	base.Transport = byHost{pagerDuty: account.Transport(), atlassian: site.Transport()}
 	return base

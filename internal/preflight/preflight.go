@@ -472,7 +472,7 @@ func (r *run) services() (Status, string) {
 // first.
 func (r *run) globalEscalations() (Status, string) {
 	if r.in.JSMPlan == "free" {
-		return Warning, "JSM Free has no global escalations: a plan made for it creates none"
+		return Warning, "JSM Free has no global escalations: a plan made for it creates none, and a policy without a PagerDuty team goes to the team named with --escalation-owner-team"
 	}
 	return r.api(GlobalEscalationsAPI)
 }

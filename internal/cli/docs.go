@@ -21,6 +21,7 @@ func (r *runner) newDocsCommand() *cobra.Command {
 	for _, guide := range []struct{ name, summary, markdown string }{
 		{"users", "Match users, grant access and verify accounts", docs.Users},
 		{"teams", "Create or link teams, add members and turn on Operations", docs.Teams},
+		{"escalation-policies", "Create escalations from policies and resolve what is not migrated", docs.EscalationPolicies},
 		{"user-notifications", "Migrate contact methods, stage rules and activate notifications", docs.UserNotifications},
 		{"schedules", "Preview on-call coverage and stage schedules", docs.Schedules},
 		{"services", "Plan services, choose their owners and create them", docs.Services},

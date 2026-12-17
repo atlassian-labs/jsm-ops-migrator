@@ -258,7 +258,7 @@ func TestLockIsHeldExceptForPause(t *testing.T) {
 func TestConfigPrecedence(t *testing.T) {
 	dir := inTempDir(t)
 	if err := os.WriteFile(filepath.Join(dir, store.ConfigFile),
-		[]byte("site: file.atlassian.net\ncloud_id: c-file\norg_id: o-file\npagerduty_subdomain: p-file\n"), 0o600); err != nil {
+		[]byte("site: file.atlassian.net\ncloud_id: c-file\norg_id: o-file\npagerduty_subdomain: p-file\nescalation_owner_team: team-file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var got Config
@@ -272,7 +272,7 @@ func TestConfigPrecedence(t *testing.T) {
 	if r := run(t, b, Options{}, "plan", "--org-id", "o-flag"); r.code != ExitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	want := Config{Site: "file.atlassian.net", CloudID: "c-env", OrgID: "o-flag", PagerDutySubdomain: "p-file"}
+	want := Config{Site: "file.atlassian.net", CloudID: "c-env", OrgID: "o-flag", PagerDutySubdomain: "p-file", EscalationOwnerTeam: "team-file"}
 	if got != want {
 		t.Errorf("config = %+v, want %+v", got, want)
 	}
