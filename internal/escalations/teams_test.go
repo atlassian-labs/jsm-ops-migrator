@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/jsmfake"
 )
 
 // teamsPlan stands in for the teams step: the items it plans for the
@@ -250,6 +252,93 @@ func TestAReviewOnlyPlanShowsThePolicyAsAPlanThatWritesWouldMakeIt(t *testing.T)
 	}
 }
 
+// laterTeams stands in for the teams step in a workspace where a run linked
+// the teams. It links each team again, unless now says what it plans for
+// them instead, or gone says that it plans nothing for them.
+type laterTeams struct {
+	linked
+	// now is the action of each team's item, which then names no Atlassian
+	// team. Empty links the team.
+	now review.Action
+	// gone means no item is about the teams, as for teams PagerDuty no
+	// longer lists.
+	gone bool
+}
+
+func (l *laterTeams) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
+	if l.gone {
+		return run.Planned{}, nil
+	}
+	p, err := l.linked.Plan(ctx, in)
+	if l.now != "" {
+		for i := range p.Items {
+			p.Items[i].Action, p.Items[i].JSM = l.now, nil
+		}
+	}
+	return p, err
+}
+
+// What the teams step plans for a team is the last word on it, whatever an
+// earlier run linked: a team it holds back or leaves out gets no escalation,
+// even where the linked team has Operations. The link of an earlier run
+// stands only for a team no item of the plan is about. There the policy goes
+// to the team the link names, without waiting for an item of this plan, and
+// is left to the operator when that team has no Operations.
+func TestTheLinkOfAnEarlierRunStandsOnlyForATeamThePlanHasNoItemFor(t *testing.T) {
+	w := newWorld(t)
+	w.known("U1")
+	w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams"), http.StatusOK, []any{map[string]any{"teamId": "team-1"}})
+	w.escalations("team-1")
+	teams := &laterTeams{linked: linked{name: "teams", kind: "team", to: map[string]string{"T1": "team-1", "T2": "team-9"}}}
+	w.step.Teams = teams
+	e := w.engine(w.users, teams)
+	// The run records the links of the teams, before PagerDuty has a policy.
+	applyWith(t, e)
+
+	w.policies(inTeam("P1", "T1"), inTeam("P2", "T2"))
+	following := planWith(t, e)
+	it := itemOf(t, following, "P1")
+	if got, err := payloadOf(it); err != nil || got.TeamOf != "T1" || got.Team != "team-1" || strings.Join(it.DependsOn, " ") != "teams/T1 users/U1" {
+		t.Fatalf("P1 while the plan links its team: %+v after %v, %v", got, it.DependsOn, err)
+	}
+
+	for _, tc := range []struct {
+		now review.Action
+		why string
+	}{
+		{review.Manual, `which this plan does not migrate. The item "teams/T1" says why.`},
+		{review.Skip, `which the plan leaves out.`},
+	} {
+		teams.now = tc.now
+		refused := planWith(t, e)
+		it := itemOf(t, refused, "P1")
+		if it.Action != review.Manual || len(it.Payload) != 0 || len(it.DependsOn) != 0 || it.JSM != nil ||
+			codesOf(refused.Messages, "P1") != "manual_task:team_not_migrated" || !strings.Contains(it.Summary, tc.why) {
+			t.Errorf("P1 while the plan's item for its team is %s: %s after %v, %s, %s", tc.now, it.Action, it.DependsOn, codesOf(refused.Messages, "P1"), it.Summary)
+		}
+	}
+
+	teams.now, teams.gone = "", true
+	held := planWith(t, e)
+	it = itemOf(t, held, "P1")
+	if got, err := payloadOf(it); err != nil || got.TeamOf != "" || got.Team != "team-1" || strings.Join(it.DependsOn, " ") != "users/U1" {
+		t.Fatalf("P1 while no item is about its team: %+v after %v, %v", got, it.DependsOn, err)
+	}
+	if it := itemOf(t, held, "P2"); it.Action != review.Manual || codesOf(held.Messages, "P2") != "manual_task:team_without_operations" || !strings.Contains(it.Summary, `"team-9"`) {
+		t.Errorf("P2, whose linked team has no Operations: %s, %s, %s", it.Action, codesOf(held.Messages, "P2"), it.Summary)
+	}
+
+	w.site.Answer(http.MethodPost, w.escalationsPath("team-1"), http.StatusCreated, map[string]any{"id": "E1"})
+	before := len(w.site.Requests())
+	record := applyWith(t, e)
+	if entry := entryOf(t, record, "P1"); entry.State != review.Done || entry.JSM == nil || entry.JSM.ID != "E1" {
+		t.Errorf("P1 in the run: %+v", entry)
+	}
+	if sent := w.writes(before); len(sent) != 1 || sent[0].Path != w.escalationsPath("team-1") {
+		t.Errorf("the run sent %v", sent)
+	}
+}
+
 // A plan that the teams step cannot be asked for is not one to decide from.
 func TestAFailedTeamsPlanFailsThePlan(t *testing.T) {
 	w := newWorld(t)
@@ -268,4 +357,99 @@ type failingPlan struct{}
 
 func (failingPlan) Plan(context.Context, run.PlanInput) (run.Planned, error) {
 	return run.Planned{}, errNoPlan
+}
+
+// The create goes to the team the run gave the policy's PagerDuty team: the
+// one its item created or links, once Operations is on for it. A run that
+// gave no such team stops the create before it is sent, and a lookup then has
+// nowhere to look.
+func TestApplyCreatesInTheTeamOfTheRun(t *testing.T) {
+	w := newWorld(t)
+	w.known("U1")
+	w.step.Teams = teamsPlan{teamItem("T1", review.Create, ""), operationsItem("T1"), teamItem("T2", review.Map, "team-2")}
+	w.policies(inTeam("P1", "T1"), inTeam("P2", "T2"))
+	p := w.plan()
+	team := func(id string) run.Result {
+		return run.Result{State: review.Done, JSM: &review.Ref{Type: "team", ID: id}}
+	}
+	done := run.Result{State: review.Done}
+
+	for _, tc := range []struct {
+		name, policy string
+		deps         run.Results
+		// path is where the create is sent, or empty when none is.
+		path string
+	}{
+		{"a team the run created", "P1", run.Results{"teams/T1": team("team-new"), "teams/T1/operations": team("team-new")}, "team-new"},
+		{"a team ID given as a resource identifier", "P1", run.Results{"teams/T1": team("ari:cloud:identity::team/team-new"), "teams/T1/operations": done}, "team-new"},
+		{"a team the plan links, which has Operations", "P2", run.Results{"teams/T2": team("team-2")}, "team-2"},
+		{"no result of the team's item", "P1", run.Results{"teams/T1/operations": done}, ""},
+		{"a team that was not created", "P1", run.Results{"teams/T1": {State: review.Failed}, "teams/T1/operations": {State: review.Declined}}, ""},
+		{"a team's item that failed and still names a team", "P1", run.Results{"teams/T1": {State: review.Failed, JSM: &review.Ref{Type: "team", ID: "team-new"}}, "teams/T1/operations": done}, ""},
+		{"a team's item that names no team", "P1", run.Results{"teams/T1": done, "teams/T1/operations": done}, ""},
+		{"a team's item that names another kind of object", "P1", run.Results{"teams/T1": {State: review.Done, JSM: &review.Ref{Type: "user", ID: "team-new"}}, "teams/T1/operations": done}, ""},
+		{"a team ID that is not a path", "P1", run.Results{"teams/T1": team("a/b"), "teams/T1/operations": done}, ""},
+		{"Operations that failed", "P1", run.Results{"teams/T1": team("team-new"), "teams/T1/operations": {State: review.Failed}}, ""},
+		{"Operations that were not turned on", "P1", run.Results{"teams/T1": team("team-new"), "teams/T1/operations": {State: review.Declined}}, ""},
+		{"Operations with no result", "P1", run.Results{"teams/T1": team("team-new"), "teams/T1/operations": {}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := p.item(tc.policy)
+			deps := w.accounts()
+			for key, result := range tc.deps {
+				deps[key] = result
+			}
+			if tc.path != "" {
+				w.site.Answer(http.MethodPost, w.escalationsPath(tc.path), http.StatusCreated, map[string]any{"id": "E9"})
+				w.escalations(tc.path, as("E9", "Policy "+tc.policy))
+			}
+			before := len(w.site.Requests())
+			out, err := w.step.Apply(t.Context(), it, deps)
+			sent := w.writes(before)
+			found, lookupErr := w.step.Lookup(t.Context(), it, deps, p.target)
+			if tc.path == "" {
+				if err != nil || !out.Declined || out.JSM != nil || len(out.Messages) != 1 || len(sent) != 0 {
+					t.Fatalf("the outcome: %+v, %v, sent %v", out, err, sent)
+				}
+				if m := out.Messages[0]; m.Class != "warning" || m.Code != "team_unavailable" || !strings.Contains(m.Text, `PagerDuty team "T1"`) {
+					t.Errorf("the message: %+v", m)
+				}
+				if lookupErr != nil || found != (run.Lookup{}) {
+					t.Errorf("the lookup: %+v, %v", found, lookupErr)
+				}
+				return
+			}
+			if err != nil || out.Declined || out.JSM == nil || *out.JSM != (review.Ref{Type: "escalation", ID: "E9"}) {
+				t.Fatalf("the outcome: %+v, %v", out, err)
+			}
+			if len(sent) != 1 || sent[0].Method != http.MethodPost || sent[0].Path != w.escalationsPath(tc.path) {
+				t.Errorf("the run sent %v", sent)
+			}
+			if lookupErr != nil || found.Outcome != run.LookupFound || found.JSM == nil || found.JSM.ID != "E9" {
+				t.Errorf("the lookup: %+v, %v", found, lookupErr)
+			}
+		})
+	}
+
+	// A team JSM does not know as one with Operations is named as the run
+	// gave it.
+	t.Run("a team JSM refuses", func(t *testing.T) {
+		w.site.Fail(http.MethodPost, w.escalationsPath("team-gone"), jsmfake.Fault{Status: http.StatusNotFound})
+		deps := w.accounts()
+		deps["teams/T1"], deps["teams/T1/operations"] = team("team-gone"), done
+		out, err := w.step.Apply(t.Context(), p.item("P1"), deps)
+		if err == nil || len(out.Messages) != 1 || out.Messages[0].Code != "team_without_operations" || !strings.Contains(out.Messages[0].Text, `"team-gone"`) {
+			t.Errorf("the outcome: %+v, %v", out, err)
+		}
+	})
+
+	// An item with a PagerDuty team that is not one path segment is not one
+	// the step planned.
+	t.Run("a team that is not a path", func(t *testing.T) {
+		it := p.item("P1")
+		it.Payload = []byte(strings.Replace(string(it.Payload), `"team_of":"T1"`, `"team_of":"a/b"`, 1))
+		if _, err := w.step.Apply(t.Context(), it, w.accounts()); !errors.Is(err, errInvalid) {
+			t.Errorf("the outcome: %v", err)
+		}
+	})
 }
