@@ -34,9 +34,10 @@ type assignment struct {
 
 type proposal struct {
 	destination
-	Rotation *rotation   `json:",omitempty"`
-	Override *assignment `json:",omitempty"`
-	Finished *time.Time  `json:",omitempty"`
+	Rotation *rotation      `json:",omitempty"`
+	Override *assignment    `json:",omitempty"`
+	Finished *time.Time     `json:",omitempty"`
+	Timeline *timelineCheck `json:",omitempty"`
 }
 
 const (
@@ -61,24 +62,37 @@ func ParseOwners(raw string) (map[string]string, error) {
 	return owners, nil
 }
 
-func (s Step) owner(id string, i inventory, earlier map[string]review.Item) (string, string) {
-	owner := s.Owners[id]
+// A teamless source permits an explicit choice. With multiple source teams
+// the operator must select one, even if a previous read had just one team.
+func sourceOwner(id string, teams []reference, choice string) (string, string) {
 	switch {
-	case i.Owners == nil:
+	case teams == nil:
 		return "", "Refresh the PagerDuty read to establish ownership."
-	case len(i.Owners) == 0:
-		if owner == "" {
-			switch s.JSMPlan {
-			case "standard", "premium", "enterprise":
-				return "", ""
-			default:
-				return "", "A teamless schedule needs an owner on Free or an unknown plan. Choose --schedule-owners " + id + "=TEAM."
-			}
+	case len(teams) == 0:
+		return choice, ""
+	case len(teams) == 1 && choice == "":
+		if validID(teams[0].ID) {
+			return teams[0].ID, ""
 		}
-	case len(i.Owners) == 1 && owner == "":
-		owner = i.Owners[0].ID
-	case !slices.Contains(i.Owners, reference{owner}):
+		return "", "Refresh the PagerDuty read to establish ownership."
+	case choice == "" || !slices.Contains(teams, reference{choice}):
 		return "", "Choose one of the listed PagerDuty teams with --schedule-owners " + id + "=TEAM."
+	}
+	return choice, ""
+}
+
+func (s Step) owner(id string, i inventory, earlier map[string]review.Item) (string, string) {
+	owner, reason := sourceOwner(id, i.Owners, s.Owners[id])
+	if reason != "" {
+		return "", reason
+	}
+	if owner == "" {
+		switch s.JSMPlan {
+		case "standard", "premium", "enterprise":
+			return "", ""
+		default:
+			return "", "A teamless schedule needs an owner on Free or an unknown plan. Choose --schedule-owners " + id + "=TEAM."
+		}
 	}
 	key := "teams/" + owner
 	if earlier[key+"/operations"].Action == review.Create {
@@ -129,6 +143,9 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 		}
 		if reason != "" {
 			it.Summary = "Cannot stage " + i.Name + " disabled in JSM."
+			if s.Cutover != "" {
+				it.Summary = "Cannot " + s.Cutover + " " + i.Name + " in JSM."
+			}
 			it.Action = review.Manual
 			if len(i.Policies) > 0 {
 				reason += " Dependent policies cannot use this schedule."
@@ -169,6 +186,9 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	if p.ShiftBased && len(p.Rotations) == 0 && !linked {
 		return nil, emptyShiftPlan, nil
 	}
+	if s.Cutover != "" && !linked {
+		return nil, "Stage this schedule disabled and refresh JSM before verifying it for activation.", nil
+	}
 	t, present := targets[parent.ID]
 	if linked && !present {
 		return nil, "The recorded schedule " + parent.ID + " is missing from this JSM read. Check access and refresh JSM. If it was deleted, use a separate workspace to stage it again.", nil
@@ -201,7 +221,7 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		}
 		it.Action = review.Skip
 		it.Summary = "JSM schedule " + parent.ID + " is already enabled. Leave it in place after cutover."
-		it.Details = append(it.Details, "Confirm live coverage before using this schedule in a policy.")
+		it.Details = append(it.Details, "The CLI compares timelines before activation. Compare the enabled schedule in JSM with PagerDuty before using it in a policy.")
 		return []review.Item{it}, "", nil
 	}
 	if owner != "" {
@@ -236,7 +256,11 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		return nil, "", err
 	}
 	it.Payload = payload
-	return d.children(in, it, p, t)
+	group, reason, err := d.children(in, it, p, t)
+	if s.Cutover == "" || err != nil || reason != "" {
+		return group, reason, err
+	}
+	return d.planTimeline(group, s.Cutover, parent, s.Owners[id])
 }
 
 func sameOwner(owners []reference, key string, earlier map[string]review.Item) bool {

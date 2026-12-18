@@ -67,7 +67,7 @@ var configKeys = []configKey{
 	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: users and teams are for review only)"},
 	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
 	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
-	{"schedules", "schedules", "stage verified schedules disabled in JSM (stage or review, default review)"},
+	{"schedules", "schedules", "review, stage disabled, verify staged timelines, or activate matching schedules (default review)"},
 	{"schedule_owners", "schedule-owners", "comma-separated SCHEDULE=TEAM pairs of PagerDuty IDs for shared or teamless schedules"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
 	{"cloud_id", "cloud-id", "cloudId of the site (overrides the workspace config)"},
@@ -128,9 +128,9 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 		return Config{}, errors.New("account-roles must be report or assign")
 	}
 	switch c.Schedules {
-	case "", "review", "stage":
+	case "", "review", "stage", "verify", "activate":
 	default:
-		return Config{}, errors.New("schedules must be review or stage")
+		return Config{}, errors.New("schedules must be review, stage, verify or activate")
 	}
 	switch c.Teams {
 	case "", "migrate", "review":

@@ -101,15 +101,9 @@ func (s Step) readShifts(ctx context.Context, path string, query url.Values, sou
 		return p
 	}
 	// These two endpoints take a time range, not offset/limit pagination.
-	if source.Custom == nil {
-		var response struct {
-			Shifts []customShift `json:"custom_shifts"`
-		}
-		if err := s.PD.Get(ctx, path+"/custom_shifts", query, &response); err != nil {
-			p.Problem = "Could not read custom shifts. " + messages.Clean(err.Error())
-			return p
-		}
-		source.Custom = response.Shifts
+	if err := s.readCustomShifts(ctx, path, query, &source); err != nil {
+		p.Problem = "Could not read custom shifts. " + messages.Clean(err.Error())
+		return p
 	}
 	var response struct {
 		Overrides []shiftOverride `json:"overrides"`
@@ -122,6 +116,23 @@ func (s Step) readShifts(ctx context.Context, path string, query url.Values, sou
 		p.Problem = err.Error()
 	}
 	return p
+}
+
+func (s Step) readCustomShifts(ctx context.Context, path string, query url.Values, source *pdSchedule) error {
+	if source.Custom != nil {
+		return nil
+	}
+	var response struct {
+		Shifts []customShift `json:"custom_shifts"`
+	}
+	if err := s.PD.Get(ctx, path+"/custom_shifts", query, &response); err != nil {
+		return err
+	}
+	if response.Shifts == nil {
+		return fmt.Errorf("incomplete shift data: custom shifts were not returned")
+	}
+	source.Custom = response.Shifts
+	return nil
 }
 
 func (p *preview) convertShifts(source pdSchedule, overrides []shiftOverride, loc *time.Location) error {

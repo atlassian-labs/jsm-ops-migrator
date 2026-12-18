@@ -37,9 +37,15 @@ func expiredOverride() run.Outcome {
 
 func decode(it review.Item) (proposal, error) {
 	var p proposal
+	if it.PagerDuty != nil && it.PagerDuty.Type == timelineKind {
+		if json.Unmarshal(it.Payload, &p) != nil || !p.validCheck(it) {
+			return proposal{}, messages.ValidationFailed(errors.New("invalid schedule timeline check in plan"))
+		}
+		return p, nil
+	}
 	if (it.Action != review.Create && it.Action != review.Verify) || it.PagerDuty == nil ||
 		json.Unmarshal(it.Payload, &p) != nil || !validID(p.Source) || p.Name == "" || p.Zone == "" ||
-		(p.Rotation != nil && p.Override != nil) ||
+		p.Timeline != nil || (p.Rotation != nil && p.Override != nil) ||
 		(p.Finished != nil && (it.Action != review.Verify || p.Rotation != nil || p.Override != nil)) {
 		return proposal{}, messages.ValidationFailed(errors.New("invalid schedule item in plan"))
 	}
@@ -50,6 +56,9 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 	p, err := decode(it)
 	if err != nil {
 		return run.Outcome{}, err
+	}
+	if p.Timeline != nil {
+		return s.checkStagedTimeline(ctx, it, p, deps)
 	}
 	now := s.clock()
 	if p.Override != nil && !p.Override.End.After(now) {
@@ -238,6 +247,9 @@ func (s Step) Lookup(ctx context.Context, it review.Item, deps run.Results, befo
 	p, err := decode(it)
 	if err != nil {
 		return run.Lookup{}, err
+	}
+	if p.Timeline != nil {
+		return s.lookupActivation(ctx, it, p, deps)
 	}
 	now := s.clock()
 	if p.Override != nil && !p.Override.End.After(now) {

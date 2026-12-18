@@ -1,0 +1,274 @@
+package schedules
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+)
+
+const timelineKind = "schedule_timeline"
+
+// Earlier plans did not retain the operator’s explicit source-team choice.
+const timelineCheckVersion = 2
+
+// The approved plan identifies which staged rotations belong to each source.
+// Live responder intervals are read again on every verification or activation.
+type timelineCheck struct {
+	Version     int
+	OwnerChoice string `json:",omitempty"`
+	Rotations   map[string]checkedRotation
+	Expires     map[string]time.Time
+	Until       time.Time
+}
+
+type checkedRotation struct {
+	Source       string
+	Begins       time.Time
+	End          *time.Time `json:",omitempty"`
+	CycleSeconds int64
+	// Only a journaled suppression can explain extra base coverage.
+	Masked *rotation `json:",omitempty"`
+}
+
+func checkRotation(r *rotation, loc *time.Location) checkedRotation {
+	c := checkedRotation{Source: r.Layer, Begins: r.StartDate, End: r.EndDate}
+	if r.SuppressUntil != nil {
+		c.Masked = r
+		if r.SuppressUntil.After(c.Begins) {
+			c.Begins = *r.SuppressUntil
+		}
+	}
+	turns := len(r.Participants)
+	if cycle := r.turnCycle(loc); cycle != nil {
+		turns = (len(cycle) - 1) * (turns / gcd(turns, cycle[len(cycle)-1]))
+	}
+	// Three years exceeds the API horizon. Saturate before multiplying
+	// so an unrepresentably long cycle can only lead to manual review.
+	const limit int64 = 3 * 366 * 86400
+	c.CycleSeconds = limit
+	if seconds := int64(r.turnSeconds()); turns > 0 && seconds > 0 && seconds <= limit/int64(turns) {
+		duration := seconds * int64(turns)
+		if len(r.Restrictions.Windows) != 0 {
+			// Both the responder order and the wall-clock restriction must repeat.
+			period := r.Restrictions.periodSeconds()
+			factor := int64(period / gcd(period, int(duration)))
+			if duration > limit/factor {
+				return c
+			}
+			duration *= factor
+		}
+		c.CycleSeconds = duration
+	}
+	return c
+}
+
+func (c checkedRotation) cycleEnd(start time.Time, loc *time.Location) time.Time {
+	if c.Begins.After(start) {
+		start = c.Begins
+	}
+	// Cover the full elapsed cycle even if the target wall time falls in a
+	// spring-forward gap. If clocks turn back, allow enough additional time
+	// for the local handoffs and restrictions to complete their cycle too.
+	end := start.Add(time.Duration(c.CycleSeconds) * time.Second)
+	_, startOffset := start.In(loc).Zone()
+	_, endOffset := end.In(loc).Zone()
+	if endOffset < startOffset {
+		end = end.Add(time.Duration(startOffset-endOffset) * time.Second)
+	}
+	if c.End != nil && c.End.Before(end) {
+		return *c.End
+	}
+	return end
+}
+
+func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string) ([]review.Item, string, error) {
+	check := timelineCheck{Version: timelineCheckVersion, OwnerChoice: ownerChoice, Rotations: map[string]checkedRotation{}, Expires: map[string]time.Time{}, Until: d.Window.End}
+	deps := map[string]bool{}
+	loc, err := time.LoadLocation(d.Zone)
+	if err != nil {
+		return nil, "The schedule time zone is unavailable.", nil
+	}
+	for _, child := range group {
+		if child.Action != review.Verify || child.JSM == nil {
+			return nil, "Staging is incomplete. Resolve the schedule, rotations and overrides before cutover.", nil
+		}
+		deps[child.Key] = true
+		for _, dep := range child.DependsOn {
+			deps[dep] = true
+		}
+		part, err := decode(child)
+		if err != nil {
+			return nil, "", err
+		}
+		switch {
+		case part.Rotation != nil:
+			check.Rotations[child.JSM.ID] = checkRotation(part.Rotation, loc)
+		case part.Finished != nil:
+			check.Rotations[child.JSM.ID] = checkedRotation{}
+		case part.Override != nil:
+			check.Expires[child.Key] = part.Override.End
+			if part.Override.End.After(check.Until) {
+				check.Until = part.Override.End
+			}
+		}
+	}
+	action := review.Verify
+	summary := "Compare the staged base and final timelines with PagerDuty for " + d.Name
+	if mode == "activate" {
+		action = review.Update
+		summary = "Enable " + d.Name + " only if its live base and final timelines match PagerDuty"
+	}
+	key := scheduleKey(d.Source) + "/" + mode
+	body, err := json.Marshal(proposal{destination: d, Timeline: &check})
+	if err != nil {
+		return nil, "", err
+	}
+	group = append(group, review.Item{Key: key, Action: action, Summary: summary, DependsOn: slices.Sorted(maps.Keys(deps)), PagerDuty: sourceRef(key, timelineKind), JSM: &parent, Payload: body})
+	return group, "", nil
+}
+
+func (p proposal) validCheck(it review.Item) bool {
+	mode := "verify"
+	if it.Action == review.Update {
+		mode = "activate"
+	} else if it.Action != review.Verify {
+		return false
+	}
+	key := scheduleKey(p.Source) + "/" + mode
+	return validID(p.Source) && (p.Model == "v2" || p.Model == "v3") && p.Timeline != nil && p.Timeline.Rotations != nil &&
+		p.Rotation == nil && p.Override == nil && p.Finished == nil && p.Name != "" && p.Zone != "" && !p.Timeline.Until.Before(p.Window.End) && p.Window.Start.Before(p.Window.End) &&
+		it.Key == key && *it.PagerDuty == *sourceRef(key, timelineKind) && it.JSM != nil && it.JSM.Type == staged && validID(it.JSM.ID)
+}
+
+// Approvals and child receipts must still be usable on resume. An expired
+// override may legitimately finish without returning an alias.
+func (p proposal) checkInputs(it review.Item, deps run.Results, now time.Time) (map[string]string, string) {
+	accounts := map[string]string{}
+	for _, key := range it.DependsOn {
+		d := deps[key]
+		if d.State != review.Done || d.JSM == nil {
+			if end, ok := p.Timeline.Expires[key]; ok && !end.After(now) && d.State == review.Done {
+				continue
+			}
+			return nil, fmt.Sprintf("Required result %s is unavailable. Verify its staging or mapping and plan again.", key)
+		}
+		if user, ok := strings.CutPrefix(key, "users/"); ok {
+			if d.JSM.Type != "user" || d.JSM.ID == "" || !validID(user) {
+				return nil, fmt.Sprintf("The verified mapping for %s is missing or invalid. Review the user mapping and plan again.", key)
+			}
+			if previous := accounts[d.JSM.ID]; previous != "" && previous != user {
+				return nil, fmt.Sprintf("%s and %s map to the same JSM account. Review both user mappings and plan again.", userKey(previous), key)
+			}
+			accounts[d.JSM.ID] = user
+		}
+	}
+	parentKey := scheduleKey(p.Source)
+	if parent := deps[parentKey].JSM; parent == nil || *parent != *it.JSM {
+		return nil, fmt.Sprintf("The staged schedule receipt for %s changed. Refresh JSM and plan again.", parentKey)
+	}
+	if p.OwnerKey != "" {
+		if owner := deps[p.OwnerKey].JSM; owner == nil || owner.Type != "team" || !validID(owner.ID) {
+			return nil, fmt.Sprintf("The owner receipt for %s is invalid. Verify the team mapping and plan again.", p.OwnerKey)
+		}
+	}
+	return accounts, ""
+}
+
+func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposal, deps run.Results) (run.Outcome, error) {
+	if p.Timeline.Version != timelineCheckVersion {
+		return declined("The saved plan uses an older timeline check. Refresh both sides and plan again before cutover."), nil
+	}
+	now := s.clock()
+	accounts, reason := p.checkInputs(it, deps, now)
+	if reason != "" {
+		return declined("Cutover blocked: " + reason), nil
+	}
+	path, err := s.parent(ctx, p, deps)
+	if err != nil {
+		return cutoverReadError(it, fmt.Errorf("cannot read staged schedule: %w", err))
+	}
+	if path == "" {
+		return declined(parentChanged), nil
+	}
+	loc, err := time.LoadLocation(p.Zone)
+	if err != nil {
+		return declined("Cutover blocked: unknown schedule time zone."), nil
+	}
+	verified, err := s.verifyTimelines(ctx, path, p, accounts, now, loc)
+	if err != nil {
+		var diff *timelineDifference
+		if errors.As(err, &diff) {
+			return declined("Cutover blocked: " + diff.Error()), nil
+		}
+		return cutoverReadError(it, err)
+	}
+	out := run.Outcome{JSM: it.JSM, Messages: []messages.Message{{Class: messages.Information, Code: "schedule_timelines_match", Text: "Base and final on-call coverage match PagerDuty from " + stamp(verified.Start) + " to " + stamp(verified.End) + " (end exclusive)."}}}
+	for _, r := range p.Timeline.Rotations {
+		if r.Masked != nil && r.Masked.SuppressUntil.After(verified.Start) {
+			out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: "schedule_base_suppression", Text: "The base comparison accounted for journaled no-one overrides before their rotations become effective. Final coverage was checked as returned by JSM."})
+			break
+		}
+	}
+	if it.Action == review.Update {
+		path, err = s.parent(ctx, p, deps)
+		if err != nil {
+			return cutoverReadError(it, fmt.Errorf("cannot recheck staged schedule: %w", err))
+		}
+		if path == "" {
+			return declined(parentChanged), nil
+		}
+		if !verified.lastShiftEnd.IsZero() && !s.clock().Before(verified.lastShiftEnd) {
+			return declined("Cutover blocked: No active or upcoming shifts remain in the verified window. Refresh PagerDuty and plan again."), nil
+		}
+		var updated scheduleBody
+		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPatch, Path: path, Body: map[string]bool{"enabled": true}}, &updated)
+		if err == nil && (updated.ID != it.JSM.ID || updated.Enabled == nil || !*updated.Enabled) {
+			err = fmt.Errorf("JSM did not confirm enabling the staged schedule: %w", httperr.ErrUnknownOutcome)
+		}
+		out.Status, out.RequestID = res.Status, res.RequestID
+		return out, err
+	}
+	return out, nil
+}
+
+// Verify reads can be resumed. In activate mode the journal must know that the
+// failure happened before the write, so it never looks up an unsent update.
+func cutoverReadError(it review.Item, err error) (run.Outcome, error) {
+	if it.Action == review.Update {
+		return declined(fmt.Sprintf("Cutover blocked for %s: %v. No enable request was sent. Refresh both sides and plan again.", it.Key, err)), nil
+	}
+	return run.Outcome{}, err
+}
+
+func (s Step) lookupActivation(ctx context.Context, it review.Item, p proposal, deps run.Results) (run.Lookup, error) {
+	if _, reason := p.checkInputs(it, deps, s.clock()); reason != "" {
+		return run.Lookup{Note: reason}, nil
+	}
+	var got scheduleBody
+	if err := s.Ops.Get(ctx, schedulesPath+"/"+it.JSM.ID, nil, &got); err != nil {
+		return run.Lookup{}, err
+	}
+	if got.Enabled == nil {
+		return ambiguous(), nil
+	}
+	enabled := *got.Enabled
+	got.Enabled = new(bool)
+	if got.ID != it.JSM.ID || !got.matches(p.body(deps), p.Window) {
+		return ambiguous(), nil
+	}
+	if enabled {
+		return run.Lookup{Outcome: run.LookupFound, JSM: it.JSM}, nil
+	}
+	return run.Lookup{Outcome: run.LookupNotFound}, nil
+}

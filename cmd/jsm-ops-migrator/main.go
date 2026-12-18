@@ -162,6 +162,10 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 	// migrated or the plan says why it cannot.
 	usersVerified := cfg.UserProvisioning != ""
 	migrateTeams := cfg.Teams == "migrate" || (cfg.Teams == "" && usersVerified)
+	cutover := ""
+	if cfg.Schedules == "verify" || cfg.Schedules == "activate" {
+		cutover = cfg.Schedules
+	}
 	operations := ops.New(h, cfg.CloudID)
 	return []engine.Step{
 		users.Step{
@@ -185,7 +189,7 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
 		},
 		schedules.Step{
-			PD: pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage",
+			PD: pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage", Cutover: cutover,
 			Owners: owners, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
 		},
 	}, nil

@@ -1,0 +1,51 @@
+{
+  "startDate": "2026-12-01T00:00:00Z",
+  "endDate": "2027-01-01T00:00:00Z",
+  "_expands": [
+    "base",
+    "override",
+    "forwarding"
+  ],
+  "baseTimeline": {
+    "rotations": [
+      {
+        "id": "rotation-A",
+        "name": "Early",
+        "order": 1,
+        "deleted": false,
+        "periods": [
+          {
+            "startDate": "2026-12-14T09:00:00Z",
+            "endDate": "2027-01-01T00:00:00Z",
+            "type": "base",
+            "responder": {
+              "type": "user",
+              "id": "account-A"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "finalTimeline": {
+    "rotations": [
+      {
+        "id": "rotation-A",
+        "name": "Early",
+        "order": 1,
+        "deleted": false,
+        "periods": [
+          {
+            "startDate": "2026-12-17T12:49:00.743Z",
+            "endDate": "2027-01-01T00:00:00Z",
+            "type": "base",
+            "responder": {
+              "type": "user",
+              "id": "account-A"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

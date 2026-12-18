@@ -18,7 +18,7 @@ The converter supports rotating members on daily, weekly and hourly patterns tha
 
 Monthly events, all-members-on-call assignments, exception dates (`EXDATE` or `RDATE`) and changes in the time difference between the event and schedule zones require manual review. An override that spans several shifts is split at the affected member’s on-call boundaries. For example, a whole-day override on a 09:00–17:00 shift covers only those eight hours. If splitting would require coverage beyond the preview, or two assignments overlap within a source rotation, the schedule requires manual review.
 
-When verification fails, the report shows the missing input, unsupported restriction or first differing interval and responders. A render-only failure is reported alongside the schedule's inventory. A successful simulation covers the dates shown in the report. Checking a created schedule against JSM's live timeline is a separate cutover step.
+When verification fails, the report shows the missing input, unsupported restriction or first differing interval and responders. A render-only failure is reported alongside the schedule's inventory. A successful simulation covers the dates shown in the report. After staging, use a verification plan to compare JSM's live timeline with PagerDuty.
 
 A PagerDuty owner ID refers to the source team reviewed by the Teams step. A team that gains Operations during apply can acquire a default schedule after the inventory was taken. Refresh JSM to see it. An inventory row does not establish a destination schedule for an escalation policy.
 
@@ -45,8 +45,22 @@ Use `plan --only jsm --schedules stage` with the same provisioning and ownership
 
 Refresh both sides after canceling a PagerDuty override. If its recorded JSM alias still has time remaining, review it in JSM before proceeding. An enabled schedule with a missing or changed unexpired alias also requires review. Ended rotations that remain in JSM count toward the schedule’s rotation and participant limits.
 
-Keep the schedule disabled until you have verified the live timeline. A `staged_schedule` mapping records the destination for recovery. It does not authorize cutover or make the schedule available to escalation policies. This command leaves default replacement and rollback to the operator. If you need to undo staging, use the run record to identify the created objects, check for team and escalation references, and remove only the staged objects after resolving those references.
+A `staged_schedule` mapping records the destination for recovery. The operator reviews schedule activation separately from escalation policy changes. This command leaves default replacement and rollback to the operator. If you need to undo staging, use the run record to identify the created objects, check for team and escalation references, and remove only the staged objects after resolving those references.
 
-After you enable a staged schedule, a new plan leaves it enabled and reports cutover when the recorded schedule, owner and child links still match the inventory. Verify live coverage separately. If a recorded schedule is missing, check your permissions and refresh JSM. Deleting a schedule leaves its recovery link in this workspace. To stage a replacement after confirming deletion, use a separate workspace.
+## Verify and activate staged schedules
+
+Create a fresh plan with the same provisioning and ownership choices used for staging. For example:
+
+```sh
+jsm-ops-migrator plan --user-provisioning scim --schedules verify --schedule-owners PS1=PT2
+```
+
+Review the plan, approve its mappings, and apply that version. The schedule step reads both systems, keeps the staged schedule disabled, and records the result in the run report. The plan includes the other migration domains too.
+
+The comparison starts when the first JSM timeline page is received and covers at least one local calendar year, the longest staged rotation cycle (or its remaining lifetime), and the reviewed override horizon. JSM serves whole calendar months. If the last required page ends more than 730 days ahead, review coverage manually. For v2 it compares base coverage by layer precedence and final coverage against PagerDuty’s rendered final schedule. For v3 it derives base coverage from events and custom shifts and compares final coverage against PagerDuty’s computed assignments for each source rotation or custom shift. JSM periods are checked at every handoff, including gaps and concurrent responders. A recorded no-one override used to delay a rotation’s effective start can explain extra base coverage on that rotation. The verifier checks the expected extra coverage and compares the final timeline exactly as returned.
+
+At cutover, use the same command with `--schedules activate`, inspect every proposed enable, approve the new plan, and apply it. Apply repeats the live check immediately before enabling each eligible schedule. It checks that the current PagerDuty teams still permit the approved owner and that the comparison covers each live rotation cycle. If a source edit extends the required window, refresh both sides and plan again. For a shift-based schedule with only finite events and custom shifts, apply checks the clock again immediately before enabling. If the last verified shift has ended, activation is blocked. Incomplete staging, unavailable evidence, and unexplained differences block that schedule. For a difference, the report identifies the affected layer, interval and responders. Resolve it and generate a fresh plan. Other schedules in the run are handled independently.
+
+The CLI compares timelines only while the staged schedule is disabled. After activation, compare the enabled schedule’s on-call timeline in JSM with PagerDuty before using it in a policy. A fresh plan recognizes the enabled schedule when its recorded ownership and child links still match. To undo activation, disable the schedule in JSM and check any policies that reference it. If a recorded schedule is missing, check your permissions and refresh JSM. Deleting a schedule leaves its recovery link in this workspace. To stage a replacement after confirming deletion, use a separate workspace.
 
 [Command reference](../commands.md) (`docs commands`) · [Review and approve user mappings](../review-user-mappings.md) (`docs review-user-mappings`)

@@ -27,6 +27,25 @@ func shiftJSON(t *testing.T, name string) json.RawMessage {
 }
 
 func TestStageConcurrentShiftsThroughJournal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   any
+		state  review.EntryState
+	}{
+		{"enabled", 200, map[string]any{"id": "S1", "enabled": true}, review.Done},
+		{"rejected", 400, nil, review.Failed},
+		{"response lost", 504, nil, review.Unknown},
+		{"still disabled", 200, map[string]any{"id": "S1", "enabled": false}, review.Unknown},
+		{"wrong schedule", 200, map[string]any{"id": "other", "enabled": true}, review.Unknown},
+		{"missing state", 200, map[string]any{"id": "S1"}, review.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) { stageConcurrentShifts(t, tc.status, tc.body, tc.state) })
+	}
+}
+
+func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryState) {
+	t.Helper()
 	ctx := t.Context()
 	src, site := pdfake.New(t, "test-key"), newSite(t)
 	src.List("/schedules", "schedules", nil)
@@ -215,9 +234,77 @@ func TestStageConcurrentShiftsThroughJournal(t *testing.T) {
 	if err != nil || result.Record.Counts().Done != len(v.Plan.Items) {
 		t.Fatalf("verify ended rotations: %v %+v", err, result.Record)
 	}
+	// Exercise cutover through the same plan approval and run journal as staging.
+	s.Cutover = "activate"
+	s.Stage = false
+	v = refresh()
+	if !slices.ContainsFunc(v.Plan.Items, func(it review.Item) bool { return it.Key == "schedules/P1/activate" && it.Action == review.Update }) {
+		t.Fatalf("missing activation: %+v", v.Plan.Items)
+	}
+	if _, err := engine.SaveMappingApproval(ctx, v, "admin", decisions); err != nil {
+		t.Fatal(err)
+	}
+	start := at("2027-01-01T00:00:00Z")
+	for i, n := range []int{6, 6, 1} {
+		end := start.AddDate(0, n, 0)
+		var periods []map[string]any
+		if i == 0 {
+			periods = []map[string]any{{"startDate": "2027-01-06T09:00:00Z", "endDate": "2027-01-06T17:00:00Z", "type": "base", "responder": responder{"user", "account-B"}}}
+		}
+		layer := map[string]any{"rotations": []any{map[string]any{"id": "J1", "periods": periods}, reference{"J2"}, reference{"J3"}}}
+		site.Fail("GET", path+"/S1/timeline", jsmfake.Fault{Status: 200, Body: map[string]any{"startDate": start, "endDate": end, "baseTimeline": layer, "finalTimeline": layer}})
+		start = end
+	}
+	site.Answer("PATCH", path+"/S1", status, ack)
+	result, err = engine.Apply(ctx, v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(result.Record.Entries, func(e review.Entry) bool { return e.Key == "schedules/P1/activate" })
+	if index < 0 {
+		t.Fatal("missing activation in run record")
+	}
+	entry := result.Record.Entries[index]
+	if entry.State != want {
+		t.Fatalf("activation: %+v", entry)
+	}
+	if want == review.Failed {
+		return
+	}
+	if want == review.Unknown {
+		if result.Info.State != review.Interrupted {
+			t.Fatal(result.Info)
+		}
+		// The receipt was inconclusive. The next read confirms the original update.
+		*parent.Enabled = true
+		site.Answer("GET", path+"/S1", 200, parent)
+		result, err = engine.Resume(ctx)
+		if err != nil || result.Info.State != review.Completed || result.Record.Counts().Done != len(v.Plan.Items) {
+			t.Fatalf("resume: %v %+v", err, result.Record)
+		}
+		var patches int
+		for _, req := range site.Requests() {
+			if req.Method == "PATCH" {
+				patches++
+			}
+		}
+		if patches != 1 {
+			t.Fatalf("activation sent %d times", patches)
+		}
+		return
+	}
+	if result.Record.Counts().Done != len(v.Plan.Items) {
+		t.Fatal(result.Record)
+	}
+	requests := site.Requests()
+	last := requests[len(requests)-1]
+	if last.Method != "PATCH" || last.Path != path+"/S1" {
+		t.Fatal(last)
+	}
 	*parent.Enabled = true
 	site.List("GET", path, "values", []any{parent})
-	if cut := refresh(); cut.Plan.Items[4].Action != review.Skip || !strings.Contains(cut.Plan.Items[4].Summary, "cutover") {
+	s.Cutover = "verify"
+	if cut := refresh(); cut.Plan.Items[4].Action != review.Skip || !strings.Contains(strings.Join(cut.Plan.Items[4].Details, " "), "before activation") {
 		t.Fatalf("cutover: %v", cut.Plan.Messages)
 	}
 	reopened := saved[2].(rotationBody)

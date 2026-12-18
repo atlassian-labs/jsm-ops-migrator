@@ -20,9 +20,11 @@ import (
 )
 
 type Step struct {
-	PD      *pd.Client
-	Ops     *ops.Client
-	Stage   bool
+	PD    *pd.Client
+	Ops   *ops.Client
+	Stage bool
+	// Cutover is set by an explicit verify or activate plan. Apply uses the reviewed item.
+	Cutover string
 	Owners  map[string]string
 	JSMPlan string
 	now     func() time.Time
@@ -215,7 +217,7 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 			plan.Items = append(plan.Items, item)
 		}
 	}
-	if s.Stage {
+	if s.Stage || s.Cutover != "" {
 		if err := s.stage(&plan, in, sources, targets); err != nil {
 			return plan, err
 		}
