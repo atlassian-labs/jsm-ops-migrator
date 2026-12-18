@@ -326,3 +326,25 @@ func TestReviewSaysWhenOnlyTheOrderChanged(t *testing.T) {
 		t.Errorf("the items: %+v", got.Items)
 	}
 }
+
+// A contact run has no step that writes escalations, so it does not ask the
+// site for its global escalations: a token that is enough for the contact
+// calls would fail a check that says nothing about them.
+func TestAContactRunDoesNotCheckGlobalEscalations(t *testing.T) {
+	s := loggedIn(t, &teamStep{})
+	s.contacts = &teamStep{}
+	const probe = "api global_escalations cloud-1"
+	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitOK {
+		t.Fatalf("plan: exit %d, %s", r.code, r.stderr)
+	}
+	if !slices.Contains(s.apis.Calls(), probe) {
+		t.Fatalf("a plan of the migration did not check them: %v", s.apis.Calls())
+	}
+	before := len(s.apis.Calls())
+	if r := s.run("plan", "--contacts", "--jsm-plan", "premium"); r.code != ExitOK {
+		t.Fatalf("plan --contacts: exit %d, %s", r.code, r.stderr)
+	}
+	if asked := s.apis.Calls()[before:]; slices.Contains(asked, probe) {
+		t.Errorf("the contact plan checked them: %v", asked)
+	}
+}

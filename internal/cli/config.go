@@ -47,6 +47,10 @@ type Config struct {
 	// JSMPlan is the site's JSM plan as the operator states it; no API
 	// reports it.
 	JSMPlan string `mapstructure:"jsm_plan" yaml:"jsm_plan,omitempty"`
+	// EscalationOwnerTeam is the Atlassian team that gets the escalation
+	// policies PagerDuty lists no team for, where the site cannot hold them
+	// as global escalations.
+	EscalationOwnerTeam string `mapstructure:"escalation_owner_team" yaml:"escalation_owner_team,omitempty"`
 	// AccountRoles says whether the plan proposes role assignments (assign)
 	// or only lists who needs a role (report, the default).
 	AccountRoles string `mapstructure:"account_roles" yaml:"account_roles,omitempty"`
@@ -75,6 +79,7 @@ var configKeys = []configKey{
 	{"pagerduty_subdomain", "pagerduty-subdomain", "PagerDuty subdomain (overrides the workspace config)"},
 	{"pagerduty_region", "pagerduty-region", "where the PagerDuty account is hosted: us or eu (overrides the workspace config; login finds it when not given)"},
 	{"jsm_plan", "jsm-plan", "the site's JSM plan: free, standard, premium or enterprise (overrides the workspace config)"},
+	{"escalation_owner_team", "escalation-owner-team", "ID of the Atlassian team that gets the escalation policies PagerDuty lists no team for, where they cannot be global escalations"},
 	{"account_roles", "account-roles", "what the plan does about account roles: report who needs the Admin role, or assign it (default: report)"},
 	{"service_owners", "service-owners", "comma-separated SERVICE=TEAM pairs of PagerDuty IDs: the owner team of each service that has several teams"},
 	{"exclude_services", "exclude-services", "comma-separated PagerDuty service IDs that are not migrated"},

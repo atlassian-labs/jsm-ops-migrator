@@ -166,6 +166,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	if !e.ContactPlan {
 		e.Settings.Services = serviceChoices(env.Config)
 		e.Settings.Schedules = &engine.ScheduleChoices{Mode: env.Config.Schedules, Owners: env.Config.ScheduleOwners}
+		e.Settings.Escalations = &engine.EscalationChoices{OwnerTeam: env.Config.EscalationOwnerTeam}
 	}
 	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])
@@ -278,9 +279,10 @@ func planChecks(checks []preflight.ID, contacts bool) []preflight.ID {
 	}
 	// Contact runs exercise admin-on-behalf access for each mapped account.
 	// They run no services step, so the check of its API has nothing to
-	// say about them and its two reads are not made.
+	// say about them and its two reads are not made. Nor do they run an
+	// escalations step, so the site is not asked for its global escalations.
 	return slices.DeleteFunc(slices.Clone(checks), func(id preflight.ID) bool {
-		return id == preflight.UserNotifications || id == preflight.Services
+		return id == preflight.UserNotifications || id == preflight.Services || id == preflight.GlobalEscalations
 	})
 }
 
