@@ -10,7 +10,9 @@ package jsm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
@@ -111,9 +113,12 @@ type probed struct {
 
 // HasAPI reports whether the site has one of the public APIs the steps need.
 // For services it makes the two reads above on site, and an error says which
-// one the API refused. The other two APIs are still being built and none is
-// public yet, so HasAPI makes no call for them and reports each as missing;
-// when one ships, its check goes here.
+// one the API refused. Global escalations are checked by listing one (GET
+// /v1/escalations): a site without the API answers 404, and a 402 is read
+// the same way. A JSM Free site can answer the list and refuse only the
+// create, so preflight asks the stated plan first. The user notifications
+// API is still being built and is not public yet, so HasAPI makes no call
+// for it and reports it as missing; when it ships, its check goes here.
 func (c *Client) HasAPI(ctx context.Context, cloudID, site string, api preflight.API) (bool, error) {
 	switch api {
 	case preflight.ServicesAPI:
@@ -134,8 +139,17 @@ func (c *Client) HasAPI(ctx context.Context, cloudID, site string, api preflight
 			}
 		}
 		return true, nil
-	case preflight.UserNotificationsAPI, preflight.GlobalEscalationsAPI:
+	case preflight.UserNotificationsAPI:
 		return false, nil
+	case preflight.GlobalEscalationsAPI:
+		// Only the status matters, so the smallest page is asked for and
+		// its shape is not read.
+		var page json.RawMessage
+		err := ops.New(c.h, cloudID).Get(ctx, "/v1/escalations", url.Values{"offset": {"0"}, "size": {"1"}}, &page)
+		if errors.Is(err, httperr.ErrNotFound) || errors.Is(err, httperr.ErrNotInPlan) {
+			return false, nil
+		}
+		return err == nil, err
 	}
 	return false, fmt.Errorf("jsm: %w: unknown API %q", httperr.ErrRefused, api)
 }

@@ -226,6 +226,8 @@ func (r *run) check(id ID) (Status, string) {
 		return r.clock()
 	case Services:
 		return r.services()
+	case GlobalEscalations:
+		return r.globalEscalations()
 	}
 	if api, ok := apiChecks[id]; ok {
 		return r.api(api)
@@ -462,6 +464,17 @@ func (r *run) services() (Status, string) {
 		return Warning, "JSM Free has no services: a plan made for it creates none and lists each PagerDuty service to create by hand"
 	}
 	return r.api(ServicesAPI)
+}
+
+// globalEscalations checks the API that creates an escalation no team owns.
+// A site on the free plan lists its global escalations and refuses only to
+// create one, so the list says nothing there and the stated plan decides
+// first.
+func (r *run) globalEscalations() (Status, string) {
+	if r.in.JSMPlan == "free" {
+		return Warning, "JSM Free has no global escalations: a plan made for it creates none"
+	}
+	return r.api(GlobalEscalationsAPI)
 }
 
 func (r *run) api(api API) (Status, string) {
