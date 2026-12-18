@@ -62,7 +62,11 @@ A site under `.jira-dev.com` is an Atlassian staging site, so its JSM
 Operations and Admin calls go to `api.stg.atlassian.com`.
 The contacts preview reads contacts and notification rules on behalf of each
 mapped user and reports any access failures. General preflight still reports
-the availability placeholders for user notifications and global escalations.
+the availability placeholder for user notifications. Its global escalations
+check lists the site's global escalations and reports the API as missing
+when the site answers 404 or 402. A JSM Free site can answer that list and
+still refuse to create a global escalation, so on a site stated as JSM Free
+the check makes no read and says that JSM Free has no global escalations.
 For services it makes the two reads the services step needs through the
 site's GraphQL API, and on a site stated as JSM Free it says that JSM Free
 has no services. A plan of the contacts runs no services step, so the check

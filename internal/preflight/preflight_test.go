@@ -335,6 +335,8 @@ func TestEachCheckResult(t *testing.T) {
 			preflight.GlobalEscalations, preflight.Warning, "not available on this site yet"},
 		{"services on a free site", func(_ *testkit.FakeAPIs, in *preflight.Input) { in.JSMPlan = "free" },
 			preflight.Services, preflight.Warning, "JSM Free has no services"},
+		{"global escalations on a free site", func(_ *testkit.FakeAPIs, in *preflight.Input) { in.JSMPlan = "free" },
+			preflight.GlobalEscalations, preflight.Warning, "JSM Free has no global escalations"},
 		{"services the site's plan does not include", func(f *testkit.FakeAPIs, _ *preflight.Input) {
 			f.APIErr = fmt.Errorf("graphql: ServicesProbe: %w", httperr.ErrNotInPlan)
 		}, preflight.Services, preflight.Warning, "if the site is on JSM Free, plan with --jsm-plan free"},
