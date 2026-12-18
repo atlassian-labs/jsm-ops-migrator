@@ -86,9 +86,10 @@ type Account struct {
 }
 
 // API names one of the public APIs a step needs and a site may not offer:
-// the ones that are still being built, and the one for services, which only
-// some API tokens may call. The steps that need one decide what to do when
-// a site does not have it.
+// the one that is still being built, the one for global escalations, which
+// not every site or plan has, and the one for services, which only some API
+// tokens may call. The steps that need one decide what to do when a site
+// does not have it.
 type API string
 
 const (
