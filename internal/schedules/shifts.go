@@ -105,17 +105,26 @@ func (s Step) readShifts(ctx context.Context, path string, query url.Values, sou
 		p.Problem = "Could not read custom shifts. " + messages.Clean(err.Error())
 		return p
 	}
-	var response struct {
-		Overrides []shiftOverride `json:"overrides"`
-	}
-	if err := s.PD.Get(ctx, path+"/overrides", query, &response); err != nil {
+	overrides, err := s.shiftOverrides(ctx, path, query)
+	if err != nil {
 		p.Problem = "Could not read shift overrides. " + messages.Clean(err.Error())
 		return p
 	}
-	if err := p.convertShifts(source, response.Overrides, loc); err != nil {
+	if err := p.convertShifts(source, overrides, loc); err != nil {
 		p.Problem = err.Error()
 	}
 	return p
+}
+
+func (s Step) shiftOverrides(ctx context.Context, path string, query url.Values) ([]shiftOverride, error) {
+	var response struct{ Overrides []shiftOverride }
+	if err := s.PD.Get(ctx, path+"/overrides", query, &response); err != nil {
+		return nil, err
+	}
+	if response.Overrides == nil {
+		return nil, fmt.Errorf("incomplete shift overrides")
+	}
+	return response.Overrides, nil
 }
 
 func (s Step) readCustomShifts(ctx context.Context, path string, query url.Values, source *pdSchedule) error {
@@ -140,15 +149,16 @@ func (p *preview) convertShifts(source pdSchedule, overrides []shiftOverride, lo
 		return fmt.Errorf("incomplete shift data, custom shifts, overrides or computed assignments")
 	}
 	// Publish the proposal only after all of its source shapes convert.
-	rotations, notes, err := p.shiftRotations(source, loc)
+	candidate := preview{Window: p.Window}
+	rotations, notes, err := candidate.shiftRotations(source, loc)
 	if err != nil {
 		return err
 	}
-	p.Rotations, p.Notes = rotations, notes
+	p.Rotations, p.Notes, p.Timing = rotations, notes, candidate.Timing
 	return p.verifyShifts(source.Final.Assignments, overrides, loc)
 }
 
-func (p preview) shiftRotations(source pdSchedule, loc *time.Location) ([]rotation, []string, error) {
+func (p *preview) shiftRotations(source pdSchedule, loc *time.Location) ([]rotation, []string, error) {
 	var rotations []rotation
 	var notes []string
 	// Source IDs keep the journal keys stable when past events disappear.
@@ -175,7 +185,7 @@ func (p preview) shiftRotations(source pdSchedule, loc *time.Location) ([]rotati
 			if !event.Until.IsZero() && !event.Until.After(p.Window.Start) {
 				continue
 			}
-			r, err := event.rotation(p.Window, loc)
+			r, err := event.propose(p.Window, loc, "rotation/"+group.ID, &p.Timing, &notes)
 			if err != nil {
 				return nil, nil, fmt.Errorf("rotation %s event %s: %w", group.ID, event.ID, err)
 			}
@@ -204,9 +214,16 @@ func (p preview) shiftRotations(source pdSchedule, loc *time.Location) ([]rotati
 		if err != nil {
 			return nil, nil, fmt.Errorf("custom shift %s: %w", c.ID, err)
 		}
-		if !c.Start.Equal(roundDate(c.Start)) || !c.End.Equal(roundDate(c.End)) {
-			return nil, nil, fmt.Errorf("custom shift %s is off the JSM half-hour grid", c.ID)
+		a, b := roundDate(c.Start), roundDate(c.End)
+		if !a.Before(b) {
+			return nil, nil, fmt.Errorf("custom shift %s rounds to an empty interval: %s–%s to %s–%s", c.ID, stamp(c.Start), stamp(c.End), stamp(a), stamp(b))
 		}
+		if !a.Equal(c.Start) || !b.Equal(c.End) {
+			notes = append(notes, fmt.Sprintf("Custom shift %s: rounded %s–%s to %s–%s.", c.ID, stamp(c.Start), stamp(c.End), stamp(a), stamp(b)))
+			p.Timing.add(timingChange{Source: key, Edge: "start", From: c.Start.UTC(), To: a})
+			p.Timing.add(timingChange{Source: key, Edge: "end", From: c.End.UTC(), To: b})
+		}
+		c.Start, c.End = a, b
 		rotations = append(rotations, rotation{Name: "Custom shift " + c.ID, Layer: key, SourceKey: key, Type: "daily", Length: 1, StartDate: c.Start, EndDate: &c.End, Participants: []string{user}})
 	}
 	participants := 0

@@ -23,6 +23,9 @@ type liveCase struct {
 func TestCutoverComparesBothLiveLayersBeforeActivation(t *testing.T) {
 	for _, tc := range []liveCase{
 		{"verify", "v2", "", ""}, {"activate", "v2", "", ""}, {"verify", "v3", "", ""}, {"activate", "v3", "", ""},
+		{"activate", "v2", "reviewed rounding", ""},
+		{"activate", "v2", "reviewed rounding with other drift", "Final timeline differs"},
+		{"activate", "v2", "unreviewed rounding", "unreviewed time change"},
 		{"activate", "v2", "lower layer leaks", "Base timeline differs"},
 		{"activate", "v2", "longer live layer cycle", "rotation cycle"},
 		{"activate", "v2", "explicit team still eligible", ""},
@@ -124,7 +127,12 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		group = append(group, child)
 		deps[child.Key] = run.Result{State: review.Done, JSM: child.JSM}
 	}
-	plan, reason, err := d.planTimeline(group, tc.mode, parent, ownerChoice)
+	var timing timingChanges
+	if strings.HasPrefix(tc.fault, "reviewed rounding") {
+		start := at("2027-01-04T09:00:00Z")
+		timing = timingChanges{{Source: "R1", Edge: "start", From: start.Add(10 * time.Minute), To: start}}
+	}
+	plan, reason, err := d.planTimeline(group, tc.mode, parent, ownerChoice, timing)
 	if err != nil || reason != "" {
 		t.Fatal(reason, err)
 	}
@@ -178,6 +186,11 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		switch tc.fault {
 		case "explicit team still eligible", "implicit team now ambiguous":
 			source.Teams = []reference{{"extra"}, {"T"}}
+		case "reviewed rounding", "reviewed rounding with other drift", "unreviewed rounding":
+			later := hour(9).Add(10 * time.Minute)
+			source.Layers[0].Start = later
+			source.Layers[0].Entries[0].Start = later
+			source.Final.Entries[0].Start = later
 		case "source teams omitted":
 			source.Teams = nil
 		case "longer live layer cycle":
@@ -194,7 +207,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		if tc.fault == "unexpected expanded responder" {
 			late["flattenedResponders"] = []responder{{"user", "account-D"}}
 		}
-		if tc.fault == "short drift" {
+		if tc.fault == "short drift" || tc.fault == "reviewed rounding with other drift" {
 			late["startDate"] = hour(17).Add(time.Second)
 		}
 		final = []map[string]any{rot("J1", piece(9, 13, "A"), piece(13, 15, "B"), piece(15, 17, "A")), rot("J2", late)}
@@ -360,12 +373,16 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		if !strings.Contains(out.Messages[0].Text, stamp(observed)+" to "+stamp(end)) {
 			t.Fatal(out.Messages)
 		}
-		if q.Get("since") != stamp(observed.Truncate(time.Second)) || q.Get("until") != stamp(end.Add(time.Second-time.Nanosecond).Truncate(time.Second)) || q.Get("overflow") != "true" || q.Has("include[]") != (tc.model == "v3") {
+		renderEnd := end
+		if tc.model == "v2" {
+			renderEnd = end.Add(16 * time.Minute)
+		}
+		if q.Get("since") != stamp(observed.Truncate(time.Second)) || q.Get("until") != stamp(ceilSecond(renderEnd)) || q.Get("overflow") != "true" || q.Has("include[]") != (tc.model == "v3") {
 			t.Fatal(q)
 		}
 		if tc.model == "v2" {
 			reqs := pd.Requests()
-			if len(reqs) != 2 || reqs[1].Path != "/schedules/P1/overrides" || reqs[1].Query.Get("since") != q.Get("since") || reqs[1].Query.Get("until") != q.Get("until") || reqs[1].Query.Get("overflow") != "true" {
+			if len(reqs) != 2 || reqs[1].Path != "/schedules/P1/overrides" || reqs[1].Query.Get("since") != q.Get("since") || reqs[1].Query.Get("until") != stamp(ceilSecond(end)) || reqs[1].Query.Get("overflow") != "true" {
 				t.Fatal(reqs)
 			}
 		}
@@ -543,7 +560,7 @@ func TestCutoverRequiresStagingReceipts(t *testing.T) {
 	d := destination{Source: "P1", Zone: "Etc/UTC"}
 	for _, action := range []review.Action{review.Create, review.Manual} {
 		for _, mode := range []string{"verify", "activate"} {
-			items, why, err := d.planTimeline([]review.Item{{Action: action}}, mode, review.Ref{}, "")
+			items, why, err := d.planTimeline([]review.Item{{Action: action}}, mode, review.Ref{}, "", nil)
 			if err != nil || len(items) != 0 || !strings.Contains(why, "incomplete") {
 				t.Fatal(items, why, err)
 			}

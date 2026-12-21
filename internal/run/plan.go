@@ -88,6 +88,7 @@ type EscalationChoices struct {
 type ScheduleChoices struct {
 	Mode   string `json:"mode"`
 	Owners string `json:"owners"`
+	Widen  string `json:"widen,omitempty"`
 }
 
 // ServiceChoices are the four settings that hold the operator's choices

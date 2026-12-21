@@ -23,7 +23,7 @@ func TestTheCommandNamesTheFormatsOfItsStepsForTheMenu(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("account_roles@0,escalations@%d,schedules@19,services@0,teams@0,users@%d", escalations.Step{}.ReadVersion(), users.Step{}.ReadVersion())
+	want := fmt.Sprintf("account_roles@0,escalations@%d,schedules@20,services@0,teams@0,users@%d", escalations.Step{}.ReadVersion(), users.Step{}.ReadVersion())
 	if got := engine.ReadFormats(built); opts.StepFormats != got || got != want {
 		t.Errorf("the menu is told %q, the steps read as %q, want %q", opts.StepFormats, got, want)
 	}

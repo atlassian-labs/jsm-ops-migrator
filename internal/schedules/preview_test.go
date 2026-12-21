@@ -44,11 +44,11 @@ func TestRenderedJSONAcrossClockChange(t *testing.T) {
 		t.Fatal(p.Rotations[1])
 	}
 	reqs := source.Requests()
-	if len(reqs) != 2 || reqs[0].Query.Get("since") != stamp(now) || reqs[0].Query.Get("until") != "2028-03-12T12:40:00Z" {
+	if len(reqs) != 2 || reqs[0].Query.Get("since") != stamp(now) || reqs[0].Query.Get("until") != "2028-03-12T12:56:00Z" {
 		t.Fatal(reqs)
 	}
 	q := reqs[1].Query
-	if reqs[1].Path != "/schedules/P1/overrides" || len(q) != 3 || q.Get("since") != reqs[0].Query.Get("since") || q.Get("until") != reqs[0].Query.Get("until") || q.Get("overflow") != "true" {
+	if reqs[1].Path != "/schedules/P1/overrides" || len(q) != 3 || q.Get("since") != reqs[0].Query.Get("since") || q.Get("until") != "2028-03-12T12:40:00Z" || q.Get("overflow") != "true" {
 		t.Fatal(reqs[1])
 	}
 	lines := strings.Join(p.details(item.Zone), "\n")

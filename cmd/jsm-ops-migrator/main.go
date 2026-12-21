@@ -155,6 +155,10 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 		// be read, so the command ends as it does for that one.
 		return nil, messages.ValidationFailed(err)
 	}
+	widen, err := schedules.ParseWiden(cfg.WidenScheduleWindows)
+	if err != nil {
+		return nil, messages.ValidationFailed(err)
+	}
 	owners, err := schedules.ParseOwners(cfg.ScheduleOwners)
 	if err != nil {
 		return nil, messages.ValidationFailed(err)
@@ -214,7 +218,7 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 		},
 		schedules.Step{
 			PD: pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage", Cutover: cutover,
-			Owners: owners, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
+			Owners: owners, Widen: widen, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
 		},
 	}, nil
 }

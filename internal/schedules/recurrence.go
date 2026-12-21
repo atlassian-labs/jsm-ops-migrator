@@ -2,6 +2,7 @@ package schedules
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -81,7 +82,7 @@ func parseRecurrence(lines []string) (recurrence, error) {
 	return rule, nil
 }
 
-func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
+func (e shiftEvent) propose(w period, loc *time.Location, source string, changes *timingChanges, notes *[]string) (rotation, error) {
 	var r rotation
 	rule, err := parseRecurrence(e.Recurrence)
 	if err != nil {
@@ -99,7 +100,7 @@ func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
 	if anchor.IsZero() || !e.End.Date.After(anchor) || width <= 0 {
 		return r, fmt.Errorf("invalid shift duration")
 	}
-	r.StartDate = anchor.UTC()
+	r.StartDate = roundDate(anchor)
 	unit := rule.turn(&r, anchor.Weekday())
 	if rule.frequency == "WEEKLY" && rule.interval > 1 && r.Type == "daily" {
 		return r, fmt.Errorf("INTERVAL with selected weekdays needs manual review")
@@ -122,8 +123,8 @@ func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
 		if !r.EndDate.After(w.Start) {
 			return r, nil
 		}
-		if !r.EndDate.After(e.Since) || !r.EndDate.Equal(roundDate(*r.EndDate)) {
-			return r, fmt.Errorf("invalid effective end or end off the JSM half-hour grid")
+		if !r.EndDate.After(e.Since) {
+			return r, fmt.Errorf("invalid effective end")
 		}
 	}
 	if e.Strategy.Type == "every_member_assignment_strategy" {
@@ -132,8 +133,8 @@ func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
 	if e.Strategy.Type != "rotating_member_assignment_strategy" || e.Strategy.Turns <= 0 || len(e.Strategy.Members) == 0 {
 		return r, fmt.Errorf("missing or unsupported assignment strategy")
 	}
-	if width > 7*24*time.Hour || width%slot != 0 || !anchor.Equal(roundDate(anchor)) {
-		return r, fmt.Errorf("invalid shift duration or hand-off off the JSM half-hour grid")
+	if width > 7*24*time.Hour {
+		return r, fmt.Errorf("shift duration exceeds one week")
 	}
 	if !anchor.Before(w.End) || !e.Since.Before(w.End) {
 		return r, fmt.Errorf("event starts beyond the verified window")
@@ -143,8 +144,107 @@ func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
 	}
 	// Preserve the phase relative to DTSTART even if the event becomes
 	// effective in the middle of a turn.
-	if e.Since.After(anchor) && e.Since.After(w.Start) {
-		r.SuppressUntil = &e.Since
+	effectiveStart := roundDate(e.Since)
+	if e.Since.After(anchor) && effectiveStart.After(w.Start) {
+		r.SuppressUntil = &effectiveStart
+	}
+	since := anchor
+	if e.Since.After(since) {
+		since = e.Since
+	}
+	label := source + " event " + e.ID
+	add := func(edge string, from, to time.Time, every time.Duration, widen bool) {
+		bound := time.Time{}
+		if r.EndDate != nil {
+			bound = r.EndDate.UTC()
+		}
+		begin := since.UTC()
+		// At the first opening and last closing the UTC date and local
+		// restriction both apply. The one-off rules below describe their intersection.
+		if every != 0 && edge == "start" && !since.After(anchor) {
+			begin = anchor.UTC().Add(time.Nanosecond)
+		}
+		if every != 0 && edge == "end" && !bound.IsZero() {
+			bound = bound.Add(-time.Nanosecond)
+		}
+		changes.add(timingChange{Source: source, Event: e.ID, Edge: edge, From: from, To: to, Every: every, Since: begin, Until: bound, Widen: widen})
+	}
+	wall := civil(anchor.In(loc))
+	localStart := roundDate(wall)
+	localEnd := roundDate(wall.Add(width))
+	fullTurn := width == unit*time.Duration(rule.interval) && (rule.days == [7]bool{} || r.Type == "weekly")
+	widen := rule.count != 1 && !fullTurn && localStart.Minute() == 0 && localEnd.Sub(localStart) == slot
+	if widen {
+		localEnd = localEnd.Add(slot)
+	}
+	if rule.count != 1 && !fullTurn && !localStart.Before(localEnd) {
+		return r, fmt.Errorf("event %s rounds to an empty window: %s to %s local", e.ID, clockRange(wall, wall.Add(width)), clockRange(localStart, localEnd))
+	}
+	if e.Since.After(anchor) && (e.Since.After(w.Start) || effectiveStart.After(w.Start)) && !e.Since.Equal(effectiveStart) {
+		add("start", e.Since.UTC(), effectiveStart, 0, false)
+		*notes = append(*notes, fmt.Sprintf("%s: changed effective start from %s to %s.", label, stamp(e.Since), stamp(effectiveStart)))
+	}
+	if !anchor.Equal(r.StartDate) || (!fullTurn && rule.count != 1 && !wall.Equal(localStart)) {
+		if !anchor.Equal(r.StartDate) {
+			*notes = append(*notes, fmt.Sprintf("%s: rounded handoff from %s to %s.", label, stamp(anchor), stamp(r.StartDate)))
+		}
+		if fullTurn && rule.count != 1 {
+			add("handoff", wall, wall.Add(r.StartDate.Sub(anchor)), unit*time.Duration(rule.interval), false)
+		} else {
+			first := r.StartDate
+			// A rounded UTC start can precede the opening of the local restriction.
+			if rule.count != 1 && !fullTurn {
+				if opens := anchor.Add(localStart.Sub(wall)); opens.After(first) {
+					first = opens.UTC()
+				}
+			}
+			add("start", anchor.UTC(), first, 0, false)
+		}
+	}
+	if rule.count != 1 && !fullTurn {
+		if !wall.Equal(localStart) || !wall.Add(width).Equal(roundDate(wall.Add(width))) {
+			*notes = append(*notes, fmt.Sprintf("%s: rounded window %s to %s local (%s).", label, clockRange(wall, wall.Add(width)), clockRange(localStart, roundDate(wall.Add(width))), loc))
+		}
+		if widen {
+			*notes = append(*notes, fmt.Sprintf("%s: widen same-hour window %s to %s local (%s).", label, clockRange(localStart, localEnd.Add(-slot)), clockRange(localStart, localEnd), loc))
+		}
+		every := unit * time.Duration(rule.interval)
+		offsets := []time.Duration{0}
+		if rule.days != [7]bool{} && r.Type != "weekly" {
+			every = 7 * 24 * time.Hour
+			offsets = rule.weekOffsets(anchor)
+		}
+		for _, offset := range offsets {
+			add("start", wall.Add(offset), localStart.Add(offset), every, false)
+			add("end", wall.Add(width+offset), localEnd.Add(offset), every, widen)
+		}
+	}
+	if r.EndDate != nil {
+		end := roundDate(*r.EndDate)
+		if widen && (e.Until.IsZero() || r.EndDate.Before(e.Until)) {
+			end = roundDate(r.EndDate.Add(slot))
+			if !e.Until.IsZero() && end.After(roundDate(e.Until)) {
+				end = roundDate(e.Until)
+			}
+		}
+		if !end.After(r.StartDate) || !end.After(effectiveStart) {
+			return r, fmt.Errorf("rounded event end %s does not follow its start", stamp(end))
+		}
+		if !end.Equal(*r.EndDate) {
+			*notes = append(*notes, fmt.Sprintf("%s: changed end from %s to %s.", label, stamp(*r.EndDate), stamp(end)))
+		}
+		closes := end
+		if rule.count != 1 && !fullTurn {
+			lastWall := civil(r.EndDate.In(loc))
+			if lastWall.Sub(wall.Add(width))%unit == 0 {
+				localClose := r.EndDate.Add(localEnd.Sub(wall.Add(width)))
+				if localClose.Before(closes) {
+					closes = localClose
+				}
+			}
+		}
+		add("end", r.EndDate.UTC(), closes.UTC(), 0, widen)
+		r.EndDate = &end
 	}
 	if rule.count == 1 {
 		// The explicit instants already bound one continuous assignment. A
@@ -159,7 +259,7 @@ func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
 	if !fixedDifference(zone, loc, anchor, w, r.EndDate) {
 		return r, fmt.Errorf("event and schedule time zones change their relative UTC offset")
 	}
-	stride, err := rule.restrict(&r, anchor, width, unit, loc)
+	stride, err := rule.restrict(&r, anchor, width, unit, localStart, localEnd.Sub(localStart))
 	if err != nil {
 		return r, err
 	}
@@ -185,6 +285,11 @@ func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
 				r.Participants = append(r.Participants, noOne)
 			}
 		}
+	}
+	// In a quarter-hour zone the UTC rotation handoff can fall inside the
+	// local restriction. Two distinct participants would split that shift.
+	if !fullTurn && civil(r.StartDate.In(loc)).After(localStart) && slices.ContainsFunc(r.Participants, func(id string) bool { return id != r.Participants[0] }) {
+		return r, fmt.Errorf("the rounded UTC handoff at %s falls after the %s local opening in %s; set up this rotation manually to preserve the responder change", stamp(r.StartDate), localStart.Format("15:04"), loc)
 	}
 	return r, nil
 }
@@ -238,7 +343,7 @@ func (rule *recurrence) turn(r *rotation, start time.Weekday) time.Duration {
 	return 24 * time.Hour
 }
 
-func (rule recurrence) restrict(r *rotation, anchor time.Time, width, unit time.Duration, loc *time.Location) (int, error) {
+func (rule recurrence) restrict(r *rotation, anchor time.Time, width, unit time.Duration, local time.Time, roundedWidth time.Duration) (int, error) {
 	if rule.interval > 1 && rule.days != [7]bool{} && r.Type == "daily" {
 		return 0, fmt.Errorf("INTERVAL with selected weekdays needs manual review")
 	}
@@ -252,35 +357,18 @@ func (rule recurrence) restrict(r *rotation, anchor time.Time, width, unit time.
 	} else if width > unit && rule.frequency != "HOURLY" {
 		return 0, fmt.Errorf("shift spans more than one restricted turn")
 	}
-	local := anchor.In(loc)
-	if local.Minute()%30 != 0 {
-		return 0, fmt.Errorf("restriction off the schedule's half-hour grid")
-	}
+
 	var mask week
-	// Work on the local calendar. Adding elapsed hours here would move
-	// restriction boundaries when the first week contains a clock change.
-	mark := func(start time.Time) {
-		for n := range int(width / slot) {
-			mask[(weekSlot(start)+n)%slotsPerWeek] = true
-		}
-	}
 	if rule.frequency == "HOURLY" {
 		if 24%rule.interval != 0 || width > time.Duration(rule.interval)*time.Hour {
 			return 0, fmt.Errorf("hourly pattern does not repeat on a daily grid")
 		}
-		r.Length = rule.interval
-		stride = 1
-		for h := range 7 * 24 / rule.interval {
-			delta := time.Duration(h*rule.interval) * time.Hour
-			if rule.days == [7]bool{} || rule.days[civil(anchor).Add(delta).Weekday()] {
-				mark(civil(local).Add(delta))
-			}
-		}
-	} else {
-		for d := range 7 {
-			if rule.days == [7]bool{} || rule.days[anchor.AddDate(0, 0, d).Weekday()] {
-				mark(civil(local).AddDate(0, 0, d))
-			}
+		r.Length, stride = rule.interval, 1
+	}
+	for _, offset := range rule.weekOffsets(anchor) {
+		start := local.Add(offset)
+		for n := range int(roundedWidth / slot) {
+			mask[(weekSlot(start)+n)%slotsPerWeek] = true
 		}
 	}
 	var all week
@@ -296,6 +384,21 @@ func (rule recurrence) restrict(r *rotation, anchor time.Time, width, unit time.
 	}
 	r.Restrictions = chunks[0]
 	return stride, nil
+}
+
+// Calendar offsets keep weekday restrictions fixed across DST.
+func (rule recurrence) weekOffsets(anchor time.Time) []time.Duration {
+	step := 24 * time.Hour
+	if rule.frequency == "HOURLY" {
+		step = time.Duration(rule.interval) * time.Hour
+	}
+	var offsets []time.Duration
+	for d := time.Duration(0); d < 7*24*time.Hour; d += step {
+		if rule.days == [7]bool{} || rule.days[civil(anchor).Add(d).Weekday()] {
+			offsets = append(offsets, d)
+		}
+	}
+	return offsets
 }
 
 // RFC 5545 uses the first occurrence of a repeated local time. time.Date

@@ -393,6 +393,9 @@ func (s *reviewSession) scheduleChoices() *engine.ScheduleChoices {
 	if s.env.flagged["schedules"] {
 		c.Mode = s.env.Config.Schedules
 	}
+	if s.env.flagged["widen_schedule_windows"] {
+		c.Widen = s.env.Config.WidenScheduleWindows
+	}
 	if s.env.flagged["schedule_owners"] {
 		c.Owners = s.env.Config.ScheduleOwners
 	}
@@ -439,7 +442,7 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 		args = append(args, choiceFlags(s.choices)...)
 	}
 	if c := s.scheduleChoices(); c != nil {
-		args = append(args, "--schedules="+c.Mode, "--schedule-owners="+c.Owners)
+		args = append(args, "--schedules="+c.Mode, "--schedule-owners="+c.Owners, "--widen-schedule-windows="+c.Widen)
 	}
 	if c := s.escalationChoices(); c != nil {
 		args = append(args, "--escalation-owner-team="+c.OwnerTeam)
