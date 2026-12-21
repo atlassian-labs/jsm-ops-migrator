@@ -373,10 +373,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		if !strings.Contains(out.Messages[0].Text, stamp(observed)+" to "+stamp(end)) {
 			t.Fatal(out.Messages)
 		}
-		renderEnd := end
-		if tc.model == "v2" {
-			renderEnd = end.Add(16 * time.Minute)
-		}
+		renderEnd := end.Add(16 * time.Minute)
 		if q.Get("since") != stamp(observed.Truncate(time.Second)) || q.Get("until") != stamp(ceilSecond(renderEnd)) || q.Get("overflow") != "true" || q.Has("include[]") != (tc.model == "v3") {
 			t.Fatal(q)
 		}

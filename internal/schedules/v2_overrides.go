@@ -44,7 +44,7 @@ func (s Step) readV2Preview(ctx context.Context, path string, query url.Values, 
 		// horizon can take precedence, even if the original record continues.
 		query.Set("until", stamp(ceilSecond(end)))
 		extended := period{window.Start, end}
-		full, err := s.renderSchedule(ctx, layerAPI, path, query, end)
+		full, err := s.scheduleDetail(ctx, path, renderQuery(query, end))
 		if err != nil {
 			return preview{Window: extended, Problem: "Re-reading PagerDuty through the override end: " + messages.Clean(err.Error())}
 		}

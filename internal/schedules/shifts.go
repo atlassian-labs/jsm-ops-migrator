@@ -185,20 +185,14 @@ func (p *preview) shiftRotations(source pdSchedule, loc *time.Location) ([]rotat
 			if !event.Until.IsZero() && !event.Until.After(p.Window.Start) {
 				continue
 			}
-			r, err := event.propose(p.Window, loc, "rotation/"+group.ID, &p.Timing, &notes)
+			parts, err := p.eventRotations(group.ID, event, loc, &notes)
 			if err != nil {
 				return nil, nil, fmt.Errorf("rotation %s event %s: %w", group.ID, event.ID, err)
 			}
-			if r.EndDate != nil && !r.EndDate.After(p.Window.Start) {
-				continue
+			rotations = append(rotations, parts...)
+			if len(rotations) > maxScheduleRotations {
+				return nil, nil, fmt.Errorf("conversion exceeds the JSM schedule limit of 500 rotations")
 			}
-			r.Layer = "rotation/" + group.ID
-			r.SourceKey = r.Layer + "/event/" + event.ID
-			r.Name = "Event " + event.ID + " (" + group.ID + ")"
-			if event.Start.Zone != loc.String() {
-				notes = append(notes, fmt.Sprintf("%s uses %s. Converted its windows to %s.", r.Name, event.Start.Zone, loc))
-			}
-			rotations = append(rotations, r)
 		}
 	}
 	for _, c := range source.Custom {

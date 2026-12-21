@@ -8,7 +8,7 @@ import (
 )
 
 func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
-	return e.propose(w, loc, "rotation/R1", new(timingChanges), new([]string))
+	return e.propose(w, loc, "rotation/R1", nil, new(timingChanges), new([]string))
 }
 
 func twoMembers(start, end, zone, rule string, turns int) shiftEvent {
@@ -130,10 +130,7 @@ func TestUnsupportedShiftsNeedReview(t *testing.T) {
 		reason string
 		change func(*shiftEvent)
 	}{
-		{"all-members-on-call", func(e *shiftEvent) { e.Strategy.Type = "every_member_assignment_strategy" }},
 		{"monthly", func(e *shiftEvent) { e.Recurrence = []string{"RRULE:FREQ=MONTHLY"} }},
-		{"EXDATE", func(e *shiftEvent) { e.Recurrence = append(e.Recurrence, "EXDATE:20270105T090000Z") }},
-		{"RDATE", func(e *shiftEvent) { e.Recurrence = append(e.Recurrence, "RDATE:20270105T180000Z") }},
 		{"relative UTC offset", func(e *shiftEvent) { e.Start.Zone, e.End.Zone = "America/New_York", "America/New_York" }},
 		{"time zone", func(e *shiftEvent) { e.Start.Zone = "Bad/Zone" }},
 		{"empty window", func(e *shiftEvent) { e.End.Date = e.Start.Date.Add(time.Minute) }},

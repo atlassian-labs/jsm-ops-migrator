@@ -34,6 +34,7 @@ type timelineCheck struct {
 }
 
 type checkedRotation struct {
+	MemberSource string `json:",omitempty"` // Receipt of a single all-members rotation copy.
 	Source       string
 	Begins       time.Time
 	End          *time.Time `json:",omitempty"`
@@ -44,6 +45,9 @@ type checkedRotation struct {
 
 func checkRotation(r *rotation, loc *time.Location) checkedRotation {
 	c := checkedRotation{Source: r.Layer, Begins: r.StartDate, End: r.EndDate}
+	if r.ConcurrentEvent != "" {
+		c.MemberSource = r.SourceKey
+	}
 	if r.SuppressUntil != nil {
 		c.Masked = r
 		if r.SuppressUntil.After(c.Begins) {

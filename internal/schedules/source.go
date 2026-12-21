@@ -184,7 +184,8 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	if api.label == "v3" {
 		query.Set("include[]", "final_schedule")
 	}
-	bounded, err := s.renderSchedule(ctx, api, path, query, window.End)
+	render := renderQuery(query, window.End)
+	bounded, err := s.scheduleDetail(ctx, path, render)
 	if err != nil {
 		if ctx.Err() != nil {
 			return item, ctx.Err()
@@ -201,8 +202,8 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	}
 	var p preview
 	if api.label == "v3" {
-		query.Del("include[]")
-		p = s.readShifts(ctx, path, query, bounded, window, loc)
+		render.Del("include[]")
+		p = s.readShifts(ctx, path, render, bounded, window, loc)
 	} else {
 		p = s.readV2Preview(ctx, path, query, bounded, window, &item, loc)
 	}
@@ -213,15 +214,13 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	return item, nil
 }
 
-// A responder whose v2 handoff rounds backward can enter the comparison
-// from beyond its right edge. Fetch that successor before projecting and
-// clipping the layers. Override reconciliation keeps its original horizon.
-func (s Step) renderSchedule(ctx context.Context, api scheduleAPI, path string, query url.Values, end time.Time) (pdSchedule, error) {
-	if api == layerAPI {
-		query = maps.Clone(query)
-		query.Set("until", stamp(ceilSecond(end.Add(16*time.Minute))))
-	}
-	return s.scheduleDetail(ctx, path, query)
+// A responder whose opening rounds backward can enter the comparison from
+// beyond its right edge. Read the source through the largest backward move,
+// including v3 overrides that could affect that opening, then clip to the plan.
+func renderQuery(query url.Values, end time.Time) url.Values {
+	render := maps.Clone(query)
+	render.Set("until", stamp(ceilSecond(end.Add(16*time.Minute))))
+	return render
 }
 
 func (s Step) scheduleDetail(ctx context.Context, path string, query url.Values) (pdSchedule, error) {

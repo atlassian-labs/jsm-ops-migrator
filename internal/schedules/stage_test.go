@@ -287,6 +287,46 @@ func TestScheduleAndRotationRecoveryRequiresAttribution(t *testing.T) {
 	}
 }
 
+func TestRotationReceiptWeekdayRestrictionOrder(t *testing.T) {
+	windows := func(days ...string) []clockWindow {
+		var result []clockWindow
+		for _, day := range days {
+			result = append(result, clockWindow{StartDay: day, EndDay: day, StartHour: 9, EndHour: 17})
+		}
+		return result
+	}
+	end := at("2026-12-31T09:00:00Z")
+	want := rotationBody{
+		Name: "Weekday rotation", Type: "daily", Length: 1, Start: at("2026-12-28T09:00:00Z"), End: &end,
+		Participants: []responder{{"user", "A"}, {"user", "B"}},
+		Restriction:  &timeRestriction{Type: "weekday-and-time-of-day", Weekly: windows("monday", "tuesday", "wednesday", "thursday", "friday")},
+	}
+	// The staging API returned these five windows in this order on create and readback.
+	got := want
+	got.ID = "R1"
+	got.Restriction = &timeRestriction{Type: want.Restriction.Type, Weekly: windows("thursday", "friday", "tuesday", "monday", "wednesday")}
+	if !got.matches(want) {
+		t.Error("rejected the same weekday windows in JSM readback order")
+	}
+	got.Participants = []responder{{"user", "B"}, {"user", "A"}}
+	if got.matches(want) {
+		t.Error("accepted a different participant order")
+	}
+	got.Participants = want.Participants
+	got.Restriction.Weekly[0].EndMin = 30
+	if got.matches(want) {
+		t.Error("accepted a changed restriction end")
+	}
+	got.Restriction.Weekly[0] = got.Restriction.Weekly[1]
+	if got.matches(want) {
+		t.Error("accepted a duplicate Friday in place of Thursday")
+	}
+	got.Restriction.Weekly = got.Restriction.Weekly[1:]
+	if got.matches(want) {
+		t.Error("accepted a missing weekday")
+	}
+}
+
 func TestOverrideIdentity(t *testing.T) {
 	now := at("2027-01-01T09:00:00Z")
 	want := overrideBody{Start: now.Add(time.Hour), End: now.Add(8 * time.Hour), Responder: responder{"user", "A"}}
