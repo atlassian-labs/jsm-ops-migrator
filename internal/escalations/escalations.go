@@ -35,6 +35,13 @@ const (
 	usersStep = "users"
 	userKind  = "user"
 
+	// The types of the objects the step's items and their links name. A
+	// PagerDuty team is linked to an Atlassian team under teamRef on both
+	// sides.
+	policyRef     = "escalation_policy"
+	escalationRef = "escalation"
+	teamRef       = "team"
+
 	// The kinds of object the step keeps of PagerDuty.
 	policyKind  = "policy"
 	serviceKind = "service"
