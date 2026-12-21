@@ -138,3 +138,23 @@ func (p payload) slot() string {
 func (t plannedTeam) hosts() bool {
 	return t.action == review.Create || t.action == review.Map
 }
+
+// destination is the team that gets the escalation of p, or empty for a
+// global one. A policy that follows its PagerDuty team goes to the team that
+// team's item created or links in this run, once the item that turns
+// Operations on for it, where the plan has one, is done. ok is false when
+// the run gave no such team.
+func (p payload) destination(deps run.Results) (team string, ok bool) {
+	if p.TeamOf == "" {
+		return p.Team, true
+	}
+	r := deps[teamItemKey(p.TeamOf)]
+	if r.State != review.Done || r.JSM == nil || r.JSM.Type != teamRef {
+		return "", false
+	}
+	if on, planned := deps[operationsKey(p.TeamOf)]; planned && on.State != review.Done {
+		return "", false
+	}
+	team = teamID(r.JSM.ID)
+	return team, segment(team)
+}

@@ -3,6 +3,7 @@ package escalations
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -57,6 +58,16 @@ func (l linked) Plan(context.Context, run.PlanInput) (run.Planned, error) {
 		})
 	}
 	return p, nil
+}
+
+var errNoCall = errors.New("a stand-in step makes no call")
+
+func (linked) Apply(context.Context, review.Item, run.Results) (run.Outcome, error) {
+	return run.Outcome{}, errNoCall
+}
+
+func (linked) Lookup(context.Context, review.Item, run.Results, *discover.Snapshot) (run.Lookup, error) {
+	return run.Lookup{}, errNoCall
 }
 
 // world is a PagerDuty account and an Atlassian site, with a step that
@@ -144,6 +155,16 @@ func (w *world) known(ids ...string) {
 	for _, id := range ids {
 		w.users.to[id] = "account-" + id
 	}
+}
+
+// accounts are the results of the users items in a run that verified every
+// user's account.
+func (w *world) accounts() run.Results {
+	out := run.Results{}
+	for id, account := range w.users.to {
+		out[userKey(id)] = run.Result{State: review.Done, JSM: &review.Ref{Type: userKind, ID: account}}
+	}
+	return out
 }
 
 // plan reads both sides and plans. The plan is checked as the engine checks
@@ -316,6 +337,55 @@ func uses(id, policyID string) map[string]any {
 // rule is an escalation rule that notifies targets for delay minutes.
 func rule(delay int, targets ...map[string]any) map[string]any {
 	return map[string]any{"escalation_delay_in_minutes": delay, "targets": rows(targets)}
+}
+
+// PagerDuty is sent the two lists the step reads, each as a GET, and nothing
+// else: the policies with the one include their strategies need, and the
+// services with none. Planning, a create and its lookup send it nothing.
+func TestPagerDutyIsOnlyRead(t *testing.T) {
+	w := newWorld(t)
+	w.known("U1")
+	var policies, services []map[string]any
+	for i := range 150 {
+		policies = append(policies, map[string]any{"id": fmt.Sprintf("P%03d", i), "name": "Policy", "num_loops": 0, "escalation_rules": []any{rule(30, user("U1"))}})
+		services = append(services, map[string]any{"id": fmt.Sprintf("S%03d", i), "escalation_policy": map[string]any{"id": fmt.Sprintf("P%03d", i)}})
+	}
+	w.policies(policies...)
+	w.services(services...)
+	p := w.plan()
+	if got := len(complete[policy](t, p.source, policyKind)) + len(complete[service](t, p.source, serviceKind)); got != 300 {
+		t.Fatalf("read %d policies and services", got)
+	}
+	it := p.item("P000")
+	w.site.Answer(http.MethodPost, w.escalationsPath(""), http.StatusCreated, map[string]any{"id": "E1"})
+	if out, err := w.step.Apply(t.Context(), it, w.accounts()); err != nil || out.JSM == nil {
+		t.Fatalf("the create: %+v, %v", out, err)
+	}
+	if found, err := w.step.Lookup(t.Context(), it, w.accounts(), p.target); err != nil || found.Outcome != run.LookupNotFound {
+		t.Fatalf("the lookup: %+v, %v", found, err)
+	}
+
+	requests := w.pd.Requests()
+	if len(requests) != 4 {
+		t.Errorf("%d requests, want two pages of each list", len(requests))
+	}
+	for _, r := range requests {
+		include := r.Query["include[]"]
+		switch {
+		case r.Method != http.MethodGet:
+			t.Errorf("%s %s", r.Method, r.Path)
+		case r.Path == "/escalation_policies":
+			if !slices.Equal(include, []string{"escalation_rule_assignment_strategies"}) {
+				t.Errorf("the policies were asked to include %v", include)
+			}
+		case r.Path == "/services":
+			if len(include) != 0 {
+				t.Errorf("the services were asked to include %v", include)
+			}
+		default:
+			t.Errorf("GET %s is not a list the step reads", r.Path)
+		}
+	}
 }
 
 // The strategy is read in every shape PagerDuty could give it. A value the
