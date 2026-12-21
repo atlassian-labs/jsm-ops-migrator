@@ -1,0 +1,53 @@
+# A policy with a PagerDuty team becomes an escalation of the Atlassian team the same run creates for that team.
+env HOME=$WORK/home
+env USERPROFILE=$WORK/home
+env JSM_OPS_MIGRATOR_TEST_APIS=healthy
+env JSM_OPS_MIGRATOR_PAGERDUTY_API_KEY=pd-canary-0123456789
+env JSM_OPS_MIGRATOR_ATLASSIAN_EMAIL=operator@example.com
+env JSM_OPS_MIGRATOR_ATLASSIAN_API_TOKEN=atl-canary-0123456789
+env JSM_OPS_MIGRATOR_ORG_API_KEY=org-canary-0123456789
+env JSM_OPS_MIGRATOR_JSM_PLAN=standard
+env TEST_TEAMS=planned
+env TEST_ESCALATIONS=planned
+env W=$WORK/home/jsm-ops-migrator/artifacts
+exec jsm-ops-migrator login --site acme --org-id org-1
+
+# A plan that verifies no user shows the policy in its team and writes nothing.
+exec jsm-ops-migrator plan
+grep '`escalations/EP4` manual: Review only, nothing is written[.] With a user provisioning policy: Create the escalation "Payments on-call" in the Atlassian team of the PagerDuty team "T1", with 1 rule[.]' $W/plans/v1/plan.md
+! grep 'team_not_migrated' $W/plans/v1/risk-queue.md
+
+# While the teams are held back, the policy has no team to go to.
+env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
+exec jsm-ops-migrator plan --teams review
+grep '`escalations/EP4` manual: Not migrated[.] The policy belongs to the PagerDuty team "T1", which this plan does not migrate[.] The item "teams/T1" says why[.]' $W/plans/v2/plan.md
+grep 'escalations/EP4/team_not_migrated' $W/plans/v2/risk-queue.md
+
+# With the teams, the escalation is created after its team has Operations.
+exec jsm-ops-migrator plan
+grep '`escalations/EP4` create: Create the escalation "Payments on-call" in the Atlassian team of the PagerDuty team "T1", with 1 rule[.]\n +After `teams/T1`, `teams/T1/operations`, `users/P2`[.]' $W/plans/v3/plan.md
+grep 'escalations_team_defaults_kept.*1 escalation goes to a team this plan turns Operations on for' $W/plans/v3/risk-queue.md
+! grep 'team_not_migrated' $W/plans/v3/risk-queue.md
+cp $W/plans/v3/mapping.csv reviewed.csv
+review-all reviewed.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --version 3 --csv reviewed.csv
+replace-text $W/plans/v3/acceptance-template.yaml 'reason: ""' 'reason: "agreed with the team leads"'
+
+# The escalation waits with its team for the invited user.
+env TEST_ACCESS_PHASE=invite
+! exec jsm-ops-migrator apply --version 3 --output json
+stdout '"state": "interrupted"'
+stdout 'invitation_pending'
+
+env TEST_ACCESS_PHASE=ready
+exec jsm-ops-migrator resume --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+stdout '"declined": 0'
+
+# The next plan finds the escalation in the team by the link the run made,
+# which only a create sent to that team's escalations gives.
+env TEST_TEAMS=created
+env TEST_ESCALATIONS=created
+exec jsm-ops-migrator plan
+grep '`escalations/EP4` map .*: Already migrated to the JSM escalation "esc-payments" by an earlier run' $W/plans/v4/plan.md

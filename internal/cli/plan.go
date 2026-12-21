@@ -166,6 +166,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	if !e.ContactPlan {
 		e.Settings.Services = serviceChoices(env.Config)
 		e.Settings.Schedules = &engine.ScheduleChoices{Mode: env.Config.Schedules, Owners: env.Config.ScheduleOwners}
+		e.Settings.Escalations = &engine.EscalationChoices{OwnerTeam: env.Config.EscalationOwnerTeam}
 	}
 	act := env.activity("Building the plan")
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])

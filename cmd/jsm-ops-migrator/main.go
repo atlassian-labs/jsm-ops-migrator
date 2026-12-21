@@ -17,6 +17,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/cli"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/contacts"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/escalations"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/admin"
@@ -125,8 +126,9 @@ func wire(opts *cli.Options, clients *commandHTTP) {
 
 // steps are the migration's steps, which make their calls through h. Their
 // names and the formats they read in need no client. Users come first: the
-// account roles step plans from the PagerDuty users that step reads, and the
-// teams step takes each member's account from the result of its users item.
+// account roles step plans from the PagerDuty users that step reads, the
+// teams step takes each member's account from the result of its users item,
+// and an escalation each target's.
 // Services come after the teams, whose links name each service's owner team.
 // A setting that holds the operator's choices and cannot be read is an error:
 // a typing mistake must not pass for a decision.
@@ -167,6 +169,23 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 		cutover = cfg.Schedules
 	}
 	operations := ops.New(h, cfg.CloudID)
+	teamsStep := teams.Step{
+		PD: pd.New(h), Teams: teamsapi.New(h, cfg.Site, cfg.OrgID, cfg.CloudID), Ops: operations,
+		Operator: func(ctx context.Context) (string, error) {
+			return jira.CurrentAccountID(ctx, h, cfg.CloudID, cfg.Site)
+		},
+		Migrate: migrateTeams, UsersVerified: usersVerified, Decisions: decisions,
+	}
+	// A policy goes to the team the plan gives its PagerDuty team, which
+	// only the teams step knows. A plan that verifies no users writes
+	// nothing, and shows each escalation as a plan that verifies them would
+	// make it: so there the escalations are planned from what the teams
+	// step does in such a plan, and not from the review it shows in this
+	// one.
+	teamsForEscalations := teamsStep
+	if !usersVerified {
+		teamsForEscalations.UsersVerified, teamsForEscalations.Migrate = true, cfg.Teams != "review"
+	}
 	return []engine.Step{
 		users.Step{
 			PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: operations,
@@ -174,12 +193,17 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			Provisioning: cfg.UserProvisioning, IncludeStakeholders: stakeholders,
 		},
 		accountroles.Step{Ops: operations, Assign: cfg.AssignAccountRoles(), UsersVerified: usersVerified},
-		teams.Step{
-			PD: pd.New(h), Teams: teamsapi.New(h, cfg.Site, cfg.OrgID, cfg.CloudID), Ops: operations,
-			Operator: func(ctx context.Context) (string, error) {
-				return jira.CurrentAccountID(ctx, h, cfg.CloudID, cfg.Site)
-			},
-			Migrate: migrateTeams, UsersVerified: usersVerified, Decisions: decisions,
+		teamsStep,
+		escalations.Step{
+			PD: pd.New(h), Ops: operations,
+			// A plan that reads PagerDuty alone runs no JSM plan check, so
+			// the setting can arrive as the operator typed it.
+			JSMPlan:   strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
+			OwnerTeam: cfg.EscalationOwnerTeam,
+			// Without a provisioning policy the users step verifies no
+			// account, so an escalation has none to notify.
+			UsersVerified: usersVerified,
+			Teams:         teamsForEscalations,
 		},
 		services.Step{
 			PD: pd.New(h), Graph: graphql.New(h, cfg.Site), CloudID: cfg.CloudID,

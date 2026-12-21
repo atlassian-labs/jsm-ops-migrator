@@ -12,6 +12,9 @@ var Users string
 //go:embed domains/teams.md
 var Teams string
 
+//go:embed domains/escalation-policies.md
+var EscalationPolicies string
+
 //go:embed domains/user-notifications.md
 var UserNotifications string
 
