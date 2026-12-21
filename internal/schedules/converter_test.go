@@ -39,7 +39,7 @@ func overlapFixture(swapped bool) (pdSchedule, period) {
 func TestOverlappingLayersMatchRenderedFinalInBothOrders(t *testing.T) {
 	for _, swapped := range []bool{false, true} {
 		s, w := overlapFixture(swapped)
-		p := s.convert(w)
+		p := s.convert(w, s.Overrides.Entries)
 		if p.Problem != "" {
 			t.Fatal(p.Problem)
 		}
@@ -62,7 +62,7 @@ func TestOverlappingLayersMatchRenderedFinalInBothOrders(t *testing.T) {
 	s, w := overlapFixture(false)
 	// Mimic a naive one-rotation-per-layer conversion: the extra person is
 	// visible at the first overlap even though the expected person is present.
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	p.Rotations[1].Restrictions = restrictions{}
 	final, _ := s.Final.timeline(w)
 	lanes := make([]timeline, 0, len(s.Layers))
@@ -81,11 +81,11 @@ func TestPrecedenceGuardDetectsOneSecondInGap(t *testing.T) {
 	s.Layers = s.Layers[:1]
 	s.Overrides = rendered{Entries: []entry{{w.Start.Add(time.Second), w.Start.Add(2 * time.Second), reference{"Pat"}}}}
 	s.Final = rendered{Entries: append(slices.Clone(s.Layers[0].Entries), s.Overrides.Entries...)}
-	if p := s.convert(w); p.Problem != "" {
+	if p := s.convert(w, s.Overrides.Entries); p.Problem != "" {
 		t.Fatal(p.Problem)
 	}
 	s.Final = s.Layers[0].rendered
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	if p.Problem != "PagerDuty layer replay differs from 2026-03-02T00:00:01Z to 2026-03-02T00:00:02Z: expected nobody, got Pat." || len(p.Rotations) != 0 {
 		t.Fatalf("%+v", p)
 	}
@@ -101,7 +101,7 @@ func TestBoundedHigherLayerDoesNotRestartLowerRotation(t *testing.T) {
 	s.Final.Entries[1].Start = start
 	s.Final.Entries[5].End = end
 	s.Final.Entries[6].Start = end
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	if p.Problem != "" || len(p.Rotations) != 4 {
 		t.Fatalf("%+v", p)
 	}
@@ -137,7 +137,7 @@ func TestTuesdayOnlyLayerCannotShortenMondayCoverage(t *testing.T) {
 		t.Run(rule.Type, func(t *testing.T) {
 			s := pdSchedule{Zone: "Etc/UTC", Layers: []layer{upper, lower}, Final: final, Overrides: rendered{Entries: []entry{}}}
 			s.Layers[0].Restrictions = []restriction{rule}
-			if p := s.convert(w); p.Problem != "" {
+			if p := s.convert(w, s.Overrides.Entries); p.Problem != "" {
 				t.Fatal(p.Problem)
 			}
 		})
@@ -184,17 +184,17 @@ func TestRoundingAndMissingEvidenceAreVisible(t *testing.T) {
 		s.Final.Entries[idx].Start = s.Final.Entries[idx].Start.Add(10 * time.Minute)
 		s.Final.Entries[idx-1].End = s.Final.Entries[idx].Start
 	}
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	if len(p.Notes) != 1 || !strings.Contains(p.Problem, "09:00:00Z to 2026-03-02T09:10:00Z: expected Sam, got Lee") {
 		t.Fatalf("%+v", p)
 	}
 	s.Overrides = rendered{}
-	if p := s.convert(w); !strings.Contains(p.Problem, "override layer") {
+	if p := s.convert(w, s.Overrides.Entries); !strings.Contains(p.Problem, "override layer") {
 		t.Fatal(p)
 	}
 	s.Overrides = rendered{Entries: []entry{}}
 	s.Layers[0].Entries = nil
-	if p := s.convert(w); !strings.Contains(p.Problem, "layer DAY") {
+	if p := s.convert(w, s.Overrides.Entries); !strings.Contains(p.Problem, "layer DAY") {
 		t.Fatal(p)
 	}
 }
@@ -204,7 +204,7 @@ func TestOverrideCannotHideAnIncorrectBase(t *testing.T) {
 	full := entry{w.Start, w.End, reference{"Pat"}}
 	s.Final, s.Overrides = rendered{Entries: []entry{full}}, rendered{Entries: []entry{full}}
 	s.Layers[0].Users[0].User.ID = "Kim"
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	if !strings.HasPrefix(p.Problem, "Converted base differs") || strings.Contains(p.Problem, "Converted final differs") {
 		t.Fatal(p.Problem)
 	}
@@ -216,7 +216,7 @@ func TestQuarterHourZoneRoundsTheUTCAnchor(t *testing.T) {
 	l := layer{reference: reference{"DAY"}, Start: a, Anchor: a, Turn: 3600, Users: []layerUser{{reference{"Lee"}}, {reference{"Kim"}}}, Restrictions: []restriction{},
 		rendered: rendered{Entries: []entry{{a, a.Add(time.Hour), reference{"Lee"}}, {a.Add(time.Hour), w.End, reference{"Kim"}}}}}
 	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{Entries: []entry{}}}
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	if len(p.Notes) != 2 || !strings.Contains(p.Problem, "04:00:00Z to 2026-03-02T04:15:00Z: expected Lee, got Kim") {
 		t.Fatalf("%+v", p)
 	}
@@ -231,7 +231,7 @@ func TestHistoricalAnchorExplainsRoundedDailyHandoff(t *testing.T) {
 		Users: []layerUser{{reference{"Lee"}}, {reference{"Kim"}}}, Restrictions: []restriction{},
 		rendered: rendered{Entries: []entry{{start, handoff, reference{"Lee"}}, {handoff, w.End, reference{"Kim"}}}}}
 	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{Entries: []entry{}}}
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	if !strings.Contains(p.Problem, "Converted final differs from 2026-03-03T03:00:00Z to 2026-03-03T03:15:00Z: expected Lee, got Kim.") {
 		t.Fatal(p.Problem)
 	}

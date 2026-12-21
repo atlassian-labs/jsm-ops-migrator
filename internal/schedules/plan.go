@@ -176,7 +176,10 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	if i.NameWithheld {
 		return nil, "The PagerDuty schedule name was redacted or reformatted for review. Rename the schedule in PagerDuty and refresh discovery before staging.", nil
 	}
-	if i.Partial || p == nil || p.Problem != "" || p.Window.End.IsZero() {
+	if p != nil && p.Problem != "" {
+		return nil, "Coverage is unverified. " + p.Problem, nil
+	}
+	if i.Partial || p == nil || p.Window.End.IsZero() {
 		return nil, "Coverage is unverified. Review the schedule preview and refresh discovery.", nil
 	}
 	if fold(i.Name) == "" || duplicate {

@@ -29,6 +29,16 @@ func TestCutoverComparesBothLiveLayersBeforeActivation(t *testing.T) {
 		{"activate", "v2", "implicit team now ambiguous", "owner"},
 		{"verify", "v2", "source teams omitted", "owner"},
 		{"activate", "v2", "short drift", "Final timeline differs"},
+		{"verify", "v2", "override read denied", "read error"},
+		{"activate", "v2", "override read denied", "No enable request was sent"},
+		{"activate", "v2", "override list incomplete", "incomplete v2 override list"},
+		{"activate", "v2", "override missing from list", "does not cover rendered responder"},
+		{"verify", "v2", "override missing from render", "do not cover the listed override"},
+		{"activate", "v2", "override absent from final", "PagerDuty layer replay differs"},
+		{"activate", "v2", "override ends at cutoff", ""},
+		{"activate", "v2", "override ends at fractional cutoff", ""},
+		{"activate", "v2", "override crosses cutoff", "beyond the verification window"},
+		{"activate", "v2", "override crosses fractional cutoff", "beyond the verification window"},
 		{"activate", "v2", "missing base", "omitted"},
 		{"activate", "v2", "unexpected expanded responder", "different expanded responders"},
 		{"activate", "v3", "scoped override suppresses peer", "Final timeline for rotation/R2 differs"},
@@ -54,6 +64,9 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	t.Helper()
 	pd, site := pdfake.New(t, "test-key"), newSite(t)
 	now := at("2027-01-03T00:00:00Z")
+	if strings.HasSuffix(tc.fault, "fractional cutoff") {
+		now = now.Add(-500 * time.Millisecond)
+	}
 	zone := "Etc/UTC"
 	if tc.model == "v2" {
 		zone = "America/New_York"
@@ -148,6 +161,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		return map[string]any{"id": id, "periods": entries}
 	}
 	var base, final []map[string]any
+	cutoff := int(at("2028-01-03T00:00:00Z").Sub(hour(0)) / time.Hour)
 	if tc.model == "v2" {
 		entryAt := func(a, b int, u string) entry { return entry{hour(a), hour(b), reference{u}} }
 		source := pdSchedule{ID: "P1", Type: "schedule", Zone: zone, Teams: []reference{}, Layers: []layer{
@@ -198,6 +212,34 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			}
 			final[0]["periods"] = append(final[0]["periods"].([]map[string]any), current(serverNow))
 		}
+		source.Overrides.Entries = []entry{entryAt(13, 15, "B")}
+		pd.Answer("/schedules/P1/overrides", map[string]any{"overrides": source.Overrides.Entries})
+		switch tc.fault {
+		case "override read denied":
+			pd.Fail("/schedules/P1/overrides", pdfake.Fault{Status: 403})
+		case "override list incomplete":
+			pd.Answer("/schedules/P1/overrides", map[string]any{"overrides": source.Overrides.Entries, "more": true})
+		case "override missing from list":
+			pd.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{}})
+		case "override missing from render":
+			source.Overrides.Entries = []entry{}
+		case "override absent from final":
+			source.Final.Entries[1].User = reference{"A"}
+		}
+		if strings.HasSuffix(tc.fault, "cutoff") {
+			// The rendered override stops at midnight for either request cutoff.
+			l := &source.Layers[0]
+			l.End = hour(cutoff + 4)
+			l.Entries = append(l.Entries, entryAt(cutoff-3, cutoff+4, "A"))
+			clipped := entryAt(cutoff-2, cutoff, "B")
+			source.Overrides.Entries = append(source.Overrides.Entries, clipped)
+			source.Final.Entries = append(source.Final.Entries, entryAt(cutoff-3, cutoff-2, "A"), clipped)
+			listed := clipped
+			if strings.Contains(tc.fault, "crosses") {
+				listed.End = hour(cutoff + 3)
+			}
+			pd.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{entryAt(13, 15, "B"), listed}})
+		}
 		pd.Answer("/schedules/P1", map[string]any{"schedule": source})
 	} else {
 		pd.Answer("/v3/schedules/P1", shiftJSON(t, "based"))
@@ -224,6 +266,10 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			}
 			f = b
 		}
+		if i == 2 && strings.HasSuffix(tc.fault, "cutoff") {
+			b = []map[string]any{rot("J1", piece(cutoff-3, cutoff+4, "A")), rot("J2")}
+			f = []map[string]any{rot("J1", piece(cutoff-3, cutoff-2, "A"), piece(cutoff-2, cutoff, "B"), piece(cutoff, cutoff+4, "A")), rot("J2")}
+		}
 		page := map[string]any{"startDate": month, "endDate": end, "baseTimeline": map[string]any{"rotations": b}, "finalTimeline": map[string]any{"rotations": f}}
 		if tc.fault == "incomplete last page" && i == 2 {
 			page["endDate"] = end.Add(-time.Hour)
@@ -247,6 +293,12 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		site.Fail("GET", target, jsmfake.Fault{Status: 200, Body: body}, jsmfake.Fault{Status: 403})
 	}
 	out, err := step.Apply(t.Context(), item, deps)
+	if strings.HasSuffix(tc.fault, "cutoff") {
+		reqs := pd.Requests()
+		if len(reqs) != 2 || reqs[1].Query.Get("until") != stamp(hour(cutoff)) {
+			t.Fatalf("expected midnight override cutoff, got %v", reqs)
+		}
+	}
 	if tc.wantDiff == "read error" {
 		if err == nil || out.Declined {
 			t.Fatal("verify must leave the failed read available for resume", out, err)
@@ -263,6 +315,12 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	}
 	if tc.wantDiff != "" && (len(out.Messages) == 0 || !strings.Contains(out.Messages[0].Text, tc.wantDiff)) {
 		t.Fatal(out.Messages)
+	}
+	switch tc.fault {
+	case "override missing from list", "override missing from render", "override absent from final":
+		if !strings.Contains(out.Messages[0].Text, "Run the check again") || !strings.Contains(out.Messages[0].Text, "refresh PagerDuty and plan again") {
+			t.Fatalf("missing recovery steps: %v", out.Messages)
+		}
 	}
 	if tc.fault == "gap after read" && !strings.Contains(out.Messages[0].Text, stamp(observed)+" to "+stamp(observed.Add(time.Millisecond))) {
 		t.Fatal(out.Messages)
@@ -304,6 +362,12 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		}
 		if q.Get("since") != stamp(observed.Truncate(time.Second)) || q.Get("until") != stamp(end.Add(time.Second-time.Nanosecond).Truncate(time.Second)) || q.Get("overflow") != "true" || q.Has("include[]") != (tc.model == "v3") {
 			t.Fatal(q)
+		}
+		if tc.model == "v2" {
+			reqs := pd.Requests()
+			if len(reqs) != 2 || reqs[1].Path != "/schedules/P1/overrides" || reqs[1].Query.Get("since") != q.Get("since") || reqs[1].Query.Get("until") != q.Get("until") || reqs[1].Query.Get("overflow") != "true" {
+				t.Fatal(reqs)
+			}
 		}
 	}
 }

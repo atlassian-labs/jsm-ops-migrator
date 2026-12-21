@@ -53,7 +53,7 @@ func TestOwnerDecisions(t *testing.T) {
 
 func TestPlannerRefusesUnsafeStages(t *testing.T) {
 	src, w := overlapFixture(true)
-	p := src.convert(w)
+	p := src.convert(w, src.Overrides.Entries)
 	if p.Problem != "" {
 		t.Fatal(p.Problem)
 	}
@@ -160,7 +160,7 @@ func TestOverrideKeepsHorizonOverflowAndCoversGap(t *testing.T) {
 	w := period{at("2027-01-01T00:00:00Z"), at("2028-01-01T00:00:00Z")}
 	o := entry{w.End.Add(-time.Hour), w.End.Add(3 * time.Hour), reference{"Pat"}}
 	source := pdSchedule{Zone: "Etc/UTC", Overrides: rendered{Entries: []entry{o}}, Final: rendered{Entries: []entry{o}}}
-	p := source.convert(w)
+	p := source.convert(w, source.Overrides.Entries)
 	if p.Problem != "" || len(p.Rotations) != 0 || len(p.Overrides) != 1 || p.Overrides[0] != o {
 		t.Fatalf("gap: %+v", p)
 	}
