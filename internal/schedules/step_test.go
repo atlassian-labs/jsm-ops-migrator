@@ -60,6 +60,7 @@ func TestWithheldNameAndUnusedOwners(t *testing.T) {
 	source.List("/v3/schedules", "schedules", nil)
 	src := pdSchedule{ID: "S", Type: "schedule", Name: "Support password=private-value", Zone: "Etc/UTC", Teams: []reference{}, Layers: []layer{}, Final: rendered{Entries: []entry{}}, Overrides: rendered{Entries: []entry{}}}
 	source.Answer("/schedules/S", map[string]any{"schedule": src})
+	source.Answer("/schedules/S/overrides", map[string]any{"overrides": []entry{}})
 	site.List("GET", site.OpsPath(schedulesPath), "values", nil)
 	s := Step{PD: source.Client(), Ops: ops.New(site.Client(), "cloud"), JSMPlan: "premium", Stage: true}
 	in := run.PlanInput{PagerDuty: read(t, s, review.PagerDuty), JSM: read(t, s, review.JSM)}
@@ -86,6 +87,7 @@ func TestInventoryPreservesPrecedenceAndKeepsSourceAndTargetDistinct(t *testing.
 	source.List("/schedules", "schedules", []any{reference{ID: "P1"}})
 	source.List("/v3/schedules", "schedules", []any{reference{ID: "P2"}})
 	source.Answer("/schedules/P1", pdDetail("P1", "schedule"))
+	source.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{}})
 	source.Answer("/v3/schedules/P2", pdDetail("P2", "schedule_v3"))
 	site.List(http.MethodGet, site.OpsPath("/v1/schedules"), "values", []any{
 		map[string]any{"id": "P1", "name": "Support", "teamId": "T1", "enabled": false, "timezone": "Etc/UTC", "rotations": []any{reference{ID: "R1"}}},
@@ -192,6 +194,7 @@ func TestPartialListRetainsEarlierPagesAndReadsTheOtherModel(t *testing.T) {
 	p.Fail("/schedules", pdfake.Fault{Status: 200, Body: map[string]any{"schedules": []any{reference{ID: "P1"}}, "limit": 1, "more": true}},
 		pdfake.Fault{Status: 403})
 	p.Answer("/schedules/P1", pdDetail("P1", "schedule"))
+	p.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{}})
 	p.List("/v3/schedules", "schedules", []any{reference{ID: "P2"}})
 	p.Answer("/v3/schedules/P2", pdDetail("P2", "schedule_v3"))
 	snap := read(t, Step{PD: p.Client()}, review.PagerDuty)
@@ -225,6 +228,7 @@ func TestInvalidReferencesPreserveOnlyTheVisibleSchedule(t *testing.T) {
 	detail := pdDetail("P1", "schedule")
 	detail["schedule"].(map[string]any)["teams"] = []reference{{ID: "invalid reference"}}
 	source.Answer("/schedules/P1", detail)
+	source.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{}})
 	site.List(http.MethodGet, site.OpsPath("/v1/schedules"), "values", []any{map[string]any{"id": "P1", "name": "Support", "rotations": []reference{{ID: "invalid reference"}}}})
 	for _, side := range []review.Side{review.PagerDuty, review.JSM} {
 		snap := read(t, step, side)

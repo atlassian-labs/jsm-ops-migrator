@@ -15,13 +15,21 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/pdfake"
 )
 
-func TestRenderedJSONAcrossClockChange(t *testing.T) {
+func serveSpringOverlap(t *testing.T, source *pdfake.Fake) {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/spring-overlap.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := pdfake.New(t, "test-key")
 	source.Answer("/schedules/P1", json.RawMessage(raw))
+	source.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{
+		{at("2027-03-14T15:30:00Z"), at("2027-03-14T16:30:00Z"), reference{"D"}},
+	}})
+}
+
+func TestRenderedJSONAcrossClockChange(t *testing.T) {
+	source := pdfake.New(t, "test-key")
+	serveSpringOverlap(t, source)
 	now := at("2027-03-12T13:40:00Z")
 	s := Step{PD: source.Client()}
 	item, err := s.readSchedule(t.Context(), scheduleAPI{"/schedules", "schedule", "v2"}, "P1", "America/New_York", now)
@@ -36,8 +44,12 @@ func TestRenderedJSONAcrossClockChange(t *testing.T) {
 		t.Fatal(p.Rotations[1])
 	}
 	reqs := source.Requests()
-	if len(reqs) != 1 || reqs[0].Query.Get("since") != stamp(now) || reqs[0].Query.Get("until") != "2028-03-12T12:40:00Z" {
+	if len(reqs) != 2 || reqs[0].Query.Get("since") != stamp(now) || reqs[0].Query.Get("until") != "2028-03-12T12:40:00Z" {
 		t.Fatal(reqs)
+	}
+	q := reqs[1].Query
+	if reqs[1].Path != "/schedules/P1/overrides" || len(q) != 3 || q.Get("since") != reqs[0].Query.Get("since") || q.Get("until") != reqs[0].Query.Get("until") || q.Get("overflow") != "true" {
+		t.Fatal(reqs[1])
 	}
 	lines := strings.Join(p.details(item.Zone), "\n")
 	for _, want := range []string{"modeled JSM rotations match PagerDuty", "Sunday 10:00–Sunday 12:00", "America/New_York local time", "UTC", "Ends 2027-03-16T04:00:00Z", "Whole-schedule override from 2027-03-14T15:30:00Z to 2027-03-14T16:30:00Z: D."} {
@@ -48,14 +60,10 @@ func TestRenderedJSONAcrossClockChange(t *testing.T) {
 }
 
 func TestNextDayUpdatesTheReportAndPreservesPlanIdentity(t *testing.T) {
-	raw, err := os.ReadFile("testdata/spring-overlap.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	src, site := pdfake.New(t, "test-key"), newSite(t)
 	src.List("/schedules", "schedules", []any{reference{ID: "P1"}})
 	src.List("/v3/schedules", "schedules", nil)
-	src.Answer("/schedules/P1", json.RawMessage(raw))
+	serveSpringOverlap(t, src)
 	site.List("GET", site.OpsPath("/v1/schedules"), "values", nil)
 	s := Step{PD: src.Client(), Ops: ops.New(site.Client(), "cloud")}
 	jsm := read(t, s, review.JSM)
@@ -128,7 +136,7 @@ func TestOmitExpiredLayersOverridesAndRoundingNotes(t *testing.T) {
 	s.Layers[0].End = w.Start.Add(-time.Hour)
 	s.Layers[1].Start = s.Layers[1].Start.Add(13 * time.Minute)
 	s.Final = s.Layers[1].rendered
-	p := s.convert(w)
+	p := s.convert(w, s.Overrides.Entries)
 	if p.Problem != "" || len(p.Notes) != 0 || len(p.Overrides) != 0 || len(p.Rotations) != 1 || p.Rotations[0].SuppressUntil != nil {
 		t.Fatalf("%+v", p)
 	}
@@ -137,7 +145,7 @@ func TestOmitExpiredLayersOverridesAndRoundingNotes(t *testing.T) {
 func TestOverlappingRenderedEntriesAreUnverified(t *testing.T) {
 	s, w := overlapFixture(false)
 	s.Final.Entries = append(s.Final.Entries, s.Final.Entries[0])
-	if p := s.convert(w); !strings.Contains(p.Problem, "overlap within one layer") {
+	if p := s.convert(w, s.Overrides.Entries); !strings.Contains(p.Problem, "overlap within one layer") {
 		t.Fatal(p)
 	}
 }

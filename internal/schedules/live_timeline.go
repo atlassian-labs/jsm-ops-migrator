@@ -24,21 +24,17 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 	api := layerAPI
 	// Read enclosing whole seconds from PagerDuty, then clip to the exact
 	// comparison interval, including subsecond assignments at either edge.
-	until := w.End.Truncate(time.Second)
-	if until.Before(w.End) {
-		until = until.Add(time.Second)
-	}
+	until := ceilSecond(w.End)
 	query := url.Values{"since": {stamp(w.Start.Truncate(time.Second))}, "until": {stamp(until)}, "overflow": {"true"}, "time_zone": {p.Zone}}
 	if p.Model == "v3" {
 		api = shiftAPI
 		query.Set("include[]", "final_schedule")
 	}
 	path := api.path + "/" + p.Source
-	var detail struct{ Schedule pdSchedule }
-	if err := s.PD.Get(ctx, path, query, &detail); err != nil {
+	src, err := s.scheduleDetail(ctx, path, query)
+	if err != nil {
 		return out, err
 	}
-	src := detail.Schedule
 	if _, err := src.inventory(p.Source, api); err != nil {
 		return out, err
 	}
@@ -76,7 +72,25 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		if err != nil {
 			return out, err
 		}
-		return coverageLayers{base: map[string]timeline{"": combine(w, lanes, false)}, final: map[string]timeline{"": final}}, nil
+		records, err := s.readV2Overrides(ctx, path, query)
+		if err != nil {
+			return out, err
+		}
+		const retry = " Run the check again. If it repeats, refresh PagerDuty and plan again."
+		// Discovery extends the plan through crossing overrides. A new tail
+		// beyond the requested whole second has no verified JSM handoff.
+		if crossing := lastCrossingOverride(w, records); crossing.End.After(until) {
+			return out, &timelineDifference{fmt.Sprintf("The PagerDuty override for %s ends at %s, beyond the verification window.%s", crossing.User.ID, stamp(crossing.End), retry)}
+		}
+		overrides, err := src.Overrides.reconcileOverrides(w, records)
+		if err != nil {
+			return out, &timelineDifference{"PagerDuty override layer: " + err.Error() + "." + retry}
+		}
+		base := combine(w, lanes, false)
+		if diff := difference("PagerDuty layer replay", w, final, combine(w, []timeline{overrides, base}, false)); diff != "" {
+			return out, &timelineDifference{diff + retry}
+		}
+		return coverageLayers{base: map[string]timeline{"": base}, final: map[string]timeline{"": final}}, nil
 	}
 	query.Del("include[]")
 	if err := s.readCustomShifts(ctx, path, query, &src); err != nil {
@@ -178,8 +192,27 @@ type timelineDifference struct{ reason string }
 
 func (d *timelineDifference) Error() string { return d.reason }
 
+const maxVerificationDuration = 730 * 24 * time.Hour
+
+func ceilSecond(t time.Time) time.Time {
+	at := t.Truncate(time.Second)
+	if at.Before(t) {
+		return at.Add(time.Second)
+	}
+	return at
+}
+
 func monthStart(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
+}
+
+// JSM serves complete calendar months, even for a partial last month.
+func withinVerificationLimit(start, end time.Time, loc *time.Location) bool {
+	pageEnd := monthStart(end.In(loc))
+	if pageEnd.Before(end) {
+		pageEnd = pageEnd.AddDate(0, 1, 0)
+	}
+	return !pageEnd.After(start.Add(maxVerificationDuration))
 }
 
 func (p proposal) verificationWindow(start time.Time, loc *time.Location) (period, error) {
@@ -198,11 +231,7 @@ func (p proposal) verificationWindow(start time.Time, loc *time.Location) (perio
 			end = until
 		}
 	}
-	pageEnd := monthStart(end.In(loc))
-	if pageEnd.Before(end) {
-		pageEnd = pageEnd.AddDate(0, 1, 0)
-	}
-	if pageEnd.After(start.Add(730 * 24 * time.Hour)) {
+	if !withinVerificationLimit(start, end, loc) {
 		return period{}, &timelineDifference{"The last required JSM timeline page ends more than 730 days ahead. Review coverage manually before activation."}
 	}
 	return period{start.UTC(), end.UTC()}, nil

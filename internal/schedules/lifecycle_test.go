@@ -69,6 +69,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			clock := func() time.Time { return now }
 			src, site := pdfake.New(t, "test-key"), newSite(t)
 			fixture := teamFixture()
+			src.Answer("/schedules/S/overrides", map[string]any{"overrides": fixture.Overrides.Entries})
 			change := fixture.Layers[0].End
 			src.List("/schedules", "schedules", []any{reference{"S"}})
 			src.List("/v3/schedules", "schedules", nil)
@@ -225,6 +226,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 				canceled.Overrides.Entries = []entry{}
 				canceled.Final.Entries = []entry{canceled.Layers[0].Entries[0], {change, canceled.Layers[1].Entries[0].End, reference{"B"}}}
 				src.Answer("/schedules/S", map[string]any{"schedule": canceled})
+				src.Answer("/schedules/S/overrides", map[string]any{"overrides": []entry{}})
 				expectManual(t, plan(), "no longer in the PagerDuty plan: whole")
 				site.List("GET", ovs, "values", []any{mask}) // Only an expired alias remains.
 				if got := plan(); got.Plan.Items[5].Action != review.Verify {
@@ -232,6 +234,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 				}
 			})
 			src.Answer("/schedules/S", map[string]any{"schedule": fixture})
+			src.Answer("/schedules/S/overrides", map[string]any{"overrides": fixture.Overrides.Entries})
 			site.List("GET", ovs, "values", []any{global})
 			t.Run("retained rotation counts toward capacity", func(t *testing.T) {
 				site.List("GET", rots, "values", saved[:1])

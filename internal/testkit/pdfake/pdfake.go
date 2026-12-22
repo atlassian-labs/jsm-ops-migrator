@@ -77,6 +77,7 @@ type Fault struct {
 
 type route struct {
 	answer any
+	with   func(url.Values) any
 	list   *list
 }
 
@@ -113,6 +114,14 @@ func (f *Fake) Answer(path string, body any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.routes[path] = route{answer: body}
+}
+
+// AnswerWith is for unpaged endpoints whose response depends on a query
+// window, such as a rendered schedule and its override list.
+func (f *Fake) AnswerWith(path string, answer func(url.Values) any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.routes[path] = route{with: answer}
 }
 
 // ListOption changes how a list is paged.
@@ -250,6 +259,8 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, fault.Status, fault.Body)
 	case !ok:
 		fail(w, http.StatusNotFound, 2100, "Not Found")
+	case rt.with != nil:
+		write(w, http.StatusOK, rt.with(r.URL.Query()))
 	case rt.list != nil:
 		f.page(w, r.URL.Query(), rt.list)
 	default:

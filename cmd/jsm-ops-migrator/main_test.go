@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,20 +115,50 @@ func healthyAPIs() httpx.Config {
 		if os.Getenv("TEST_SCHEDULE_STAGE") == "1" {
 			participant = "P2"
 		}
-		entries := []any{map[string]any{"start": "2000-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z", "user": map[string]string{"id": participant}}}
-		final, overrides := entries, []any{}
-		if os.Getenv("TEST_SCHEDULE_OVERRIDE") == "1" {
-			overrides = []any{map[string]any{"start": "2000-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z", "user": map[string]string{"id": "P2"}}}
-			final = overrides
+		assignment := func(start, end, who string) any {
+			return map[string]any{"start": start, "end": end, "user": map[string]string{"id": who}}
 		}
-		account.Answer("/schedules/PS1", map[string]any{"schedule": map[string]any{
-			"id": "PS1", "type": "schedule", "name": "Primary", "time_zone": "Etc/UTC",
-			"teams": []any{map[string]string{"id": "T1"}}, "schedule_layers": []any{map[string]any{
-				"id": "L1", "start": "2000-01-01T00:00:00Z", "rotation_virtual_start": "2000-01-01T00:00:00Z", "rotation_turn_length_seconds": 86400,
-				"users": []any{map[string]any{"user": map[string]string{"id": participant}}}, "restrictions": []any{}, "rendered_schedule_entries": entries,
-			}},
-			"final_schedule": map[string]any{"rendered_schedule_entries": final}, "overrides_subschedule": map[string]any{"rendered_schedule_entries": overrides},
-		}})
+		// Discovery queries both endpoints in whole UTC seconds.
+		tomorrow := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Hour)
+		start, end := tomorrow.Format(time.RFC3339), tomorrow.Add(time.Hour).Format(time.RFC3339)
+		hasOverride := func(q url.Values) bool {
+			return os.Getenv("TEST_SCHEDULE_OVERRIDE") == "1" && q.Get("since") < end && start < q.Get("until")
+		}
+		account.AnswerWith("/schedules/PS1/overrides", func(q url.Values) any {
+			overrides := []any{}
+			if hasOverride(q) {
+				overrides = append(overrides, assignment(start, end, "P2"))
+			}
+			return map[string]any{"overrides": overrides}
+		})
+		account.AnswerWith("/schedules/PS1", func(q url.Values) any {
+			since, until := q.Get("since"), q.Get("until")
+			entries := []any{}
+			if since != "" && until != "" {
+				entries = append(entries, assignment(since, until, participant))
+			}
+			final, overrides := entries, []any{}
+			if hasOverride(q) {
+				from, to := max(start, since), min(end, until)
+				overrides = []any{assignment(from, to, "P2")}
+				final = nil
+				if since < from {
+					final = append(final, assignment(since, from, participant))
+				}
+				final = append(final, overrides...)
+				if to < until {
+					final = append(final, assignment(to, until, participant))
+				}
+			}
+			return map[string]any{"schedule": map[string]any{
+				"id": "PS1", "type": "schedule", "name": "Primary", "time_zone": "Etc/UTC",
+				"teams": []any{map[string]string{"id": "T1"}}, "schedule_layers": []any{map[string]any{
+					"id": "L1", "start": "2000-01-01T00:00:00Z", "rotation_virtual_start": "2000-01-01T00:00:00Z", "rotation_turn_length_seconds": 86400,
+					"users": []any{map[string]any{"user": map[string]string{"id": participant}}}, "restrictions": []any{}, "rendered_schedule_entries": entries,
+				}},
+				"final_schedule": map[string]any{"rendered_schedule_entries": final}, "overrides_subschedule": map[string]any{"rendered_schedule_entries": overrides},
+			}}
+		})
 		parent := map[string]any{"id": "staged-primary", "name": "Primary", "timezone": "Etc/UTC", "enabled": false,
 			"teamId": "uuid-platform", "description": "Staged by jsm-ops-migrator from PagerDuty schedule PS1"}
 		site.Answer(http.MethodPost, site.OpsPath("/v1/schedules"), http.StatusCreated, parent)

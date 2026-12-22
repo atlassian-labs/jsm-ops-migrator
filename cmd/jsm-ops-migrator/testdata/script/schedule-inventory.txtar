@@ -36,6 +36,8 @@ env TEST_SCHEDULE_OVERRIDE=1
 exec jsm-ops-migrator plan --only pagerduty
 stdout 'Plan v1 is unchanged'
 grep 'Whole-schedule override .*P2' $W/schedule-preview.md
+! grep 'Whole-schedule override .*2099-' $W/schedule-preview.md
+! grep 'Coverage unverified' $W/schedule-preview.md
 cmp approval.json $W/plans/v1/mapping-approval.json
 
 # Removing only the destination schedule changes the reviewed version.

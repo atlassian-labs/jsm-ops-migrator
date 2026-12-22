@@ -103,7 +103,7 @@ func (p preview) details(zone string) []string {
 	return lines
 }
 
-func (p pdSchedule) convert(window period) preview {
+func (p pdSchedule) convert(window period, records []entry) preview {
 	result := preview{Window: window}
 	loc, err := time.LoadLocation(p.Zone)
 	if p.Zone == "" || p.Zone == "Local" || err != nil {
@@ -115,7 +115,7 @@ func (p pdSchedule) convert(window period) preview {
 		result.Problem = "PagerDuty final schedule: " + err.Error()
 		return result
 	}
-	overrides, err := p.Overrides.timeline(window)
+	overrides, err := p.Overrides.reconcileOverrides(window, records)
 	if err != nil {
 		result.Problem = "PagerDuty override layer: " + err.Error()
 		return result

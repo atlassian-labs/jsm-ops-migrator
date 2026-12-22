@@ -145,15 +145,8 @@ func (s Step) readCollection(ctx context.Context, w *discover.Writer, api schedu
 // responses that omit the zone, obtain it before asking for a rendered window.
 func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string, now time.Time) (inventory, error) {
 	path := api.path + "/" + id
-	get := func(query url.Values) (pdSchedule, error) {
-		var detail struct {
-			Schedule pdSchedule `json:"schedule"`
-		}
-		err := s.PD.Get(ctx, path, query, &detail)
-		return detail.Schedule, err
-	}
 	plain := func() (inventory, error) {
-		detail, err := get(nil)
+		detail, err := s.scheduleDetail(ctx, path, nil)
 		if err != nil {
 			return inventory{}, err
 		}
@@ -184,16 +177,13 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	if zone == "" || zone == "Local" || err != nil {
 		return unverified(preview{Problem: "Unknown schedule time zone."})
 	}
-	start := now.In(loc).Truncate(time.Second)
-	if start.Before(now) {
-		start = start.Add(time.Second)
-	}
+	start := ceilSecond(now.In(loc))
 	window := period{start.UTC(), start.AddDate(1, 0, 0).UTC()}
 	query := url.Values{"since": {stamp(window.Start)}, "until": {stamp(window.End)}, "overflow": {"true"}, "time_zone": {zone}}
 	if api.label == "v3" {
 		query.Set("include[]", "final_schedule")
 	}
-	bounded, err := get(query)
+	bounded, err := s.scheduleDetail(ctx, path, query)
 	if err != nil {
 		if ctx.Err() != nil {
 			return item, ctx.Err()
@@ -212,14 +202,20 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	if api.label == "v3" {
 		query.Del("include[]")
 		p = s.readShifts(ctx, path, query, bounded, window, loc)
-		if ctx.Err() != nil {
-			return item, ctx.Err()
-		}
 	} else {
-		p = bounded.convert(window)
+		p = s.readV2Preview(ctx, path, query, bounded, window, &item, loc)
+	}
+	if ctx.Err() != nil {
+		return item, ctx.Err()
 	}
 	item.Preview = &p
 	return item, nil
+}
+
+func (s Step) scheduleDetail(ctx context.Context, path string, query url.Values) (pdSchedule, error) {
+	var detail struct{ Schedule pdSchedule }
+	err := s.PD.Get(ctx, path, query, &detail)
+	return detail.Schedule, err
 }
 
 func (p pdSchedule) inventory(id string, api scheduleAPI) (inventory, error) {

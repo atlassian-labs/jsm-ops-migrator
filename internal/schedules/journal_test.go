@@ -3,7 +3,6 @@ package schedules
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -59,14 +58,10 @@ func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			raw, err := os.ReadFile("testdata/spring-overlap.json")
-			if err != nil {
-				t.Fatal(err)
-			}
 			src, site := pdfake.New(t, "test-key"), newSite(t)
 			src.List("/schedules", "schedules", []any{reference{ID: "P1"}})
 			src.List("/v3/schedules", "schedules", nil)
-			src.Answer("/schedules/P1", json.RawMessage(raw))
+			serveSpringOverlap(t, src)
 			path := site.OpsPath(schedulesPath)
 			site.List("GET", path, "values", nil)
 			now := at("2027-03-12T13:40:00Z")
