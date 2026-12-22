@@ -37,10 +37,11 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 	if err != nil {
 		return out, err
 	}
-	if _, err := src.inventory(p.Source, api); err != nil {
+	item, err := src.inventory(p.Source, api)
+	if err != nil {
 		return out, err
 	}
-	if src.Zone != p.Zone {
+	if item.Zone != p.Zone {
 		return out, fmt.Errorf("schedule time zone changed since planning")
 	}
 	owner, reason := sourceOwner(p.Source, src.Teams, p.Timeline.OwnerChoice)

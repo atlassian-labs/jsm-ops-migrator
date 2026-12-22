@@ -23,6 +23,9 @@ type liveCase struct {
 func TestCutoverComparesBothLiveLayersBeforeActivation(t *testing.T) {
 	for _, tc := range []liveCase{
 		{"verify", "v2", "", ""}, {"activate", "v2", "", ""}, {"verify", "v3", "", ""}, {"activate", "v3", "", ""},
+		{"activate", "v2", "legacy zone", ""},
+		{"activate", "v2", "different legacy zone", "time zone changed"},
+		{"activate", "v2", "different summer offset", "time zone"},
 		{"activate", "v2", "reviewed rounding", ""},
 		{"activate", "v2", "reviewed rounding with other drift", "Final timeline differs"},
 		{"activate", "v2", "unreviewed rounding", "unreviewed time change"},
@@ -156,6 +159,9 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	target := site.OpsPath(schedulesPath + "/target")
 	body := d.body(deps)
 	body.ID = "target"
+	if tc.fault == "different summer offset" {
+		body.Zone = "America/Bogota"
+	}
 	site.Answer("GET", target, 200, body)
 	site.Answer("PATCH", target, 200, map[string]any{"id": parent.ID, "enabled": true})
 	hour := func(n int) time.Time { return at("2027-01-04T00:00:00Z").Add(time.Duration(n) * time.Hour) }
@@ -184,6 +190,10 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			l.Turn, l.Users, l.Restrictions = 86400, []layerUser{{e.User}}, []restriction{}
 		}
 		switch tc.fault {
+		case "legacy zone":
+			source.Zone = "Eastern Time (US & Canada)"
+		case "different legacy zone":
+			source.Zone = "Central Time (US & Canada)"
 		case "explicit team still eligible", "implicit team now ambiguous":
 			source.Teams = []reference{{"extra"}, {"T"}}
 		case "reviewed rounding", "reviewed rounding with other drift", "unreviewed rounding":
@@ -374,7 +384,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			t.Fatal(out.Messages)
 		}
 		renderEnd := end.Add(16 * time.Minute)
-		if q.Get("since") != stamp(observed.Truncate(time.Second)) || q.Get("until") != stamp(ceilSecond(renderEnd)) || q.Get("overflow") != "true" || q.Has("include[]") != (tc.model == "v3") {
+		if q.Get("time_zone") != zone || q.Get("since") != stamp(observed.Truncate(time.Second)) || q.Get("until") != stamp(ceilSecond(renderEnd)) || q.Get("overflow") != "true" || q.Has("include[]") != (tc.model == "v3") {
 			t.Fatal(q)
 		}
 		if tc.model == "v2" {
