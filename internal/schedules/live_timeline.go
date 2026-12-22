@@ -16,6 +16,7 @@ import (
 // custom shift so two simultaneous shifts of the same person cannot mask drift.
 type coverageLayers struct {
 	base, final  map[string]timeline
+	original     rendered
 	lastShiftEnd time.Time // Only set for a v3 schedule with exclusively finite shifts.
 }
 
@@ -42,7 +43,7 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		return out, err
 	}
 	if item.Zone != p.Zone {
-		return out, fmt.Errorf("schedule time zone changed since planning")
+		return out, &timelineDifference{"The PagerDuty schedule time zone changed since planning. Refresh PagerDuty and plan again."}
 	}
 	owner, reason := sourceOwner(p.Source, src.Teams, p.Timeline.OwnerChoice)
 	if reason != "" {
@@ -104,7 +105,7 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 			}
 			final = combine(w, []timeline{overrides, base}, false)
 		}
-		return coverageLayers{base: map[string]timeline{"": base}, final: map[string]timeline{"": final}}, nil
+		return coverageLayers{original: rendered{Entries: src.Final.Entries}, base: map[string]timeline{"": base}, final: map[string]timeline{"": final}}, nil
 	}
 	render.Del("include[]")
 	if err := s.readCustomShifts(ctx, path, render, &src); err != nil {
@@ -156,6 +157,7 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 			return out, err
 		}
 	}
+	out.original.Assignments = src.Final.Assignments
 	out.final, err = livePreview.computedTimelines(src.Final.Assignments, overrides, loc)
 	if err != nil || !concurrent {
 		return out, err
@@ -302,7 +304,8 @@ func (s Step) readTimelinePage(ctx context.Context, path string, start time.Time
 
 type verifiedTimelines struct {
 	period
-	lastShiftEnd time.Time
+	lastShiftEnd    time.Time
+	lastCoverageEnd time.Time
 }
 
 func (s Step) verifyTimelines(ctx context.Context, path string, p proposal, accounts map[string]string, now time.Time, loc *time.Location) (verifiedTimelines, error) {
@@ -328,13 +331,28 @@ func (s Step) verifyTimelines(ctx context.Context, path string, p proposal, acco
 	if err != nil {
 		return verifiedTimelines{}, fmt.Errorf("cannot verify PagerDuty timelines: %w", err)
 	}
+	verified := verifiedTimelines{period: w, lastShiftEnd: want.lastShiftEnd}
+	if p.Active {
+		current := want.original.coveredPeriods(want.final)
+		// An override can staff an empty turn or remove the last person.
+		if len(current) > 0 {
+			verified.lastCoverageEnd = current[len(current)-1].End
+		}
+		// Matching live timelines can still have lost coverage since planning.
+		// A delayed fallback may depend on every reviewed interval.
+		for _, span := range p.Timeline.Coverage {
+			if remaining, ok := intersect(span, w); ok && !containsPeriod(current, remaining) {
+				return verifiedTimelines{}, &timelineDifference{"The active schedule lost reviewed coverage. Refresh both sides and plan again."}
+			}
+		}
+	}
 	for {
 		window, _ := intersect(w, period{page.Start, page.End})
 		if err := page.compare(p, accounts, want, window, loc); err != nil {
 			return verifiedTimelines{}, err
 		}
 		if !page.End.Before(w.End) {
-			return verifiedTimelines{period: w, lastShiftEnd: want.lastShiftEnd}, nil
+			return verified, nil
 		}
 		next := page.End.In(loc)
 		months := 1

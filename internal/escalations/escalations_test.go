@@ -1154,7 +1154,7 @@ func TestAPlanWithoutRepeatDoesNotMigrateAPolicyWithLoops(t *testing.T) {
 // A policy is migrated whole or not at all. A target that has no account to
 // notify in JSM leaves the policy to the operator, and the plan depends on
 // no user that no step planned an item for.
-func TestAScheduleOrUnknownTargetIsNotMigrated(t *testing.T) {
+func TestAnUnverifiedScheduleOrUnknownTargetIsNotMigrated(t *testing.T) {
 	w := newWorld(t)
 	w.known("U1")
 	webhook := map[string]any{"id": "X1", "type": "webhook"}
@@ -1167,10 +1167,10 @@ func TestAScheduleOrUnknownTargetIsNotMigrated(t *testing.T) {
 	)
 	p := w.plan()
 	for id, says := range map[string]string{
-		"P1": `schedules, which this step cannot yet name as the recipient of a rule, even where the plan stages them: "SCHED1".`,
+		"P1": `schedules without a verified active destination: "SCHED1".`,
 		"P2": `targets of a type this tool does not know: "webhook".`,
 		"P3": `users that are not among the PagerDuty users the plan read: "U9".`,
-		"P4": `schedules, which this step cannot yet name as the recipient of a rule, even where the plan stages them: "SCHED2"; users that are not among the PagerDuty users the plan read: "U9"; targets of a type this tool does not know: "webhook".`,
+		"P4": `schedules without a verified active destination: "SCHED2"; users that are not among the PagerDuty users the plan read: "U9"; targets of a type this tool does not know: "webhook".`,
 	} {
 		if got := p.manual(id); !strings.Contains(got, says) || p.codes(id) != "manual_task:target_not_migrated" {
 			t.Errorf("%s: %s, %s", id, got, p.codes(id))
@@ -1277,8 +1277,8 @@ func TestAPolicyJSMCannotHoldIsNotMigrated(t *testing.T) {
 		policyOf("P6", "Everything", 21, rule(1441, user("U1")), odd),
 	)
 	p := w.plan()
-	if got := fmt.Sprint(p.create("P1").Rules); got != "[{0 U1} {1000 U1} {1440 U1}]" {
-		t.Errorf("P1: %s", got)
+	if got := p.create("P1").Rules; !slices.Equal(got, []rulePayload{{User: "U1"}, {Delay: 1000, User: "U1"}, {Delay: 1440, User: "U1"}}) {
+		t.Errorf("P1: %+v", got)
 	}
 	for _, tc := range []struct{ id, codes, says string }{
 		{"P2", "manual_task:delay_over_a_day", "Escalation rule 3 is reached 1441 minutes after the incident, and a JSM escalation rule waits at most 1440."},
@@ -1569,8 +1569,11 @@ func TestNotes(t *testing.T) {
 	if got := p.text("P3", "round_robin"); !strings.Contains(got, "reaches escalation rules 2, 4 ") || !strings.Contains(got, "provisional") {
 		t.Errorf("the round robin note: %s", got)
 	}
-	if got := fmt.Sprint(p.create("P3").Rules); got != "[{0 U1} {5 U1} {5 U2} {10 U2} {15 U1} {15 U2}]" {
-		t.Errorf("P3 notifies %s", got)
+	if got := p.create("P3").Rules; !slices.Equal(got, []rulePayload{
+		{User: "U1"}, {Delay: 5, User: "U1"}, {Delay: 5, User: "U2"},
+		{Delay: 10, User: "U2"}, {Delay: 15, User: "U1"}, {Delay: 15, User: "U2"},
+	}) {
+		t.Errorf("P3 notifies %+v", got)
 	}
 	if got := p.codes(""); got != "information:escalations_settings_not_migrated information:escalations_teamless warning:escalations_round_robin" {
 		t.Errorf("the step's messages: %s", got)

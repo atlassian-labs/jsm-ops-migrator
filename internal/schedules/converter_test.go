@@ -43,6 +43,9 @@ func TestOverlappingLayersMatchRenderedFinalInBothOrders(t *testing.T) {
 		if p.Problem != "" {
 			t.Fatal(p.Problem)
 		}
+		if !slices.Equal(p.Coverage, []period{w}) {
+			t.Fatalf("final coverage across handoffs: %+v", p.Coverage)
+		}
 		want := 2
 		if swapped {
 			want = 1

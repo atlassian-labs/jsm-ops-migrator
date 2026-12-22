@@ -82,7 +82,7 @@ func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEve
 		children = append(children, child)
 		deps[key] = run.Result{State: review.Done, JSM: &jrot}
 	}
-	items, why, err := d.planTimeline(children, "activate", parent, "", p.Timing)
+	items, why, err := d.planTimeline(children, "activate", parent, "", p)
 	if err != nil || why != "" {
 		t.Fatal(why, err)
 	}

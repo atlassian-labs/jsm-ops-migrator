@@ -26,6 +26,7 @@ const timelineCheckVersion = 4
 // Live responder intervals are read again on every verification or activation.
 type timelineCheck struct {
 	Version     int
+	Coverage    []period      `json:",omitempty"`
 	Timing      timingChanges `json:",omitempty"`
 	OwnerChoice string        `json:",omitempty"`
 	Rotations   map[string]checkedRotation
@@ -97,8 +98,11 @@ func (c checkedRotation) cycleEnd(start time.Time, loc *time.Location) time.Time
 	return end
 }
 
-func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string, timing timingChanges) ([]review.Item, string, error) {
-	check := timelineCheck{Version: timelineCheckVersion, Timing: timing, OwnerChoice: ownerChoice, Rotations: map[string]checkedRotation{}, Expires: map[string]time.Time{}, Until: d.Window.End}
+func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string, p preview) ([]review.Item, string, error) {
+	check := timelineCheck{Version: timelineCheckVersion, Timing: p.Timing, OwnerChoice: ownerChoice, Rotations: map[string]checkedRotation{}, Expires: map[string]time.Time{}, Until: d.Window.End}
+	if d.Active {
+		check.Coverage = p.Coverage
+	}
 	deps := map[string]bool{}
 	loc, err := time.LoadLocation(d.Zone)
 	if err != nil {
@@ -106,6 +110,9 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 	}
 	for _, child := range group {
 		if child.Action != review.Verify || child.JSM == nil {
+			if d.Active {
+				return nil, "Resolve the schedule, rotations and overrides before using this active schedule in a policy.", nil
+			}
 			return nil, "Staging is incomplete. Resolve the schedule, rotations and overrides before cutover.", nil
 		}
 		deps[child.Key] = true
@@ -130,7 +137,10 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 	}
 	action := review.Verify
 	summary := "Compare the staged base and final timelines with PagerDuty for " + d.Name
-	if mode == "activate" {
+	switch mode {
+	case activeCheck:
+		summary = "Verify the live base and final timelines of enabled schedule " + d.Name + " before policy creation"
+	case "activate":
 		action = review.Update
 		summary = "Enable " + d.Name + " only if its live base and final timelines match PagerDuty"
 	}
@@ -145,7 +155,9 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 
 func (p proposal) validCheck(it review.Item) bool {
 	mode := "verify"
-	if it.Action == review.Update {
+	if p.Active && it.Action == review.Verify {
+		mode = activeCheck
+	} else if !p.Active && it.Action == review.Update {
 		mode = "activate"
 	} else if it.Action != review.Verify {
 		return false
@@ -192,12 +204,16 @@ func (p proposal) checkInputs(it review.Item, deps run.Results, now time.Time) (
 
 func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposal, deps run.Results) (run.Outcome, error) {
 	if p.Timeline.Version != timelineCheckVersion {
-		return declined("The saved plan uses an older timeline check. Refresh both sides and plan again before cutover."), nil
+		return declined("The saved plan uses an older timeline check. Refresh both sides and plan again."), nil
+	}
+	blocked := "Cutover blocked: "
+	if p.Active {
+		blocked = "Active schedule check blocked: "
 	}
 	now := s.clock()
 	accounts, reason := p.checkInputs(it, deps, now)
 	if reason != "" {
-		return declined("Cutover blocked: " + reason), nil
+		return declined(blocked + reason), nil
 	}
 	path, err := s.parent(ctx, p, deps)
 	if err != nil {
@@ -208,13 +224,13 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 	}
 	loc, err := time.LoadLocation(p.Zone)
 	if err != nil {
-		return declined("Cutover blocked: unknown schedule time zone."), nil
+		return declined(blocked + "unknown schedule time zone."), nil
 	}
 	verified, err := s.verifyTimelines(ctx, path, p, accounts, now, loc)
 	if err != nil {
 		var diff *timelineDifference
 		if errors.As(err, &diff) {
-			return declined("Cutover blocked: " + diff.Error()), nil
+			return declined(blocked + diff.Error()), nil
 		}
 		return cutoverReadError(it, err)
 	}
@@ -229,7 +245,7 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 			break
 		}
 	}
-	if it.Action == review.Update {
+	if it.Action == review.Update || p.Active {
 		path, err = s.parent(ctx, p, deps)
 		if err != nil {
 			return cutoverReadError(it, fmt.Errorf("cannot recheck staged schedule: %w", err))
@@ -238,7 +254,11 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 			return declined(parentChanged), nil
 		}
 		if !verified.lastShiftEnd.IsZero() && !s.clock().Before(verified.lastShiftEnd) {
-			return declined("Cutover blocked: No active or upcoming shifts remain in the verified window. Refresh PagerDuty and plan again."), nil
+			return declined(blocked + "No active or upcoming shifts remain in the verified window. Refresh PagerDuty and plan again."), nil
+		}
+		if p.Active {
+			out.LastCoverageEnd = verified.lastCoverageEnd
+			return out, nil
 		}
 		var updated scheduleBody
 		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPatch, Path: path, Body: map[string]bool{"enabled": true}}, &updated)

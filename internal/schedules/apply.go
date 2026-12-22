@@ -45,7 +45,7 @@ func decode(it review.Item) (proposal, error) {
 	}
 	if (it.Action != review.Create && it.Action != review.Verify) || it.PagerDuty == nil ||
 		json.Unmarshal(it.Payload, &p) != nil || !validID(p.Source) || p.Name == "" || p.Zone == "" ||
-		p.Timeline != nil || (p.Rotation != nil && p.Override != nil) ||
+		p.Active && it.Action != review.Verify || p.Timeline != nil || (p.Rotation != nil && p.Override != nil) ||
 		(p.Finished != nil && (it.Action != review.Verify || p.Rotation != nil || p.Override != nil)) {
 		return proposal{}, messages.ValidationFailed(errors.New("invalid schedule item in plan"))
 	}
@@ -83,7 +83,7 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 			return run.Outcome{}, err
 		}
 		if !ok {
-			return declined("The previously staged object is missing or changed. Review the disabled schedule before proceeding."), nil
+			return declined("The previously staged object is missing or changed. Review the schedule before proceeding."), nil
 		}
 		return run.Outcome{JSM: it.JSM}, nil
 	}
@@ -196,7 +196,7 @@ func sameRotations(current []reference, deps run.Results) bool {
 	return len(ids) == 0
 }
 
-const parentChanged = "The schedule no longer matches the disabled schedule this run staged. Check the name, description, owner, time zone and enabled state in JSM."
+const parentChanged = "The schedule no longer matches the schedule this run staged. Check the name, description, owner, time zone and enabled state in JSM."
 
 func (s Step) parent(ctx context.Context, p proposal, deps run.Results) (string, error) {
 	parent := deps[scheduleKey(p.Source)].JSM
@@ -208,7 +208,7 @@ func (s Step) parent(ctx context.Context, p proposal, deps run.Results) (string,
 	if err := s.Ops.Get(ctx, path, nil, &got); err != nil {
 		return "", err
 	}
-	if got.ID != parent.ID || !got.matches(p.body(deps), p.Window) {
+	if got.ID != parent.ID || !got.matchesState(p.body(deps), p.Window, p.Active) {
 		return "", nil
 	}
 	return path, nil
@@ -223,7 +223,7 @@ func (s Step) verify(ctx context.Context, ref *review.Ref, p proposal, deps run.
 	if p.Rotation == nil && p.Override == nil && p.Finished == nil {
 		var got scheduleBody
 		err := s.Ops.Get(ctx, schedulesPath+"/"+ref.ID, nil, &got)
-		return ref.Type == staged && got.ID == ref.ID && got.matches(p.body(deps), p.Window), err
+		return ref.Type == staged && got.ID == ref.ID && got.matchesState(p.body(deps), p.Window, p.Active), err
 	}
 	path, err := s.parent(ctx, p, deps)
 	if path == "" || err != nil {

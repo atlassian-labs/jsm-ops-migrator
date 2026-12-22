@@ -25,7 +25,7 @@ env JSM_OPS_MIGRATOR_USER_PROVISIONING=non-scim
 exec jsm-ops-migrator plan
 stdout 'escalations: 1 create, 3 manual'
 grep '`escalations/EP1` create: Create the escalation "Platform on-call" as a global escalation, with 2 rules[.] It repeats 2 times, 10 minutes after its last rule[.]\n +After `users/P2`[.]' $W/plans/v2/plan.md
-grep 'escalations/EP2/target_not_migrated.*schedules, which this step cannot yet name as the recipient of a rule, even where the plan stages them: "SCHED1"' $W/plans/v2/risk-queue.md
+grep 'escalations/EP2/target_not_migrated.*schedules without a verified active destination: "SCHED1"' $W/plans/v2/risk-queue.md
 grep 'escalations/EP3/delay_over_a_day.*rule 2 is reached 1441 minutes' $W/plans/v2/risk-queue.md
 grep 'escalations/EP4/team_not_migrated.*PagerDuty team "T1"' $W/plans/v2/risk-queue.md
 grep 'escalations/EP1/service_settings.*an acknowledgement timeout on "S1"' $W/plans/v2/risk-queue.md

@@ -13,7 +13,7 @@ import (
 // service, and the site has no global escalations: it answers 404 for them,
 // so pre-flight reports that API as missing. With it, PagerDuty has
 // Platform on-call, which the site can hold as it is, and one policy for
-// each part it cannot: a schedule target, a rule reached after more than a
+// each part it cannot: an unverified schedule, a rule reached after more than a
 // day, and a team no run migrated. The site has one team with Operations.
 // The value "created" is the site after a run created Platform on-call,
 // with a policy added in PagerDuty since.

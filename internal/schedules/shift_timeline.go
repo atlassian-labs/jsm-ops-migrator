@@ -104,6 +104,7 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 			return fmt.Errorf("%s", diff)
 		}
 	}
+	p.Coverage = (rendered{Assignments: final}).coveredPeriods(want)
 	return nil
 }
 

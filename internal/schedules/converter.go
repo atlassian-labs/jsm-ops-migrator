@@ -39,6 +39,7 @@ type rotation struct {
 type preview struct {
 	ShiftBased bool `json:",omitempty"`
 	Window     period
+	Coverage   []period `json:",omitempty"` // Final on-call spans for policy planning.
 	Rotations  []rotation
 	Overrides  []entry // Resolved assignments intersecting the window, including overflow.
 	Scoped     []scopedShift
@@ -175,6 +176,9 @@ func (p pdSchedule) convert(window period, records []entry) preview {
 		final = combine(window, []timeline{overrides, base}, false)
 	}
 	result.Problem = result.verify(loc, base, final)
+	if result.Problem == "" {
+		result.Coverage = (rendered{Entries: p.Final.Entries}).coveredPeriods(map[string]timeline{"": final})
+	}
 	return result
 }
 

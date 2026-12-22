@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
@@ -14,11 +16,12 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/schedules"
 )
 
 // payload is the escalation an item creates, as the plan fixed it. The name
 // is chosen when the plan is made, so that a lookup can find the escalation
-// by it, and the rules hold PagerDuty users, not accounts (see rulePayload).
+// by it. The rules identify their PagerDuty targets (see rulePayload).
 type payload struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -30,9 +33,10 @@ type payload struct {
 	// the one that team's item creates or links in the same run. The team
 	// is then taken from that item's result, because a team the run creates
 	// has no ID when the plan is made.
-	TeamOf string         `json:"team_of,omitempty"`
-	Rules  []rulePayload  `json:"rules"`
-	Repeat *repeatPayload `json:"repeat,omitempty"`
+	TeamOf    string                         `json:"team_of,omitempty"`
+	Rules     []rulePayload                  `json:"rules"`
+	Repeat    *repeatPayload                 `json:"repeat,omitempty"`
+	Schedules map[string]schedules.Recipient `json:"schedules,omitempty"`
 	// JSMPlan is the site's JSM plan the item was planned for, which decided
 	// where the escalation goes and whether it may repeat.
 	JSMPlan string `json:"jsm_plan"`
@@ -82,24 +86,48 @@ func payloadOf(it review.Item) (payload, error) {
 		p.Name == "" || len(p.Rules) == 0 || (p.Team != "" && !segment(p.Team)) || (p.TeamOf != "" && !segment(p.TeamOf)) {
 		return payload{}, messages.ValidationFailed(errInvalid)
 	}
+	used := make(map[string]bool)
+	for _, r := range p.Rules {
+		if (r.User == "") == (r.Schedule == "") {
+			return payload{}, messages.ValidationFailed(errInvalid)
+		}
+		if r.Schedule != "" {
+			if !segment(r.Schedule) || !segment(p.Schedules[r.Schedule].ID) || !slices.Contains(it.DependsOn, schedules.RecipientKey(r.Schedule)) {
+				return payload{}, messages.ValidationFailed(errInvalid)
+			}
+			used[r.Schedule] = true
+		}
+	}
+	if len(used) != len(p.Schedules) {
+		return payload{}, messages.ValidationFailed(errInvalid)
+	}
 	return p, nil
 }
 
-// request is the create of p with the account of every user, as the users
-// items the item depends on gave it, and the PagerDuty users who have none
-// in this run: left out by the admin, or with an item that failed or made
-// no call.
+// request resolves each recipient from its dependency. Any missing target
+// prevents both a create and adoption of a partial policy on recovery.
 func (p payload) request(deps run.Results) (createRequest, []string) {
 	req := createRequest{Name: p.Name, Description: p.Description, Enabled: true}
 	var missing []string
 	for _, r := range p.Rules {
-		// A user the admin left out ends done without an account.
-		res := deps[userKey(r.User)]
-		if res.State != review.Done || res.JSM == nil || res.JSM.Type != userKind || res.JSM.ID == "" {
-			missing = append(missing, r.User)
-			continue
+		var to recipient
+		if r.Schedule != "" {
+			target := p.Schedules[r.Schedule]
+			if !target.Verified(r.Schedule, deps) {
+				missing = append(missing, "schedule "+r.Schedule)
+				continue
+			}
+			to = recipient{Type: scheduleTarget, ID: target.ID}
+		} else {
+			// A user the admin left out ends done without an account.
+			res := deps[userKey(r.User)]
+			if res.State != review.Done || res.JSM == nil || res.JSM.Type != userKind || res.JSM.ID == "" {
+				missing = append(missing, r.User)
+				continue
+			}
+			to = recipient{Type: userKind, ID: res.JSM.ID}
 		}
-		rule := ruleRequest{Condition: ruleCondition, NotifyType: ruleNotify, Delay: r.Delay, Recipient: recipient{Type: userKind, ID: res.JSM.ID}}
+		rule := ruleRequest{Condition: ruleCondition, NotifyType: ruleNotify, Delay: r.Delay, Recipient: to}
 		// Two PagerDuty users can have one account, which a rule names once.
 		if !slices.Contains(req.Rules, rule) {
 			req.Rules = append(req.Rules, rule)
@@ -112,7 +140,7 @@ func (p payload) request(deps run.Results) (createRequest, []string) {
 	return req, slices.Compact(missing)
 }
 
-// Apply makes the item's one call, which creates its escalation.
+// Apply confirms the active schedules before the single escalation write.
 func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {
 	p, err := payloadOf(it)
 	if err != nil {
@@ -129,8 +157,8 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 		// Whole or not at all: an escalation that leaves a target out looks
 		// migrated until an incident needs that target.
 		return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.Warning, Code: "target_unavailable",
-			Text: "These PagerDuty users have no verified Atlassian account in this run, so the escalation that notifies them was not created: " +
-				listIDs(missing) + ". Plan again once they have one."}}}, nil
+			Text: "These PagerDuty targets have no verified recipient in this run, so the escalation was not created: " +
+				listIDs(missing) + ". Resolve the user or schedule checks and plan again."}}}, nil
 	}
 	if len(body.Rules) > maxRules {
 		// The plan counted with the accounts earlier runs gave. This run can
@@ -138,6 +166,33 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 		return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.Warning, Code: "too_many_rules",
 			Text: fmt.Sprintf("With the Atlassian accounts this run verified, the escalation takes %s, and a JSM escalation holds at most %d, so it was not created. "+
 				"Plan again: the next plan counts with these accounts.", count(len(body.Rules), "rule", "rules"), maxRules)}}}, nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(p.Schedules)) {
+		ok, err := p.Schedules[id].Check(ctx, s.Ops, id)
+		if ctx.Err() != nil {
+			// Returning the cancellation as a write error would make resume
+			// look for a create that never reached JSM.
+			return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.Information, Code: "escalation_not_sent",
+				Text: "The run stopped while checking schedule " + id + ". No escalation was sent. Make a fresh plan to try again."}}}, nil
+		}
+		if err != nil {
+			return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.Warning, Code: "schedule_read_failed",
+				Text: "The JSM schedule for " + id + " could not be read. No escalation was created. Refresh JSM and plan again."}}}, nil
+		}
+		if !ok {
+			return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.Warning, Code: "target_unavailable",
+				Text: "Could not confirm the enabled JSM schedule for " + id + ". No escalation was created. Check schedule access and ownership, refresh both sides and plan again."}}}, nil
+		}
+	}
+	// A matching pair of empty timelines cannot page anyone. Check after
+	// the last read, and only for new writes: lookup must still be able to
+	// recognize a policy created before coverage expired.
+	now := time.Now()
+	if !slices.ContainsFunc(p.Rules, func(r rulePayload) bool {
+		return r.User != "" || deps[schedules.RecipientKey(r.Schedule)].LastCoverageEnd.After(now)
+	}) {
+		return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.ManualTask, Code: "no_remaining_responders",
+			Text: "No current or upcoming responder remains in the verified final timelines. No escalation was created. Review schedule coverage and plan again."}}}, nil
 	}
 	var answer struct {
 		ID string `json:"id"`
@@ -255,7 +310,7 @@ func (c candidate) madeBy(req createRequest) bool {
 // be what the create makes. One that is not was made by someone else since
 // the plan, and the policy would be linked to it for good, so the lookup
 // then says nothing, as it does of a create that was never sent: where the
-// run gave the policy's team no Atlassian team, or a user no account.
+// run could not verify the team or one of the recipients.
 func (s Step) Lookup(ctx context.Context, it review.Item, deps run.Results, jsmAtPlan *discover.Snapshot) (run.Lookup, error) {
 	p, err := payloadOf(it)
 	if err != nil {

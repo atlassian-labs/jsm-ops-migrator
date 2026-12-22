@@ -1,13 +1,12 @@
 // Package escalations is the escalations step. It reads PagerDuty escalation
 // policies with the services that use them, and the escalations the site
-// already has, and plans one JSM escalation per policy: a rule for each user
-// a level notifies, at the minutes after which the level is reached. A
-// policy with a PagerDuty team goes to the Atlassian team the teams step
-// gives that team, and one without becomes a global escalation where the
-// site has them.
+// already has, and plans one JSM escalation per policy. Each user or schedule
+// gets a rule at the time its level is reached. A policy with a PagerDuty
+// team goes to the corresponding Atlassian team. A policy without a team
+// becomes a global escalation where the site supports one.
 //
 // A policy is migrated whole or not at all. One with a part the step cannot
-// carry over, such as a schedule target, is left to the operator with the
+// carry over, such as an unverified schedule, is left to the operator with the
 // reason, because an escalation with a part missing looks migrated until an
 // incident needs that part.
 package escalations

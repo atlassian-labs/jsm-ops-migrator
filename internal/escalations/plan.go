@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/credentials"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/schedules"
 )
 
 const (
@@ -187,8 +190,9 @@ func (pl placement) note(n int) string {
 
 // planner holds what every policy's choice is decided from.
 type planner struct {
-	s  Step
-	in run.PlanInput
+	s    Step
+	in   run.PlanInput
+	asOf time.Time // Use the same coverage cutoff for every policy in this plan.
 	// users are the PagerDuty users the users step read, each of which it
 	// plans an item for. A target that is not one of them has no item to
 	// take an account from.
@@ -220,7 +224,7 @@ type planner struct {
 // planner gathers what the choices are decided from out of both snapshots.
 func (s Step) planner(ctx context.Context, in run.PlanInput) (*planner, error) {
 	p := &planner{
-		s: s, in: in, users: map[string]bool{}, escalations: map[string]bool{}, taken: map[string]bool{},
+		s: s, in: in, asOf: time.Now(), users: map[string]bool{}, escalations: map[string]bool{}, taken: map[string]bool{},
 		teams: map[string]bool{}, uses: map[string][]service{}, held: map[string]int{}, own: map[string]bool{},
 	}
 	users, err := in.PagerDuty.List(ctx, usersStep, userKind)
@@ -346,12 +350,17 @@ func (p *planner) decide(pol policy) choice {
 // alone: the account shows only when apply reaches the call.
 func (p *planner) sent(rules []rulePayload) int {
 	type notified struct {
-		delay  int
-		id     string
-		linked bool
+		delay    int
+		id       string
+		linked   bool
+		schedule bool
 	}
 	seen := map[notified]bool{}
 	for _, r := range rules {
+		if r.Schedule != "" {
+			seen[notified{delay: r.Delay, id: r.Schedule, schedule: true}] = true
+			continue
+		}
 		who := notified{delay: r.Delay, id: r.User}
 		if account, ok := p.in.Mappings.Find(review.Ref{Type: userKind, ID: r.User}, userKind); ok {
 			who = notified{delay: r.Delay, id: account.ID, linked: true}
@@ -398,17 +407,37 @@ func (p *planner) rules(pol policy, c *choice) spread {
 			byHand)
 	}
 
-	var schedules, missing, types []string
+	var unavailable, blocked, unsupported, missing, types []string
+	var hasResponder bool
 	for _, t := range levels.others {
 		if t.Kind == scheduleTarget {
-			schedules = append(schedules, t.ID)
+			unsupported = append(unsupported, t.ID)
 		} else {
 			types = append(types, t.Type)
 		}
 	}
 	for _, r := range levels.rules {
-		if !p.users[r.User] {
+		if r.Schedule != "" {
+			recipient, ok := schedules.PlannedRecipient(r.Schedule, p.in.Earlier)
+			if !ok {
+				if !schedules.HasActivation(p.in.Mappings, r.Schedule) {
+					unavailable = append(unavailable, r.Schedule)
+				} else if whole && levels.supported() {
+					// ScheduleTargets intentionally skips checks for policies
+					// whose targets cannot be translated.
+					blocked = append(blocked, "schedules/"+r.Schedule)
+				}
+				continue
+			}
+			if c.create.Schedules == nil {
+				c.create.Schedules = make(map[string]schedules.Recipient)
+			}
+			c.create.Schedules[r.Schedule] = recipient
+			hasResponder = hasResponder || recipient.HasCoverageAfter(p.asOf)
+		} else if !p.users[r.User] {
 			missing = append(missing, r.User)
+		} else {
+			hasResponder = true
 		}
 	}
 	var left []string
@@ -416,7 +445,9 @@ func (p *planner) rules(pol policy, c *choice) spread {
 		what string
 		ids  []string
 	}{
-		{"schedules, which this step cannot yet name as the recipient of a rule, even where the plan stages them: ", schedules},
+		{"schedules without a verified active destination: ", unavailable},
+		{"active schedule checks to review: ", blocked},
+		{"schedules on rules with an unsupported assignment strategy: ", unsupported},
 		{"users that are not among the PagerDuty users the plan read: ", missing},
 		{"targets of a type this tool does not know: ", types},
 	} {
@@ -426,16 +457,40 @@ func (p *planner) rules(pol policy, c *choice) spread {
 		}
 	}
 	if len(left) > 0 {
+		next := byHand
+		if len(unavailable) > 0 || len(blocked) > 0 {
+			next = "Resolve the listed schedule items and run a fresh plan with --schedules activate. Resolve any other missing targets or create the escalation by hand."
+			if len(unavailable) > 0 {
+				next = "Activate schedules without a recorded activation in this workspace. " + next
+			}
+		}
 		c.leave("target_not_migrated",
 			"The policy notifies targets that are not migrated: "+strings.Join(left, "; ")+".",
-			"An escalation without them would look migrated until an incident needs them, so none is created. "+byHand)
+			"An escalation without them would look migrated until an incident needs them, so none is created. "+next)
 	}
 	if !whole {
 		return levels
 	}
+	if len(left) == 0 && levels.supported() {
+		if !hasResponder && len(c.create.Schedules) > 0 {
+			c.leave("no_remaining_responders",
+				"No current or upcoming responder remains in the reviewed schedule timelines.",
+				"Review schedule coverage and plan again.")
+		}
+		var gaps []string
+		for i, level := range pol.Levels {
+			if i+1 < len(pol.Levels) && level.Delay > 0 && !levelCovered(level, c.create.Schedules) {
+				gaps = append(gaps, fmt.Sprintf("Escalation rule %d has a coverage gap. A fixed delay of %d minutes could notify the next level late.", i+1, level.Delay))
+			}
+		}
+		if len(gaps) > 0 {
+			c.leave("schedule_coverage_gap", strings.Join(gaps, " "),
+				"Review coverage across the recipients of each affected rule. "+byHand)
+		}
+	}
 	if n := p.sent(levels.rules); n > maxRules {
 		c.leave("too_many_rules",
-			fmt.Sprintf("The policy spreads into %d rules in JSM, one for each user a rule notifies, and a JSM escalation holds at most %d.", n, maxRules),
+			fmt.Sprintf("The policy spreads into %d rules in JSM, one for each recipient a rule notifies, and a JSM escalation holds at most %d.", n, maxRules),
 			"An escalation cut to fit would stop notifying where the policy carries on, so none is created. "+byHand)
 	}
 
@@ -672,7 +727,17 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 				return run.Planned{}, err
 			}
 			for _, r := range c.create.Rules {
-				it.DependsOn = append(it.DependsOn, userKey(r.User))
+				if r.Schedule != "" {
+					it.DependsOn = append(it.DependsOn, schedules.RecipientKey(r.Schedule))
+				} else {
+					it.DependsOn = append(it.DependsOn, userKey(r.User))
+				}
+			}
+			if len(c.create.Schedules) > 0 {
+				for _, id := range slices.Sorted(maps.Keys(c.create.Schedules)) {
+					it.Details = append(it.Details, "Notify the on-call responders of PagerDuty schedule "+id+" through verified JSM schedule "+c.create.Schedules[id].ID+".")
+				}
+				it.Details = append(it.Details, "To roll back, remove this escalation’s schedule references before removing any schedule.")
 			}
 			if team := c.create.TeamOf; team != "" {
 				it.DependsOn = append(it.DependsOn, teamItemKey(team))
@@ -717,4 +782,42 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	step(messages.Information, "escalations_settings_not_migrated",
 		"PagerDuty's on-call hand-off notification setting and the tags of an escalation policy are not migrated.")
 	return plan, nil
+}
+
+// PagerDuty can skip an uncovered first level immediately. JSM rules have
+// fixed delays, so conservatively check every level with a delayed successor.
+func levelCovered(l level, planned map[string]schedules.Recipient) bool {
+	var recipients []schedules.Recipient
+	for _, t := range l.Targets {
+		if t.Kind == userTarget {
+			return true
+		}
+		recipients = append(recipients, planned[t.ID])
+	}
+	return schedules.CoverTogether(recipients)
+}
+
+// ScheduleTargets excludes policies that are already linked or cannot
+// translate their targets. A schedule need not list its policies in reverse.
+func ScheduleTargets(ctx context.Context, in run.PlanInput) (map[string]bool, error) {
+	policies, err := stored[policy](ctx, in.PagerDuty, policyKind)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool)
+	for _, pol := range policies {
+		if _, linked := in.Mappings.Find(review.Ref{Type: policyRef, ID: pol.ID}, escalationRef); linked || pol.Unreadable != "" {
+			continue
+		}
+		levels := rulesOf(pol.Levels)
+		if !levels.supported() {
+			continue
+		}
+		for _, r := range levels.rules {
+			if r.Schedule != "" {
+				ids[r.Schedule] = true
+			}
+		}
+	}
+	return ids, nil
 }

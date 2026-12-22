@@ -1,6 +1,7 @@
 package schedules
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"slices"
@@ -389,17 +390,20 @@ func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryS
 	if _, err := engine.SaveMappingApproval(ctx, v, "admin", decisions); err != nil {
 		t.Fatal(err)
 	}
-	start := at("2027-01-01T00:00:00Z")
-	for i, n := range []int{6, 6, 1} {
-		end := start.AddDate(0, n, 0)
-		var periods []map[string]any
-		if i == 0 {
-			periods = []map[string]any{{"startDate": "2027-01-06T09:00:00Z", "endDate": "2027-01-06T17:00:00Z", "type": "base", "responder": responder{"user", "account-B"}}}
+	timelines := func() {
+		start := at("2027-01-01T00:00:00Z")
+		for i, n := range []int{6, 6, 1} {
+			end := start.AddDate(0, n, 0)
+			var periods []map[string]any
+			if i == 0 {
+				periods = []map[string]any{{"startDate": "2027-01-06T09:00:00Z", "endDate": "2027-01-06T17:00:00Z", "type": "base", "responder": responder{"user", "account-B"}}}
+			}
+			layer := map[string]any{"rotations": []any{map[string]any{"id": "J1", "periods": periods}, reference{"J2"}, reference{"J3"}}}
+			site.Fail("GET", path+"/S1/timeline", jsmfake.Fault{Status: 200, Body: map[string]any{"startDate": start, "endDate": end, "baseTimeline": layer, "finalTimeline": layer}})
+			start = end
 		}
-		layer := map[string]any{"rotations": []any{map[string]any{"id": "J1", "periods": periods}, reference{"J2"}, reference{"J3"}}}
-		site.Fail("GET", path+"/S1/timeline", jsmfake.Fault{Status: 200, Body: map[string]any{"startDate": start, "endDate": end, "baseTimeline": layer, "finalTimeline": layer}})
-		start = end
 	}
+	timelines()
 	site.Answer("PATCH", path+"/S1", status, ack)
 	result, err = engine.Apply(ctx, v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
 	if err != nil {
@@ -448,6 +452,37 @@ func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryS
 	}
 	*parent.Enabled = true
 	site.List("GET", path, "values", []any{parent})
+	site.Answer("GET", path+"/S1", 200, parent)
+	if unused := refresh(); unused.Plan.Items[4].Action != review.Skip || slices.ContainsFunc(unused.Plan.Items, func(item review.Item) bool {
+		return item.Key == RecipientKey("P1")
+	}) {
+		t.Fatalf("unused active schedule planned for verification: %+v", unused.Plan.Items[4:])
+	}
+	s.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) {
+		return map[string]bool{"P1": true}, nil
+	}
+	active := refresh()
+	earlier := make(map[string]review.Item)
+	for _, item := range active.Plan.Items {
+		earlier[item.Key] = item
+	}
+	if recipient, ok := PlannedRecipient("P1", earlier); !ok || recipient.ID != "S1" || len(recipient.coverage) == 0 {
+		t.Fatalf("no active recipient check after activation: %+v", active.Plan.Items[4:])
+	}
+	if _, err := engine.SaveMappingApproval(ctx, active, "admin", decisions); err != nil {
+		t.Fatal(err)
+	}
+	timelines()
+	before := len(site.Requests())
+	checked, err := engine.Apply(ctx, active, review.Confirmation{PlanVersion: active.Version, PlanHash: active.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
+	if err != nil || checked.Record.Counts().Done != len(active.Plan.Items) {
+		t.Fatalf("active verification: %v %+v", err, checked.Record)
+	}
+	for _, req := range site.Requests()[before:] {
+		if req.Method != "GET" {
+			t.Fatalf("active schedule changed: %v", req)
+		}
+	}
 	s.Cutover = "verify"
 	if cut := refresh(); cut.Plan.Items[4].Action != review.Skip || !strings.Contains(strings.Join(cut.Plan.Items[4].Details, " "), "before activation") {
 		t.Fatalf("cutover: %v", cut.Plan.Messages)

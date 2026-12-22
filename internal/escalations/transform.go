@@ -24,13 +24,12 @@ const (
 	maxDescription = 200
 )
 
-// rulePayload is one rule of the escalation an item creates: a PagerDuty
-// user, and the minutes after which the user is notified. It holds the
-// PagerDuty user and not the account, which is the result of the user's item
-// when apply reaches the call, so it is the one the admin approved.
+// The source identity stays in the plan. Apply resolves each recipient
+// from the matching verification result in this run.
 type rulePayload struct {
-	Delay int    `json:"delay"`
-	User  string `json:"user"`
+	Delay    int    `json:"delay"`
+	User     string `json:"user,omitempty"`
+	Schedule string `json:"schedule,omitempty"`
 }
 
 // repeatPayload is how the escalation an item creates repeats.
@@ -92,15 +91,17 @@ func targetsOf(l level) (targets []target, inexact, ok bool) {
 
 // spread is what the levels of a policy become in JSM.
 type spread struct {
-	// rules holds one rule per user a level notifies, by delay and then by
-	// user, none twice.
 	rules []rulePayload
-	// others are the targets that are not users, which no rule notifies.
+	// Unknown targets still block a policy, even on an unsupported level.
 	others []target
 	// roundRobin are the levels, counted from 1, whose rules notify every
 	// target where PagerDuty picks one, and unknown those that assign
 	// incidents in a way the step does not know.
 	roundRobin, unknown []int
+}
+
+func (s spread) supported() bool {
+	return len(s.unknown) == 0 && len(s.others) == 0
 }
 
 // rulesOf spreads levels into rules, and collects everything about them that
@@ -109,12 +110,12 @@ func rulesOf(levels []level) spread {
 	var out spread
 	reached := delays(levels)
 	for i, l := range levels {
+		targets, inexact, ok := targetsOf(l)
 		for _, t := range l.Targets {
-			if t.Kind != userTarget {
+			if t.Kind != userTarget && (t.Kind != scheduleTarget || !ok) {
 				out.others = append(out.others, t)
 			}
 		}
-		targets, inexact, ok := targetsOf(l)
 		if !ok {
 			out.unknown = append(out.unknown, i+1)
 			continue
@@ -123,13 +124,16 @@ func rulesOf(levels []level) spread {
 			out.roundRobin = append(out.roundRobin, i+1)
 		}
 		for _, t := range targets {
-			if t.Kind == userTarget {
+			switch t.Kind {
+			case userTarget:
 				out.rules = append(out.rules, rulePayload{Delay: reached[i], User: t.ID})
+			case scheduleTarget:
+				out.rules = append(out.rules, rulePayload{Delay: reached[i], Schedule: t.ID})
 			}
 		}
 	}
 	slices.SortFunc(out.rules, func(a, b rulePayload) int {
-		return cmp.Or(cmp.Compare(a.Delay, b.Delay), strings.Compare(a.User, b.User))
+		return cmp.Or(cmp.Compare(a.Delay, b.Delay), strings.Compare(a.Schedule, b.Schedule), strings.Compare(a.User, b.User))
 	})
 	out.rules = slices.Compact(out.rules)
 	return out

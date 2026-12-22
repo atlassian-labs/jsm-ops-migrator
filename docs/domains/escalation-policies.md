@@ -1,10 +1,10 @@
 # Escalation policies
 
-An escalation policy migration gives each PagerDuty escalation policy one JSM escalation. Each escalation rule becomes one JSM rule for every user it notifies. A policy is migrated whole or not at all. Where JSM cannot hold a part of a policy, such as a schedule target, the plan leaves the policy to you and states the reason. An escalation with a part missing would look migrated until an incident needs that part.
+The CLI creates one JSM escalation per eligible PagerDuty policy. Each rule can notify users, schedules, or both. If the run cannot verify every recipient, it leaves the whole policy for review. A partial escalation could miss a page during an incident.
 
 ## Choose whether the plan writes
 
-Escalations follow the users. A plan without a [user provisioning policy](users.md#choose-who-provisions-access) is review only. It lists every policy with what the CLI would do and makes no call for escalations. Choose a policy and the same plan proposes the creates, which `apply` then makes, because each rule notifies an account that the run verifies.
+Choose a [user provisioning policy](users.md#choose-who-provisions-access) to allow escalation creation. Without one, the plan is for review only. For example, a site that uses SCIM can set the following in `config.yaml`.
 
 ```yaml
 user_provisioning: scim
@@ -16,7 +16,7 @@ The plan also needs the site's JSM plan, which decides where a policy without a 
 
 ### Which endpoints does the CLI use?
 
-PagerDuty is only read. Planning reads both accounts without changing them. Apply makes one call per escalation.
+Planning reads both accounts without changing them. Apply reads each schedule recipient again and sends one create request for each eligible escalation. PagerDuty access stays read-only.
 
 | When the escalations step calls it | Method and path |
 | --- | --- |
@@ -25,6 +25,7 @@ PagerDuty is only read. Planning reads both accounts without changing them. Appl
 | Read the site's global escalations | `GET /jsm/ops/api/{cloudId}/v1/escalations` |
 | Read which teams have Operations | `GET /jsm/ops/api/{cloudId}/v1/teams` |
 | Read the escalations of each team that has Operations | `GET /jsm/ops/api/{cloudId}/v1/teams/{teamId}/escalations` |
+| Confirm each schedule is still enabled and matches the reviewed destination | `GET /jsm/ops/api/{cloudId}/v1/schedules/{scheduleId}` |
 | Create a global escalation | `POST /jsm/ops/api/{cloudId}/v1/escalations` |
 | Create an escalation in a team | `POST /jsm/ops/api/{cloudId}/v1/teams/{teamId}/escalations` |
 
@@ -37,6 +38,7 @@ The plan reads each policy's **name, description, escalation rules with their de
 | In PagerDuty | In the JSM escalation |
 | --- | --- |
 | Escalation rule that notifies users | One rule per user. Each rule notifies that user's verified Atlassian account if the alert is not acknowledged. A user that two rules notify at the same minute gets one rule. |
+| Escalation rule that notifies schedules | One rule per verified JSM schedule at that delay. JSM notifies whoever is on call when the rule fires. A user and a schedule on the same level receive separate rules at the same delay. If the level has a delayed successor, its recipients must cover the reviewed window. |
 | Delay of each escalation rule | PagerDuty counts a delay from the rule before it. JSM counts every delay from the start of the escalation. A JSM rule therefore gets the sum of the delays of the rules before it, and the first rule gets 0. For delays of 5, 10 and 15 minutes, the three rules notify at 0, 5 and 15 minutes. |
 | Name | Kept, up to 100 characters. If an escalation on the site or an earlier policy in the plan has the name, or JSM reserves it (`recipients`, `owner`), the policy ID is added, as in `Platform on-call (PABC123)`. The same goes for the name of the escalation JSM gives a team the plan turns Operations on for. The plan reports `name_changed`. A name that the report filter reads as sensitive, such as `Basic Escalation`, is kept for the escalation: the reports show a placeholder in its place, and `plan.json` holds the name. |
 | Description | Kept, up to 200 characters. A longer one is cut and reported as `description_cut`. One that reads as holding sensitive data, such as a phone number or a credential, is left out and reported as `description_withheld`. |
@@ -84,6 +86,10 @@ Two mappings are **provisional** and may change in a later build. Check the esca
 
 **Which users an escalation can notify.** An escalation is created only when every user it notifies gets a verified account in the same run. Accept those users in the mapping review. [Review and approve user mappings](../review-user-mappings.md)
 
+**Coverage gaps and delays.** [PagerDuty can skip the first level immediately](https://docs.pagerduty.com/incident-management/schedules/schedule-basics#schedule-restrictions) when nobody is on call. [JSM rules use configured delays](https://support.atlassian.com/jira-service-management-cloud/docs/what-are-escalation-policies/). To avoid a late page, the CLI checks every level with a delayed successor. A direct user covers that level. Otherwise the schedules together must cover the common preview window, including overrides. Each schedule contributes only the intervals covered in both its original and reviewed times. Widening a shift cannot hide a gap in PagerDuty. A gap leaves the whole policy for manual review. A last level or a level with an immediate successor needs no such check.
+
+**Which schedules an escalation can notify.** First [activate the schedule](schedules.md#verify-and-activate-staged-schedules) in this workspace. The activation plan leaves policies that need that schedule for a later run. Make a fresh full plan with `--schedules activate` and the same owner and widening choices. Review each `schedules/<schedule ID>/verify-active` item and its dependent policies. A name match, a disabled schedule, or a schedule enabled by hand cannot satisfy this check.
+
 **Where policies without a team go when they cannot be global.** Name one Atlassian team for all of them. The team must have Operations. Use the team's ID, which is at the end of its page address in the Teams directory. The full `ari:cloud:identity::team/<ID>` form works too.
 
 ```sh
@@ -102,11 +108,13 @@ A policy with any of these is not migrated. The plan lists every reason that app
 
 | Message | Why the policy is not migrated | Next action |
 | --- | --- | --- |
-| `target_not_migrated` | A rule notifies a schedule, a user PagerDuty no longer lists, or a target of an unknown type. The plan can stage the schedule itself with `--schedules stage`, as the [schedules guide](schedules.md) describes. This step cannot yet name a schedule as the recipient of a rule, also where the plan stages it. | Create the escalation by hand. For a schedule the plan stages, use the staged schedule in it. Do not create the schedule again. |
+| `target_not_migrated` | A rule needs a schedule without a planned active check, a user PagerDuty no longer lists, or an unknown target type. | Review the listed schedule items and unsupported rules. Activate any missing schedules in this workspace, then plan again with `--schedules activate`. |
+| `schedule_coverage_gap` | One or more levels with a delayed successor have gaps. One task lists all affected rules and their delays. | Review the recipients of each listed rule. Fix the gaps and plan again or configure the escalation by hand. |
+| `no_remaining_responders` | The policy targets only schedules and none has a current or upcoming responder in the reviewed window. | Check the last staffed shift and overrides. Restore coverage and plan again. |
 | `delay_over_a_day` | A rule is reached more than 1440 minutes after the incident. A JSM rule waits at most 1440. | Create the escalation by hand with shorter delays. |
 | `repeat_not_in_plan` | The policy repeats and the site is on JSM Free or JSM Standard, which have no repeat. The CLI never creates the escalation without its repeat. | Create it by hand, or plan again once the site is on JSM Premium or Enterprise, which have repeat. |
 | `repeat_unsupported` | The policy repeats more than 20 times, or its last rule has a delay of 0. | Create the escalation by hand. |
-| `too_many_rules` | The policy spreads into more than 50 JSM rules, one for each user a rule notifies. A JSM escalation holds at most 50. Users that an earlier run linked to the same Atlassian account count once. | Create the escalation by hand with fewer recipients, for example with a schedule or a team in place of single users. |
+| `too_many_rules` | The policy spreads into more than 50 JSM rules, one for each recipient a rule notifies. A JSM escalation holds at most 50. Users that an earlier run linked to the same Atlassian account count once. | Create the escalation by hand with fewer recipients, for example with a schedule or a team in place of single users. |
 | `strategy_unknown` | A rule assigns incidents in a way the CLI does not know. | Create the escalation by hand. |
 | `policy_unreadable` | PagerDuty gave no usable delay, repeat count, target or team ID. Nothing is put in its place. The plan still lists `target_not_migrated` and `strategy_unknown` where they apply. It cannot check the delays, the number of rules or the repeat of such a policy. | Check the policy in PagerDuty, then create the escalation by hand. |
 | `name_unusable` | The name is empty or holds sensitive data, such as a phone number. | Create the escalation by hand under another name. |
@@ -131,13 +139,19 @@ The plan also notes what a created escalation does not carry over. These are inf
 
 ## What apply sends
 
-Each escalation is one item, `escalations/<policy ID>`, and one call. The item comes after `users/<user ID>` for every user the escalation notifies and takes each account from that item's result. The escalation is created with all of its rules or not at all.
+Each `escalations/<policy ID>` create depends on a verified account for every user and a successful live base and final timeline check for every schedule. Apply checks each distinct schedule’s ID, name, source, owner, time zone and enabled state again before sending the policy. For example, if a policy targets a user and a schedule and the schedule was disabled while the run was paused, the CLI sends no create request for that policy.
+
+For a policy that targets only schedules, at least one verified final timeline must still have a current or upcoming responder when the CLI sends the create request. A later shift or an override can supply that coverage. An empty turn alone cannot.
 
 An escalation that follows its PagerDuty team also comes after `teams/<team ID>`, which names the Atlassian team, and after `teams/<team ID>/operations` where the plan turns Operations on. A team that the run creates has no ID when the plan is made, so the escalation takes the team from that item's result.
 
 | Message in the run report | Next action |
 | --- | --- |
-| `target_unavailable` | A user the escalation notifies ended the run without a verified account. No call was made. Resolve the user's mapping, then plan again. |
+| `schedule_read_failed` | The pre-write schedule read failed. Refresh JSM and plan again. |
+| `waiting_for_lookup` | Another create needs the same schedule check for a lookup. Check the named create in `run.md`. Once the lookup is resolved, resume again to recheck the schedule and process the waiting policy. |
+| `no_remaining_responders` | No schedule has a current or upcoming responder in the verified window. Check the last staffed shift and overrides, then refresh both sides and plan again. |
+| `escalation_not_sent` | The run stopped during the pre-write read. No create was sent. Make a fresh plan to try again. |
+| `target_unavailable` | A user or schedule could not be verified. No escalation was created. Resolve the mapping or schedule check and refresh both sides before planning again. |
 | `team_unavailable` | The run gave the policy's PagerDuty team no Atlassian team with Operations: the team was not created, or Operations was not turned on. No call was made. Check the team's items in `run.md`, then plan again. |
 | `too_many_rules` | This run gave a user another Atlassian account than the one an earlier run linked, so the escalation takes more than 50 rules. No call was made. Plan again: the plan counts with the accounts of this run. |
 | `name_taken` | JSM refused the escalation as a conflict with what the site holds, which is its answer to a name that is taken. Plan again to choose a free name, or create the escalation by hand under another name. |
@@ -158,16 +172,25 @@ The link is kept in the workspace. A plan from another workspace does not know t
 
 The CLI points no routing rule or team default at a created escalation. A team's own default escalation stays as it is, also in a team the run turned Operations on for. Until a routing rule of the team names the migrated escalation, the team's alerts go to its default escalation.
 
+## Roll back a policy
+
+Use the IDs in the run report. Redirect any alert routing rules first. Remove or retarget each escalation that uses the schedule and confirm that no policy still references it before disabling or deleting the schedule. These are manual steps.
+
 ## Resume an escalation
 
-Run `jsm-ops-migrator resume` after a pending user becomes ready. An escalation waits for every user it notifies. For example, `escalations/PABC123` stays pending while `users/P7` waits for an invitation to be accepted. An escalation that follows its team also waits for the team: its members wait for their users, Operations waits for the members, and the escalation waits for Operations.
+An escalation waits for each user it notifies and each schedule’s `verify-active` check. For example, `escalations/PABC123` stays pending while `users/P7` waits for an invitation to be accepted. An escalation that follows its team also waits for the team to have Operations enabled.
+
+On resume, the CLI repeats the live timeline check once per schedule needed by an unsent create, even if it passed before the pause. A temporary read error leaves the check pending. A change to the PagerDuty schedule’s time zone invalidates the plan. Refresh PagerDuty and plan again. A changed responder or an expired last shift can also block the create.
+
+If a previous create using the same schedule got no answer, resume first uses the original check to look up that create. The waiting policy’s `waiting_for_lookup` message names the earlier create and the shared check. Once the lookup is resolved, resume again to recheck the schedule and process the waiting policies.
 
 Use the exact item key from `run.md`.
 
 | Command | When to use it |
 | --- | --- |
-| `jsm-ops-migrator resume` | A user the escalation waits for is ready, or a create got no answer. Resume looks an unanswered create up and never sends it again. |
+| `jsm-ops-migrator resume` | A user is ready, a schedule read can be retried, or a create got no answer. Resume looks an unanswered create up and never sends it again. |
 | `jsm-ops-migrator resume --skip-verify users/P7` | Stop waiting for P7. Every escalation that notifies P7 is then left out of this run with `target_unavailable`. The other escalations continue. A team that P7 is a member of continues without P7, and so do its escalations that do not notify P7. |
+| `jsm-ops-migrator resume --skip-verify schedules/PS1/verify-active` | Stop retrying a pending schedule check. New policies that need this check are left out of this run. Other policies can proceed. |
 | `jsm-ops-migrator resume --skip-create escalations/PABC123` | A create got no answer and the lookup found no escalation (`create_unresolved`). Check in JSM that the escalation is absent and wait at least ten minutes from the attempt. The next plan proposes the policy again. |
 
 If a create got no answer, resume looks the escalation up by its name among the escalations that were not in the read of JSM the plan was made from. An escalation with the name counts as the one the create made only if it is enabled and has the description, the rules and the repeat of the create, or no repeat where the create has none. Someone else can make an escalation with that name after the plan read the site. One that differs, or two with the same name, leaves the item unresolved until you check JSM. [Requirements for uncertain creates](../commands.md#resume)

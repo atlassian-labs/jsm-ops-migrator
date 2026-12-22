@@ -29,11 +29,15 @@ type Step struct {
 	Widen   map[string]bool
 	Owners  map[string]string
 	JSMPlan string
-	now     func() time.Time
+	// PolicyTargets reads only the current snapshot. The escalation step owns
+	// the interpretation of policy levels and assignment strategies.
+	PolicyTargets func(context.Context, run.PlanInput) (map[string]bool, error)
+	policyTargets map[string]bool
+	now           func() time.Time
 }
 
 func (Step) Name() string     { return "schedules" }
-func (Step) ReadVersion() int { return 22 }
+func (Step) ReadVersion() int { return 23 }
 
 // A nil owner list means the source omitted ownership. The preview
 // retains the proposed rotations and evidence needed for operator review.
@@ -234,6 +238,13 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 		}
 	}
 	if s.Stage || s.Cutover != "" {
+		if s.Cutover == "activate" && s.PolicyTargets != nil {
+			ids, err := s.PolicyTargets(ctx, in)
+			if err != nil {
+				return plan, err
+			}
+			s.policyTargets = ids
+		}
 		if err := s.stage(&plan, in, sources, targets); err != nil {
 			return plan, err
 		}

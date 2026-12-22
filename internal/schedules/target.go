@@ -70,7 +70,11 @@ func (d destination) body(deps run.Results) scheduleBody {
 }
 
 func (b scheduleBody) matches(want scheduleBody, window period) bool {
-	return validID(b.ID) && b.Name == want.Name && b.Description == want.Description && sameZone(b.Zone, want.Zone, window) && b.Team == want.Team && b.Enabled != nil && !*b.Enabled
+	return b.matchesState(want, window, false)
+}
+
+func (b scheduleBody) matchesState(want scheduleBody, window period, enabled bool) bool {
+	return validID(b.ID) && b.Name == want.Name && b.Description == want.Description && sameZone(b.Zone, want.Zone, window) && b.Team == want.Team && b.Enabled != nil && *b.Enabled == enabled
 }
 
 func (rs restrictions) body() *timeRestriction {

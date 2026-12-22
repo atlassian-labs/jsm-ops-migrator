@@ -66,6 +66,13 @@ func TestAllMembersOverrideFillsOnlyEmptySlot(t *testing.T) {
 		if err := p.convertShifts(eventFixture(e, final), []shiftOverride{fill}, time.UTC); err != nil {
 			t.Fatalf("peer=%v: %v", peer, err)
 		}
+		covered := period{fill.Start, fill.End}
+		if peer {
+			covered = period{start, e.End.Date}
+		}
+		if len(p.Coverage) != 1 || p.Coverage[0] != covered {
+			t.Fatalf("peer=%v: final coverage %+v", peer, p.Coverage)
+		}
 		if len(p.Scoped) != 1 || p.Scoped[0].Rotation != "rotation/R1/event/E1/empty" || p.Scoped[0].User != "B" {
 			t.Fatalf("peer=%v: %+v", peer, p.Scoped)
 		}

@@ -22,6 +22,7 @@ type destination struct {
 	Name     string
 	Zone     string
 	OwnerKey string `json:",omitempty"`
+	Active   bool   `json:",omitempty"`
 }
 
 type assignment struct {
@@ -155,14 +156,25 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 		}
 		id := it.PagerDuty.ID
 		i := sources[id]
+		parent, linked := in.Mappings.Find(*it.PagerDuty, staged)
+		enabled := targets[parent.ID].Enabled
+		active := s.Cutover == "activate" && linked && enabled != nil && *enabled && activated(in.Mappings, id, parent)
+		if active && !s.policyTargets[id] {
+			it.Action = review.Skip
+			it.Summary = "JSM schedule " + parent.ID + " is already active. No new policy needs a live check."
+			plan.Items = append(plan.Items, it)
+			continue
+		}
 		name := fold(i.Name)
-		group, reason, err := s.group(it, i, in, targets, names[name] > 1, byName[name])
+		group, reason, err := s.group(it, i, in, targets, active, names[name] > 1, byName[name])
 		if err != nil {
 			return err
 		}
 		if reason != "" {
 			it.Summary = "Cannot stage " + i.Name + " disabled in JSM."
-			if s.Cutover != "" {
+			if active {
+				it.Summary = "Cannot verify active schedule " + i.Name + " for escalation policies."
+			} else if s.Cutover != "" {
 				it.Summary = "Cannot " + s.Cutover + " " + i.Name + " in JSM."
 			}
 			it.Action = review.Manual
@@ -189,7 +201,7 @@ const emptyShiftPlan = "No active or upcoming shifts to stage in the preview win
 
 func fold(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[string]inventory, duplicate bool, sameName []string) ([]review.Item, string, error) {
+func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[string]inventory, active, duplicate bool, sameName []string) ([]review.Item, string, error) {
 	id := it.PagerDuty.ID
 	p := i.Preview
 	if i.NameWithheld {
@@ -232,10 +244,13 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		return nil, problem, nil
 	}
 	d := destination{Window: p.Window, Model: i.Model, Source: id, Name: i.Name, Zone: i.Zone, OwnerKey: owner}
-	if linked && *t.Enabled {
-		if !sameOwner(t.Owners, owner, in.Earlier) {
-			return nil, parentChanged, nil
-		}
+	if linked && *t.Enabled && !sameOwner(t.Owners, owner, in.Earlier) {
+		return nil, parentChanged, nil
+	}
+	// A manually enabled schedule has no recorded timeline check. Only a
+	// later activation plan can offer an already activated one to policies.
+	d.Active = active
+	if linked && *t.Enabled && !d.Active {
 		group, reason, err := d.children(in, it, p, t)
 		if err != nil || reason != "" {
 			return nil, reason, err
@@ -247,13 +262,13 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		}
 		it.Action = review.Skip
 		it.Summary = "JSM schedule " + parent.ID + " is already enabled. Leave it in place after cutover."
-		it.Details = append(it.Details, "The CLI compares timelines before activation. Compare the enabled schedule in JSM with PagerDuty before using it in a policy.")
+		it.Details = append(it.Details, "The CLI checks coverage before activation. A policy requires a recorded activation in this workspace and a new plan with --schedules activate.")
 		return []review.Item{it}, "", nil
 	}
 	if owner != "" {
 		it.DependsOn = append(it.DependsOn, owner)
 		it.Details = append(it.Details, "Owner from "+owner+". Leave team defaults in place.")
-	} else {
+	} else if !linked {
 		it.Details = append(it.Details, "Create a global schedule.")
 	}
 	users := slices.Clone(p.LayerUsers)
@@ -276,7 +291,11 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		it.Action, it.JSM = review.Verify, &parent
 		it.Summary = "Check the previously staged disabled schedule " + i.Name
 	}
-	it.Details = append(it.Details, "Stage only with approved, Operations-ready participants. Keep disabled until timeline verification and cutover.")
+	if d.Active {
+		it.Summary = "Check the enabled schedule " + i.Name + " before using it in escalation policies"
+	} else {
+		it.Details = append(it.Details, "Stage only with approved, Operations-ready participants. Keep disabled until timeline verification and cutover.")
+	}
 	payload, err := json.Marshal(proposal{destination: d})
 	if err != nil {
 		return nil, "", err
@@ -286,7 +305,11 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	if s.Cutover == "" || err != nil || reason != "" {
 		return group, reason, err
 	}
-	return d.planTimeline(group, s.Cutover, parent, s.Owners[id], p.Timing)
+	mode := s.Cutover
+	if d.Active {
+		mode = activeCheck
+	}
+	return d.planTimeline(group, mode, parent, s.Owners[id], *p)
 }
 
 func sameOwner(owners []reference, key string, earlier map[string]review.Item) bool {
@@ -326,7 +349,7 @@ func (d destination) children(in run.PlanInput, it review.Item, p *preview, targ
 		}
 		if rot.JSM != nil {
 			if !remaining[rot.JSM.ID] {
-				return nil, "Recorded rotation IDs changed. Check the disabled schedule and refresh JSM.", nil
+				return nil, "Recorded rotation IDs changed. Check the schedule and refresh JSM.", nil
 			}
 			delete(remaining, rot.JSM.ID)
 			checked = append(checked, key)
