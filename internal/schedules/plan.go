@@ -46,6 +46,25 @@ const (
 	overrideKind = "schedule_override"
 )
 
+func widenChoice(id string) string {
+	return "To widen the listed same-hour windows, plan with --widen-schedule-windows " + id + ". Without that choice this schedule requires manual review."
+}
+
+func ParseWiden(raw string) (map[string]bool, error) {
+	ids := map[string]bool{}
+	if strings.TrimSpace(raw) == "" {
+		return ids, nil
+	}
+	for _, v := range strings.Split(raw, ",") {
+		id := strings.TrimSpace(v)
+		if !validID(id) || ids[id] {
+			return nil, fmt.Errorf("widen-schedule-windows requires distinct PagerDuty schedule IDs")
+		}
+		ids[id] = true
+	}
+	return ids, nil
+}
+
 func ParseOwners(raw string) (map[string]string, error) {
 	owners := map[string]string{}
 	if strings.TrimSpace(raw) == "" {
@@ -182,6 +201,10 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	if i.Partial || p == nil || p.Window.End.IsZero() {
 		return nil, "Coverage is unverified. Review the schedule preview and refresh discovery.", nil
 	}
+	if p.Timing.needsWidening() && !s.Widen[id] {
+		return nil, widenChoice(id), nil
+	}
+	it.Details = append(it.Details, p.Notes...)
 	if fold(i.Name) == "" || duplicate {
 		return nil, "Choose a distinct nonempty schedule name in PagerDuty and plan again.", nil
 	}
@@ -263,7 +286,7 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	if s.Cutover == "" || err != nil || reason != "" {
 		return group, reason, err
 	}
-	return d.planTimeline(group, s.Cutover, parent, s.Owners[id])
+	return d.planTimeline(group, s.Cutover, parent, s.Owners[id], p.Timing)
 }
 
 func sameOwner(owners []reference, key string, earlier map[string]review.Item) bool {

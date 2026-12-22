@@ -197,9 +197,8 @@ func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 			if err != nil || r.Info.State != review.Completed || len(writes()) != 4 || r.Record.Counts().Done != len(v.Plan.Items) {
 				t.Fatalf("repeat apply: %v %+v", err, r.Record)
 			}
-			// A later source read prunes Friday and Saturday from the
-			// bounded second rotation. Do not silently adopt a different
-			// rotation or replace it and invalidate the existing override.
+			// Source dates keep the restriction stable as the preview advances.
+			// A real edit to the staged rotation still declines dependent overrides.
 			pd, err = engine.Read(ctx, review.PagerDuty)
 			if err != nil {
 				t.Fatal(err)
@@ -208,6 +207,9 @@ func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 			if _, err := engine.SaveMappingApproval(ctx, v, "admin", decisions); err != nil {
 				t.Fatal(err)
 			}
+			changed := saved[1].(rotationBody)
+			changed.Participants = []responder{{"user", "account-D"}}
+			site.Answer("GET", rotations+"/R2", 200, changed)
 			r, err = engine.Apply(ctx, v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
 			if err != nil || len(writes()) != 4 || r.Record.Entries[6].State != review.Declined || r.Record.Entries[7].State != review.Declined {
 				t.Fatalf("changed proposal: %v %+v", err, r.Record)

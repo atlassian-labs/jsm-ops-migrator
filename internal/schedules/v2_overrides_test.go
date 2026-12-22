@@ -156,10 +156,19 @@ func TestV2AdjacentOverridesAtWindowEdges(t *testing.T) {
 	winners := []entry{{records[0].Start, records[1].End, user}, {records[2].Start, records[3].End, user}}
 	src := pdfake.New(t, "test-key")
 	serveOverrideWindow(src, "Etc/UTC", records, winners)
-	item, err := (Step{PD: src.Client()}).readSchedule(t.Context(), layerAPI, "P1", "Etc/UTC", start)
+	step := Step{PD: src.Client()}
+	item, err := step.readSchedule(t.Context(), layerAPI, "P1", "Etc/UTC", start)
 	want := []entry{{start, records[1].End, user}, records[2]}
 	if err != nil || item.Preview == nil || item.Preview.Problem != "" || !slices.Equal(item.Preview.Overrides, want) || !item.Preview.Window.End.Equal(records[2].End) {
-		t.Fatalf("want only the two intersecting overrides: %+v, %v", item.Preview, err)
+		t.Errorf("want only the two intersecting overrides: %+v, %v", item.Preview, err)
+	}
+	// Rounding needs the next layer handoff, but it must not pull the
+	// same responder's next override into the comparison.
+	w := period{start, records[2].End}
+	p := proposal{Source: "P1", Model: "v2", Zone: "Etc/UTC", Timeline: &timelineCheck{}}
+	live, err := step.sourceTimelines(t.Context(), p, w, time.UTC)
+	if err != nil || live.final[""].at(w.End.Add(-time.Second)) != "A" || live.final[""].at(w.End) != "" {
+		t.Fatalf("comparison at the adjacent handoff: %+v, %v", live, err)
 	}
 }
 
@@ -217,7 +226,7 @@ func TestV2DiscoveryRereadsClippedOverrideThroughItsEnd(t *testing.T) {
 			if len(req) != 4 {
 				t.Fatalf("want two bounded pairs of reads, got %+v", req)
 			}
-			for i, until := range []time.Time{horizon, horizon, crossing.End, crossing.End} {
+			for i, until := range []time.Time{horizon.Add(16 * time.Minute), horizon, crossing.End.Add(16 * time.Minute), crossing.End} {
 				path, zone := "/schedules/P1", "Etc/UTC"
 				if i%2 == 1 {
 					path, zone = path+"/overrides", ""
@@ -240,7 +249,7 @@ func TestV2DiscoveryRereadsClippedOverrideThroughItsEnd(t *testing.T) {
 			t.Fatalf("preview=%+v error=%v", item.Preview, err)
 		}
 		req := src.Requests()
-		if len(req) != 6 || req[4].Query.Get("until") != "2027-12-22T04:00:01Z" || req[5].Query.Get("until") != req[4].Query.Get("until") {
+		if len(req) != 6 || req[4].Query.Get("until") != "2027-12-22T04:16:01Z" || req[5].Query.Get("until") != "2027-12-22T04:00:01Z" {
 			t.Fatalf("want enclosing whole-second reads through the last override end, got %+v", req)
 		}
 	})

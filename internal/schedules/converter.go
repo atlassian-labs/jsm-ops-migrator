@@ -42,6 +42,7 @@ type preview struct {
 	Scoped     []scopedShift
 	LayerUsers []string // Includes participants hidden by a higher-priority layer.
 	Notes      []string
+	Timing     timingChanges `json:",omitempty"`
 	Problem    string
 }
 
@@ -59,8 +60,14 @@ func (p preview) details(zone string) []string {
 		}
 		lines = append(lines, fmt.Sprintf("%s preview from %s to %s (UTC, end exclusive).", label, stamp(p.Window.Start), stamp(p.Window.End)))
 	}
+	if len(p.Timing) > 0 {
+		lines = append(lines, "Review the original and proposed times before staging or activation.")
+		lines = append(lines, p.Notes...)
+	}
 	if p.Problem != "" {
 		lines = append(lines, "Coverage unverified. "+p.Problem)
+	} else if len(p.Timing) > 0 {
+		lines = append(lines, "The modeled coverage matches PagerDuty after the listed time changes.")
 	} else if p.ShiftBased && len(p.Rotations) == 0 {
 		lines = append(lines, emptyShiftPlan)
 	} else if p.ShiftBased {
@@ -68,7 +75,9 @@ func (p preview) details(zone string) []string {
 	} else {
 		lines = append(lines, "The modeled JSM rotations match PagerDuty's base and final responders throughout this window.")
 	}
-	lines = append(lines, p.Notes...)
+	if len(p.Timing) == 0 {
+		lines = append(lines, p.Notes...)
+	}
 	for _, o := range p.Overrides {
 		lines = append(lines, fmt.Sprintf("Whole-schedule override from %s to %s: %s.", stamp(o.Start), stamp(o.End), o.User.ID))
 	}
@@ -150,16 +159,25 @@ func (p pdSchedule) convert(window period, records []entry) preview {
 	}
 	slices.SortFunc(result.Overrides, func(a, b entry) int { return a.Start.Compare(b.Start) })
 
-	result.Rotations, result.Notes, err = planRotations(p.Layers, window, loc)
+	result.Rotations, result.Timing, result.Notes, err = planLayerTimes(p.Layers, window, loc)
 	if err != nil {
 		result.Problem = err.Error()
 		return result
+	}
+	if len(result.Timing) != 0 {
+		base, err = result.Timing.layerBase(p.Layers, window, loc)
+		if err != nil {
+			result.Problem = err.Error()
+			return result
+		}
+		final = combine(window, []timeline{overrides, base}, false)
 	}
 	result.Problem = result.verify(loc, base, final)
 	return result
 }
 
 type prepared struct {
+	source             layer
 	start, end, anchor time.Time
 	rotation           rotation
 	mask               week
@@ -192,7 +210,8 @@ func prepare(l layer, window period) (prepared, []string, error) {
 		r.Participants = append(r.Participants, u.User.ID)
 	}
 
-	mask, notes, err := coverage(l.Restrictions)
+	mask, _, err := coverage(l.Restrictions)
+	var notes []string
 	if err != nil {
 		return p, notes, err
 	}
@@ -200,11 +219,11 @@ func prepare(l layer, window period) (prepared, []string, error) {
 		name string
 		t    time.Time
 	}{{"start", l.Start}, {"end", l.End}} {
-		if !edge.t.Before(window.Start) && edge.t.Before(window.End) && !edge.t.Equal(roundDate(edge.t)) {
+		if !edge.t.IsZero() && (!edge.t.Before(window.Start) || roundDate(edge.t).After(window.Start)) && !edge.t.Equal(roundDate(edge.t)) {
 			notes = append(notes, fmt.Sprintf("Rounded %s from %s to %s.", edge.name, stamp(edge.t), stamp(roundDate(edge.t))))
 		}
 	}
-	return prepared{start: roundDate(l.Start), end: roundDate(l.End), anchor: l.Anchor, rotation: r, mask: mask}, notes, nil
+	return prepared{source: l, start: roundDate(l.Start), end: roundDate(l.End), anchor: l.Anchor, rotation: r, mask: mask}, notes, nil
 }
 
 type segmentMask struct {
@@ -213,10 +232,29 @@ type segmentMask struct {
 }
 
 func planRotations(layers []layer, window period, loc *time.Location) ([]rotation, []string, error) {
+	rotations, _, notes, err := buildRotations(layers, window, loc, false)
+	return rotations, notes, err
+}
+
+func buildRotations(layers []layer, window period, loc *time.Location, reviewTimes bool) ([]rotation, timingChanges, []string, error) {
 	from := window.Start
+	// Use source dates for the shape of the current segment. A moving
+	// discovery horizon must not turn a daily restriction into four weekdays.
+	var first time.Time
+	for _, l := range layers {
+		for _, t := range []time.Time{roundDate(l.Start), roundDate(l.End)} {
+			if t.After(first) && !t.After(from) {
+				first = t
+			}
+		}
+	}
+	var changes timingChanges
 	var active []prepared
 	var notes []string
-	points := []time.Time{from}
+	var points []time.Time
+	if !first.IsZero() {
+		points = append(points, first)
+	}
 	for _, l := range layers {
 		if !l.End.IsZero() && !l.End.After(from) {
 			continue
@@ -226,7 +264,7 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 			notes = append(notes, "Layer "+l.ID+": "+note)
 		}
 		if err != nil {
-			return nil, notes, fmt.Errorf("layer %s: %w", l.ID, err)
+			return nil, nil, notes, fmt.Errorf("layer %s: %w", l.ID, err)
 		}
 		active = append(active, p)
 		for _, t := range []time.Time{p.start, p.end} {
@@ -243,13 +281,24 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 			end = points[j+1]
 		}
 		var claimed week
+		slots := slotsInSegment(at, end, loc)
 		for i, p := range active {
 			if at.Before(p.start) || (!p.end.IsZero() && !at.Before(p.end)) {
 				continue
 			}
-			var effective week
-			for k, covered := range p.mask {
-				effective[k] = covered && !claimed[k]
+			effective, rules, segmentNotes, err := segmentCoverage(p, period{at, end}, window, loc, claimed, slots, active[i+1:], reviewTimes)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			for _, rule := range rules {
+				changes.add(rule)
+			}
+			for _, note := range segmentNotes {
+				if !slices.Contains(notes, note) {
+					notes = append(notes, note)
+				}
+			}
+			for k, covered := range effective {
 				claimed[k] = claimed[k] || covered
 			}
 			if effective == (week{}) {
@@ -271,7 +320,7 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 		for _, span := range spans {
 			chunks, err := span.mask.chunks(slotsInSegment(span.start, span.end, loc))
 			if err != nil {
-				return nil, notes, fmt.Errorf("layer %s: %w", p.rotation.Layer, err)
+				return nil, nil, notes, fmt.Errorf("layer %s: %w", p.rotation.Layer, err)
 			}
 			// Discovery advances the beginning of a segment. Its end and
 			// layer stay fixed when earlier segments fall out of the window.
@@ -286,7 +335,7 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 				r.Restrictions = chunk
 				r.Participants, err = r.participantsForWindows(loc)
 				if err != nil {
-					return nil, notes, err
+					return nil, nil, notes, err
 				}
 				if !span.end.IsZero() {
 					r.EndDate = &span.end
@@ -297,7 +346,7 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 				}
 				participantCount += len(r.Participants)
 				if len(out) >= maxScheduleRotations || participantCount > maxScheduleParticipants {
-					return nil, notes, fmt.Errorf("conversion exceeds the JSM schedule limit of 500 rotations or 1000 participants")
+					return nil, nil, notes, fmt.Errorf("conversion exceeds the JSM schedule limit of 500 rotations or 1000 participants")
 				}
 				out = append(out, r)
 			}
@@ -307,7 +356,7 @@ func planRotations(layers []layer, window period, loc *time.Location) ([]rotatio
 			notes = append(notes, fmt.Sprintf("Layer %s: Rounded anchor from %s to %s.", p.rotation.Layer, stamp(p.anchor), stamp(p.rotation.StartDate)))
 		}
 	}
-	return out, notes, nil
+	return out, changes, notes, nil
 }
 
 func civil(t time.Time) time.Time {

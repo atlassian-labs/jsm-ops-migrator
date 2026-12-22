@@ -13,6 +13,17 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 )
 
+// The render includes the next handoff for rounding. A same-user override
+// starting at the exclusive end can be merged into the preceding assignment,
+// even though the override list correctly omits it.
+func (r rendered) trimOverrideLookahead(end time.Time) {
+	for i, v := range r.Entries {
+		if v.Start.Before(end) && v.End.After(end) {
+			r.Entries[i].End = end
+		}
+	}
+}
+
 func (s Step) readV2Preview(ctx context.Context, path string, query url.Values, detail pdSchedule, window period, item *inventory, loc *time.Location) preview {
 	records, err := s.readV2Overrides(ctx, path, query)
 	if err != nil {
@@ -21,24 +32,19 @@ func (s Step) readV2Preview(ctx context.Context, path string, query url.Values, 
 	for {
 		crossing := lastCrossingOverride(window, records)
 		if crossing.End.IsZero() {
+			detail.Overrides.trimOverrideLookahead(window.End)
 			return detail.convert(window, records)
 		}
 		end := crossing.End
 		if !withinVerificationLimit(window.Start, end, loc) {
 			return preview{Window: window, Problem: fmt.Sprintf("The override for %s ending %s requires a JSM timeline page beyond the 730-day verification limit. Either shorten or end the override in PagerDuty and refresh discovery, or set up this schedule manually in JSM.", crossing.User.ID, stamp(end))}
 		}
-		// A winner already rendered through the whole tail needs no second read.
-		if slices.ContainsFunc(detail.Overrides.Entries, func(v entry) bool {
-			return v.Start.Before(window.End) && !v.End.Before(end)
-		}) {
-			return detail.convert(window, records)
-		}
 
 		// Read both endpoints again: an override starting after the original
 		// horizon can take precedence, even if the original record continues.
 		query.Set("until", stamp(ceilSecond(end)))
 		extended := period{window.Start, end}
-		full, err := s.scheduleDetail(ctx, path, query)
+		full, err := s.renderSchedule(ctx, layerAPI, path, query, end)
 		if err != nil {
 			return preview{Window: extended, Problem: "Re-reading PagerDuty through the override end: " + messages.Clean(err.Error())}
 		}

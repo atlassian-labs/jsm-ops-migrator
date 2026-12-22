@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+func (e shiftEvent) rotation(w period, loc *time.Location) (rotation, error) {
+	return e.propose(w, loc, "rotation/R1", new(timingChanges), new([]string))
+}
+
 func twoMembers(start, end, zone, rule string, turns int) shiftEvent {
 	return shiftEvent{
 		reference: reference{ID: "E1"},
@@ -132,7 +136,7 @@ func TestUnsupportedShiftsNeedReview(t *testing.T) {
 		{"RDATE", func(e *shiftEvent) { e.Recurrence = append(e.Recurrence, "RDATE:20270105T180000Z") }},
 		{"relative UTC offset", func(e *shiftEvent) { e.Start.Zone, e.End.Zone = "America/New_York", "America/New_York" }},
 		{"time zone", func(e *shiftEvent) { e.Start.Zone = "Bad/Zone" }},
-		{"half-hour grid", func(e *shiftEvent) { e.End.Date = e.End.Date.Add(time.Minute) }},
+		{"empty window", func(e *shiftEvent) { e.End.Date = e.Start.Date.Add(time.Minute) }},
 		{"300 participants", func(e *shiftEvent) { e.Strategy.Turns = 151 }},
 		{"member", func(e *shiftEvent) { e.Strategy.Members[0].User = "invalid/id" }},
 		{"strategy", func(e *shiftEvent) { e.Strategy.Turns = 0 }},

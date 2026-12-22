@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -25,13 +26,14 @@ type Step struct {
 	Stage bool
 	// Cutover is set by an explicit verify or activate plan. Apply uses the reviewed item.
 	Cutover string
+	Widen   map[string]bool
 	Owners  map[string]string
 	JSMPlan string
 	now     func() time.Time
 }
 
 func (Step) Name() string     { return "schedules" }
-func (Step) ReadVersion() int { return 19 }
+func (Step) ReadVersion() int { return 20 }
 
 // A nil owner list means the source omitted ownership. The preview
 // retains the proposed rotations and evidence needed for operator review.
@@ -210,11 +212,25 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 				lines := []string{"Coverage unverified. Schedule details were unavailable."}
 				if schedule.Preview != nil {
 					lines = schedule.Preview.details(schedule.Zone)
+					if schedule.Preview.Problem == "" && schedule.Preview.Timing.needsWidening() {
+						if (s.Stage || s.Cutover != "") && s.Widen[row.ID] {
+							lines = append(lines, "Widening the listed windows is selected for this plan.")
+						} else if !s.Stage && s.Cutover == "" {
+							lines = append(lines, "To select the displayed widening, use --schedules stage --widen-schedule-windows "+row.ID+".")
+						} else {
+							lines = append(lines, widenChoice(row.ID))
+						}
+					}
 				}
-				plan.SchedulePreviews = append(plan.SchedulePreviews, review.SchedulePreview{ID: row.ID, Details: lines})
+				plan.SchedulePreviews = append(plan.SchedulePreviews, review.SchedulePreview{ID: row.ID, Details: lines, HasTimeChanges: schedule.Preview != nil && len(schedule.Preview.Timing) > 0})
 				item.Details = append(item.Details, "See "+review.SchedulePreviewFile+" in the artifacts directory for the latest coverage check.")
 			}
 			plan.Items = append(plan.Items, item)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.Widen)) {
+		if _, ok := sources[id]; !ok {
+			plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "invalid_schedule_widening", Text: "No PagerDuty schedule matched --widen-schedule-windows " + id + "."})
 		}
 	}
 	if s.Stage || s.Cutover != "" {
@@ -224,6 +240,10 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	} else if len(s.Owners) != 0 {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_owners",
 			Text: "The --schedule-owners setting has no effect in review mode. Use --schedules stage to apply these choices."})
+	}
+	if !s.Stage && s.Cutover == "" && len(s.Widen) != 0 {
+		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_widening",
+			Text: "The --widen-schedule-windows setting has no effect in review mode. Use --schedules stage to apply these choices."})
 	}
 	unavailable, err := in.PagerDuty.List(ctx, s.Name(), "unavailable")
 	if err != nil {

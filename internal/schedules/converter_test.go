@@ -185,7 +185,7 @@ func TestRoundingAndMissingEvidenceAreVisible(t *testing.T) {
 		s.Final.Entries[idx-1].End = s.Final.Entries[idx].Start
 	}
 	p := s.convert(w, s.Overrides.Entries)
-	if len(p.Notes) != 1 || !strings.Contains(p.Problem, "09:00:00Z to 2026-03-02T09:10:00Z: expected Sam, got Lee") {
+	if p.Problem != "" || len(p.Notes) != 1 || !strings.Contains(p.Notes[0], "09:10:00–17:00:00 to 09:00:00–17:00:00") {
 		t.Fatalf("%+v", p)
 	}
 	s.Overrides = rendered{}
@@ -217,7 +217,7 @@ func TestQuarterHourZoneRoundsTheUTCAnchor(t *testing.T) {
 		rendered: rendered{Entries: []entry{{a, a.Add(time.Hour), reference{"Lee"}}, {a.Add(time.Hour), w.End, reference{"Kim"}}}}}
 	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{Entries: []entry{}}}
 	p := s.convert(w, s.Overrides.Entries)
-	if len(p.Notes) != 2 || !strings.Contains(p.Problem, "04:00:00Z to 2026-03-02T04:15:00Z: expected Lee, got Kim") {
+	if len(p.Notes) != 2 || !strings.Contains(p.Problem, "05:00:00Z to 2026-03-02T05:15:00Z: expected nobody, got Lee") {
 		t.Fatalf("%+v", p)
 	}
 }
@@ -232,7 +232,13 @@ func TestHistoricalAnchorExplainsRoundedDailyHandoff(t *testing.T) {
 		rendered: rendered{Entries: []entry{{start, handoff, reference{"Lee"}}, {handoff, w.End, reference{"Kim"}}}}}
 	s := pdSchedule{Zone: "Asia/Kathmandu", Layers: []layer{l}, Final: l.rendered, Overrides: rendered{Entries: []entry{}}}
 	p := s.convert(w, s.Overrides.Entries)
-	if !strings.Contains(p.Problem, "Converted final differs from 2026-03-03T03:00:00Z to 2026-03-03T03:15:00Z: expected Lee, got Kim.") {
+	if !strings.Contains(p.Problem, "expected nobody, got Lee") {
+		t.Fatalf("missing overflow evidence must still block: %s", p.Problem)
+	}
+	// The next responder starts outside the PD window but its rounded handoff falls inside.
+	s.Layers[0].Entries = append(s.Layers[0].Entries, entry{w.End, w.End.AddDate(0, 0, 1), reference{"Lee"}})
+	p = s.convert(w, s.Overrides.Entries)
+	if p.Problem != "" {
 		t.Fatal(p.Problem)
 	}
 	want := "Layer DAY: Rounded anchor from 2026-02-28T03:15:00Z to 2026-02-28T03:00:00Z."

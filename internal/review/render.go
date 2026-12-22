@@ -34,8 +34,9 @@ const SchedulePreviewFile = "schedule-preview.md"
 // SchedulePreview is evidence from the latest source read, independent of
 // the immutable plan a mapping approval signs.
 type SchedulePreview struct {
-	ID      string
-	Details []string
+	HasTimeChanges bool
+	ID             string
+	Details        []string
 }
 
 func RenderSchedulePreviews(read Read, rows []SchedulePreview) []byte {
@@ -46,6 +47,15 @@ func RenderSchedulePreviews(read Read, rows []SchedulePreview) []byte {
 	}
 	if len(rows) == 0 {
 		b.WriteString("No schedules were available to preview.\n")
+	}
+	var adjusted []string
+	for _, row := range rows {
+		if row.HasTimeChanges {
+			adjusted = append(adjusted, code(row.ID))
+		}
+	}
+	if len(adjusted) > 0 {
+		fmt.Fprintf(&b, "Review the original and proposed times for %s before approving the plan. Same-hour widening requires an explicit schedule choice.\n\n", strings.Join(adjusted, ", "))
 	}
 	for _, row := range rows {
 		fmt.Fprintf(&b, "## %s\n\n", code(row.ID))

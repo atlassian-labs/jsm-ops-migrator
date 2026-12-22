@@ -147,6 +147,15 @@ func (w window) occursIn(slots *week) bool {
 	return false
 }
 
+type sameHourWindows struct {
+	windows []window
+}
+
+func (e *sameHourWindows) Error() string {
+	w := e.windows[0]
+	return fmt.Sprintf("JSM rejects the same-hour window on %s at %s–%s. Widening it needs operator review", (time.Monday+time.Weekday(w.From/slotsPerDay))%7, slotClock(w.From), slotClock(w.To))
+}
+
 func (mask week) chunks(slots week) ([]restrictions, error) {
 	daily, full, hasCoverage := true, true, false
 	for i, v := range mask {
@@ -169,14 +178,18 @@ func (mask week) chunks(slots week) ([]restrictions, error) {
 	// Date bounds already limit coverage. Keep the whole restriction when
 	// only part of it occurs, or clipping can invent a same-hour window.
 	var w []window
+	var rejected sameHourWindows
 	for _, x := range runs(mask[:]) {
 		if !x.occursIn(&slots) {
 			continue
 		}
 		if x.From/2 == x.To/2 {
-			return nil, fmt.Errorf("JSM rejects the same-hour window on %s at %s–%s. Widening it needs operator review", (time.Monday+time.Weekday(x.From/slotsPerDay))%7, slotClock(x.From), slotClock(x.To))
+			rejected.windows = append(rejected.windows, x)
 		}
 		w = append(w, x)
+	}
+	if len(rejected.windows) > 0 {
+		return nil, &rejected
 	}
 	var chunks []restrictions
 	for len(w) > 0 {

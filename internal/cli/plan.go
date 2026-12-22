@@ -165,7 +165,7 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 	// its review would show, a setting that nothing checked.
 	if !e.ContactPlan {
 		e.Settings.Services = serviceChoices(env.Config)
-		e.Settings.Schedules = &engine.ScheduleChoices{Mode: env.Config.Schedules, Owners: env.Config.ScheduleOwners}
+		e.Settings.Schedules = &engine.ScheduleChoices{Mode: env.Config.Schedules, Owners: env.Config.ScheduleOwners, Widen: env.Config.WidenScheduleWindows}
 		e.Settings.Escalations = &engine.EscalationChoices{OwnerTeam: env.Config.EscalationOwnerTeam}
 	}
 	act := env.activity("Building the plan")

@@ -70,7 +70,7 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 		lane := combine(p.Window, []timeline{masks[i], base[i]}, false)
 		got[r.Layer] = append(got[r.Layer], lane...)
 	}
-	want, err := computedTimelines(final, p.Window)
+	want, err := p.computedTimelines(final, overrides, loc)
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 	return nil
 }
 
-func computedTimelines(final []computedShift, w period) (map[string]timeline, error) {
+func (p preview) computedTimelines(final []computedShift, overrides []shiftOverride, loc *time.Location) (map[string]timeline, error) {
 	if final == nil {
 		return nil, fmt.Errorf("PagerDuty did not return computed shift assignments")
 	}
@@ -105,8 +105,7 @@ func computedTimelines(final []computedShift, w period) (map[string]timeline, er
 		if a.Start.IsZero() || !a.Start.Before(a.End) {
 			return nil, fmt.Errorf("invalid computed shift interval")
 		}
-		span, ok := intersect(period{a.Start, a.End}, w)
-		if !ok {
+		if len(p.Timing) == 0 && (!a.End.After(p.Window.Start) || !a.Start.Before(p.Window.End)) {
 			continue
 		}
 		key, err := shiftKey(a.Source.Rotation, a.Source.Shift)
@@ -117,14 +116,67 @@ func computedTimelines(final []computedShift, w period) (map[string]timeline, er
 		if err != nil {
 			return nil, fmt.Errorf("computed shift: %w", err)
 		}
-		lanes[key] = append(lanes[key], interval{span, who})
+		lanes[key] = append(lanes[key], interval{period{a.Start, a.End}, who})
 	}
+	bySource := map[string][]shiftOverride{}
+	if len(p.Timing) > 0 {
+		for _, o := range overrides {
+			key, err := shiftKey(o.Rotation, o.Shift)
+			if err != nil || !validID(o.ID) || o.Start.IsZero() || !o.Start.Before(o.End) {
+				return nil, fmt.Errorf("invalid scoped override while checking time changes")
+			}
+			bySource[key] = append(bySource[key], o)
+		}
+	}
+	// Check the original render before moving either edge. Rounding must
+	// never make a contradictory source render appear well formed.
 	for key, lane := range lanes {
 		if err := normalizeShifts(lane, key); err != nil {
 			return nil, err
 		}
+		if len(p.Timing) > 0 {
+			for i, x := range lane {
+				span, err := p.Timing.project(key, x.period, loc)
+				if err != nil {
+					return nil, err
+				}
+				if span != x.period {
+					for _, o := range bySource[key] {
+						if crossesOverrideEdge(x.Start, span.Start, o) || crossesOverrideEdge(x.End, span.End, o) {
+							return nil, fmt.Errorf("time change crosses scoped override %s; review manually", o.ID)
+						}
+					}
+					lane[i].period = span
+				}
+			}
+			if err := normalizeShifts(lane, key); err != nil {
+				return nil, err
+			}
+		}
+		// Preserve the source key even for an in-window empty-member shift.
+		var clipped timeline
+		for _, x := range lane {
+			if span, ok := intersect(x.period, p.Window); ok {
+				clipped = append(clipped, interval{span, x.who})
+			}
+		}
+		if len(clipped) > 0 {
+			lanes[key] = clipped
+		} else {
+			delete(lanes, key)
+		}
 	}
 	return lanes, nil
+}
+
+func crossesOverrideEdge(a, b time.Time, o shiftOverride) bool {
+	if a.Equal(b) {
+		return false
+	}
+	if a.After(b) {
+		a, b = b, a
+	}
+	return (!o.Start.Before(a) && !o.Start.After(b)) || (!o.End.Before(a) && !o.End.After(b))
 }
 
 func normalizeShifts(lane timeline, key string) error {

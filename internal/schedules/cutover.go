@@ -19,14 +19,15 @@ import (
 
 const timelineKind = "schedule_timeline"
 
-// Earlier plans did not retain the operator’s explicit source-team choice.
-const timelineCheckVersion = 2
+// Earlier plans did not bind reviewed time changes to the live comparison.
+const timelineCheckVersion = 4
 
 // The approved plan identifies which staged rotations belong to each source.
 // Live responder intervals are read again on every verification or activation.
 type timelineCheck struct {
 	Version     int
-	OwnerChoice string `json:",omitempty"`
+	Timing      timingChanges `json:",omitempty"`
+	OwnerChoice string        `json:",omitempty"`
 	Rotations   map[string]checkedRotation
 	Expires     map[string]time.Time
 	Until       time.Time
@@ -92,8 +93,8 @@ func (c checkedRotation) cycleEnd(start time.Time, loc *time.Location) time.Time
 	return end
 }
 
-func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string) ([]review.Item, string, error) {
-	check := timelineCheck{Version: timelineCheckVersion, OwnerChoice: ownerChoice, Rotations: map[string]checkedRotation{}, Expires: map[string]time.Time{}, Until: d.Window.End}
+func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string, timing timingChanges) ([]review.Item, string, error) {
+	check := timelineCheck{Version: timelineCheckVersion, Timing: timing, OwnerChoice: ownerChoice, Rotations: map[string]checkedRotation{}, Expires: map[string]time.Time{}, Until: d.Window.End}
 	deps := map[string]bool{}
 	loc, err := time.LoadLocation(d.Zone)
 	if err != nil {
@@ -213,7 +214,11 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 		}
 		return cutoverReadError(it, err)
 	}
-	out := run.Outcome{JSM: it.JSM, Messages: []messages.Message{{Class: messages.Information, Code: "schedule_timelines_match", Text: "Base and final on-call coverage match PagerDuty from " + stamp(verified.Start) + " to " + stamp(verified.End) + " (end exclusive)."}}}
+	match := "Base and final on-call coverage match PagerDuty"
+	if len(p.Timeline.Timing) > 0 {
+		match += " with the reviewed time changes"
+	}
+	out := run.Outcome{JSM: it.JSM, Messages: []messages.Message{{Class: messages.Information, Code: "schedule_timelines_match", Text: match + " from " + stamp(verified.Start) + " to " + stamp(verified.End) + " (end exclusive)."}}}
 	for _, r := range p.Timeline.Rotations {
 		if r.Masked != nil && r.Masked.SuppressUntil.After(verified.Start) {
 			out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: "schedule_base_suppression", Text: "The base comparison accounted for journaled no-one overrides before their rotations become effective. Final coverage was checked as returned by JSM."})

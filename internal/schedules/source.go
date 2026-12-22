@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"strings"
@@ -183,7 +184,7 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	if api.label == "v3" {
 		query.Set("include[]", "final_schedule")
 	}
-	bounded, err := s.scheduleDetail(ctx, path, query)
+	bounded, err := s.renderSchedule(ctx, api, path, query, window.End)
 	if err != nil {
 		if ctx.Err() != nil {
 			return item, ctx.Err()
@@ -210,6 +211,17 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 	}
 	item.Preview = &p
 	return item, nil
+}
+
+// A responder whose v2 handoff rounds backward can enter the comparison
+// from beyond its right edge. Fetch that successor before projecting and
+// clipping the layers. Override reconciliation keeps its original horizon.
+func (s Step) renderSchedule(ctx context.Context, api scheduleAPI, path string, query url.Values, end time.Time) (pdSchedule, error) {
+	if api == layerAPI {
+		query = maps.Clone(query)
+		query.Set("until", stamp(ceilSecond(end.Add(16*time.Minute))))
+	}
+	return s.scheduleDetail(ctx, path, query)
 }
 
 func (s Step) scheduleDetail(ctx context.Context, path string, query url.Values) (pdSchedule, error) {

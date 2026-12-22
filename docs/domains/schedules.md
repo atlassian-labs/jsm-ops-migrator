@@ -24,6 +24,14 @@ When verification fails, the report shows the missing input, unsupported restric
 
 A PagerDuty owner ID refers to the source team reviewed by the Teams step. A team that gains Operations during apply can acquire a default schedule after the inventory was taken. Refresh JSM to see it. An inventory row does not establish a destination schedule for an escalation policy.
 
+## Reviewing time changes
+
+The schedule preview lists the original and proposed times for each affected layer, event or custom shift. Rotation dates round on the UTC half-hour grid. Restriction edges round in the schedule's local time. These grids can differ in zones such as `Asia/Kathmandu`.
+
+When a rounded window occupies the first half of a single hour, JSM can reject it. For example, widening 09:00–09:30 to 09:00–10:00 gives that responder thirty more minutes of coverage. During the listed dates, the added half-hour replaces any responder on call from a lower-priority layer. To select the displayed widenings for schedule PS1, add `--widen-schedule-windows PS1` to the stage plan and to subsequent verify and activate plans. The flag accepts comma-separated PagerDuty schedule IDs. Omitting an affected schedule leaves it for manual review. Review the proposed windows before approving the plan.
+
+Verification re-reads PagerDuty and compares both staged timelines using the reviewed time changes. A different responder, an extra gap, or a new timing change requires another review. Ambiguous changes at a scoped override or DST boundary also require manual review.
+
 ## Staging schedules
 
 Include `--schedules stage` in a full migration plan. Use your site's [user provisioning policy](users.md). For example, on a SCIM site where schedule PS1 is shared and team PT2 will own it, run
@@ -43,7 +51,7 @@ If a create loses its response, use `resume`. The journal checks the disabled sc
 
 An expired override needs no further write. If the response was lost, the journal records that the interval ended and leaves the historical outcome unconfirmed. It saves no new link and never resends the create. A later override can proceed once the temporary no-one assignment ends.
 
-Use `plan --only jsm --schedules stage` with the same provisioning and ownership settings to check the staged objects against the saved source read. A new PagerDuty read moves the preview window. For shift-based schedules, the rotation and event IDs or the custom shift ID identify each rotation across reads. For layer-based schedules, the CLI uses the layer ID, restriction group number and segment end. When a layer segment, finite event or custom shift ends, the planner recognizes the retained rotation by its journaled ID and checks its end date in JSM. An open or still-upcoming destination rotation whose source disappeared requires review. A new read can also drop elapsed weekday windows from bounded rotations. If a rotation no longer matches the proposal, apply leaves it unchanged and declines dependent overrides for review.
+Use `plan --only jsm --schedules stage` with the same provisioning and ownership settings to check the staged objects against the saved source read. A new PagerDuty read moves the preview window. For shift-based schedules, the rotation and event IDs or the custom shift ID identify each rotation across reads. For layer-based schedules, the CLI uses the layer ID, restriction group number and segment end. When a layer segment, finite event or custom shift ends, the planner recognizes the retained rotation by its journaled ID and checks its end date in JSM. An open or still-upcoming destination rotation whose source disappeared requires review. If a rotation no longer matches the proposal, apply leaves it unchanged and declines dependent overrides for review.
 
 Refresh both sides after canceling a PagerDuty override. If its recorded JSM alias still has time remaining, review it in JSM before proceeding. An enabled schedule with a missing or changed unexpired alias also requires review. Ended rotations that remain in JSM count toward the schedule’s rotation and participant limits.
 

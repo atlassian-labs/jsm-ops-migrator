@@ -24,14 +24,15 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 	api := layerAPI
 	// Read enclosing whole seconds from PagerDuty, then clip to the exact
 	// comparison interval, including subsecond assignments at either edge.
+	sourceWindow := p.Timeline.Timing.sourceWindow(w)
 	until := ceilSecond(w.End)
-	query := url.Values{"since": {stamp(w.Start.Truncate(time.Second))}, "until": {stamp(until)}, "overflow": {"true"}, "time_zone": {p.Zone}}
+	query := url.Values{"since": {stamp(sourceWindow.Start.Truncate(time.Second))}, "until": {stamp(until)}, "overflow": {"true"}, "time_zone": {p.Zone}}
 	if p.Model == "v3" {
 		api = shiftAPI
 		query.Set("include[]", "final_schedule")
 	}
 	path := api.path + "/" + p.Source
-	src, err := s.scheduleDetail(ctx, path, query)
+	src, err := s.renderSchedule(ctx, api, path, query, w.End)
 	if err != nil {
 		return out, err
 	}
@@ -50,9 +51,12 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		return out, &timelineDifference{"The live PagerDuty team assignment no longer matches the approved schedule owner. Review the team mapping and plan again."}
 	}
 	if p.Model == "v2" {
-		rotations, _, err := planRotations(src.Layers, w, loc)
+		rotations, changes, _, err := planLayerTimes(src.Layers, sourceWindow, loc)
 		if err != nil {
 			return out, err
+		}
+		if !changes.approvedBy(p.Timeline.Timing) {
+			return out, &timelineDifference{"The live schedule requires an unreviewed time change. Refresh the plan."}
 		}
 		if err := checkLiveCycles(rotations, w, loc); err != nil {
 			return out, err
@@ -82,6 +86,7 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		if crossing := lastCrossingOverride(w, records); crossing.End.After(until) {
 			return out, &timelineDifference{fmt.Sprintf("The PagerDuty override for %s ends at %s, beyond the verification window.%s", crossing.User.ID, stamp(crossing.End), retry)}
 		}
+		src.Overrides.trimOverrideLookahead(w.End)
 		overrides, err := src.Overrides.reconcileOverrides(w, records)
 		if err != nil {
 			return out, &timelineDifference{"PagerDuty override layer: " + err.Error() + "." + retry}
@@ -89,6 +94,13 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		base := combine(w, lanes, false)
 		if diff := difference("PagerDuty layer replay", w, final, combine(w, []timeline{overrides, base}, false)); diff != "" {
 			return out, &timelineDifference{diff + retry}
+		}
+		if len(changes) != 0 {
+			base, err = changes.layerBase(src.Layers, w, loc)
+			if err != nil {
+				return out, err
+			}
+			final = combine(w, []timeline{overrides, base}, false)
 		}
 		return coverageLayers{base: map[string]timeline{"": base}, final: map[string]timeline{"": final}}, nil
 	}
@@ -98,9 +110,14 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 	}
 	// PagerDuty publishes computed assignments after overrides. Its events
 	// and custom shifts give the base before those assignments were replaced.
-	rotations, _, err := (preview{Window: w}).shiftRotations(src, loc)
+	livePreview := preview{Window: sourceWindow}
+	rotations, _, err := livePreview.shiftRotations(src, loc)
 	if err != nil {
 		return out, err
+	}
+	livePreview.Window = w
+	if !livePreview.Timing.approvedBy(p.Timeline.Timing) {
+		return out, &timelineDifference{"The live schedule requires an unreviewed time change. Refresh the plan."}
 	}
 	if len(rotations) == 0 {
 		return out, &timelineDifference{emptyShiftPlan}
@@ -127,7 +144,14 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 			out.lastShiftEnd = lane[len(lane)-1].End
 		}
 	}
-	out.final, err = computedTimelines(src.Final.Assignments, w)
+	var overrides []shiftOverride
+	if len(livePreview.Timing) > 0 {
+		overrides, err = s.shiftOverrides(ctx, path, query)
+		if err != nil {
+			return out, err
+		}
+	}
+	out.final, err = livePreview.computedTimelines(src.Final.Assignments, overrides, loc)
 	return out, err
 }
 

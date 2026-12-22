@@ -32,14 +32,15 @@ type Config struct {
 	// verifies users, as users are once a provisioning policy is chosen.
 	// TeamDecisions holds the operator's choice for a team the plan does
 	// not settle by itself.
-	Teams              string `mapstructure:"teams" yaml:"teams,omitempty"`
-	TeamDecisions      string `mapstructure:"team_decisions" yaml:"team_decisions,omitempty"`
-	Schedules          string `mapstructure:"schedules" yaml:"schedules,omitempty"`
-	ScheduleOwners     string `mapstructure:"schedule_owners" yaml:"schedule_owners,omitempty"`
-	Site               string `mapstructure:"site" yaml:"site,omitempty"`
-	CloudID            string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
-	OrgID              string `mapstructure:"org_id" yaml:"org_id,omitempty"`
-	PagerDutySubdomain string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
+	Teams                string `mapstructure:"teams" yaml:"teams,omitempty"`
+	TeamDecisions        string `mapstructure:"team_decisions" yaml:"team_decisions,omitempty"`
+	Schedules            string `mapstructure:"schedules" yaml:"schedules,omitempty"`
+	WidenScheduleWindows string `mapstructure:"widen_schedule_windows" yaml:"widen_schedule_windows,omitempty"`
+	ScheduleOwners       string `mapstructure:"schedule_owners" yaml:"schedule_owners,omitempty"`
+	Site                 string `mapstructure:"site" yaml:"site,omitempty"`
+	CloudID              string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
+	OrgID                string `mapstructure:"org_id" yaml:"org_id,omitempty"`
+	PagerDutySubdomain   string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
 	// PagerDutyRegion is where the PagerDuty account is hosted, us or eu. A
 	// key works only in its account's region; login finds it and saves it
 	// with the key.
@@ -72,6 +73,7 @@ var configKeys = []configKey{
 	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
 	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
 	{"schedules", "schedules", "review, stage disabled, verify staged timelines, or activate matching schedules (default review)"},
+	{"widen_schedule_windows", "widen-schedule-windows", "comma-separated PagerDuty schedule IDs whose listed same-hour windows may widen to the full hour"},
 	{"schedule_owners", "schedule-owners", "comma-separated SCHEDULE=TEAM pairs of PagerDuty IDs for shared or teamless schedules"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
 	{"cloud_id", "cloud-id", "cloudId of the site (overrides the workspace config)"},

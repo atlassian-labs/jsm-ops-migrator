@@ -33,31 +33,55 @@ type cutoverTimes struct {
 // JSM intervals. Count PATCHes so a misleading run message cannot pass the test.
 func checkChangedEvent(t *testing.T, times cutoverTimes, approved, live shiftEvent, teams []reference, pdEntries, jsmEntries []entry, reason string) {
 	t.Helper()
+	lane := map[string][]entry{"rotation/R1/event/E1": jsmEntries}
+	checkEventCutover(t, times, approved, live, teams, pdEntries, stagedEvent{base: lane, final: lane}, reason)
+}
+
+type stagedEvent struct {
+	base, final map[string][]entry // Independently supplied intervals per staged rotation.
+	overrides   []shiftOverride
+}
+
+func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEvent, teams []reference, pdEntries []entry, stagedData stagedEvent, reason string) {
+	t.Helper()
 	loc, err := time.LoadLocation(approved.Start.Zone)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := destination{Source: "P1", Name: "Support", Model: "v3", Zone: loc.String(), Window: period{times.planned, times.planned.In(loc).AddDate(1, 0, 0)}}
-	r, err := approved.rotation(d.Window, loc)
+	p := preview{Window: d.Window}
+	r, err := approved.propose(d.Window, loc, "rotation/R1", &p.Timing, new([]string))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Layer = "rotation/R1"
+	r.Layer, r.SourceKey = "rotation/R1", "rotation/R1/event/E1"
+	rotations := []rotation{r}
 	parent := review.Ref{Type: staged, ID: "target"}
-	jrot := review.Ref{Type: rotationKind, ID: "J1"}
 	parentKey := scheduleKey(d.Source)
-	rotationKey := parentKey + "/rotation/R1/event/E1"
-	payload, err := json.Marshal(proposal{destination: d, Rotation: &r})
-	if err != nil {
-		t.Fatal(err)
+	deps := run.Results{parentKey: {State: review.Done, JSM: &parent}}
+	var children []review.Item
+	rotationIDs := map[string]string{}
+	for i, r := range rotations {
+		jrot := review.Ref{Type: rotationKind, ID: "J" + strconv.Itoa(i+1)}
+		rotationIDs[r.SourceKey] = jrot.ID
+		key := parentKey + "/" + r.SourceKey
+		payload, err := json.Marshal(proposal{destination: d, Rotation: &r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := review.Item{Key: key, Action: review.Verify, PagerDuty: sourceRef(key, rotationKind), JSM: &jrot, Payload: payload, DependsOn: []string{parentKey}}
+		users := append([]string(nil), r.Participants...)
+		for _, o := range stagedData.overrides {
+			users = append(users, o.To.User)
+		}
+		for _, u := range users {
+			child.DependsOn = append(child.DependsOn, userKey(u))
+			deps[userKey(u)] = run.Result{State: review.Done, JSM: &review.Ref{Type: "user", ID: "account-" + u}}
+		}
+		children = append(children, child)
+		deps[key] = run.Result{State: review.Done, JSM: &jrot}
 	}
-	child := review.Item{Key: rotationKey, Action: review.Verify, PagerDuty: sourceRef(rotationKey, rotationKind), JSM: &jrot, Payload: payload, DependsOn: []string{parentKey}}
-	deps := run.Results{parentKey: {State: review.Done, JSM: &parent}, rotationKey: {State: review.Done, JSM: &jrot}}
-	for _, u := range r.Participants {
-		child.DependsOn = append(child.DependsOn, userKey(u))
-		deps[userKey(u)] = run.Result{State: review.Done, JSM: &review.Ref{Type: "user", ID: "account-" + u}}
-	}
-	items, why, err := d.planTimeline([]review.Item{child}, "activate", parent, "")
+	items, why, err := d.planTimeline(children, "activate", parent, "", p.Timing)
 	if err != nil || why != "" {
 		t.Fatal(why, err)
 	}
@@ -68,7 +92,18 @@ func checkChangedEvent(t *testing.T, times cutoverTimes, approved, live shiftEve
 		assignment.Source.Rotation = "R1"
 		src.Final.Assignments = append(src.Final.Assignments, assignment)
 	}
-	pd.Answer("/v3/schedules/P1", map[string]any{"schedule": src})
+	pd.Answer("/v3/schedules/P1/overrides", map[string]any{"overrides": append([]shiftOverride{}, stagedData.overrides...)})
+	pd.AnswerWith("/v3/schedules/P1", func(q url.Values) any {
+		window := period{at(q.Get("since")), at(q.Get("until"))}
+		snapshot := src
+		snapshot.Final.Assignments = []computedShift{}
+		for _, assignment := range src.Final.Assignments {
+			if _, ok := intersect(period{assignment.Start, assignment.End}, window); ok {
+				snapshot.Final.Assignments = append(snapshot.Final.Assignments, assignment)
+			}
+		}
+		return map[string]any{"schedule": snapshot}
+	})
 	target := site.OpsPath(schedulesPath + "/target")
 	body := d.body(deps)
 	body.ID = parent.ID
@@ -85,14 +120,20 @@ func checkChangedEvent(t *testing.T, times cutoverTimes, approved, live shiftEve
 		if !times.lastPage.IsZero() && !end.Before(times.start.In(loc).AddDate(1, 0, 0)) {
 			receivedLastPage.Store(true)
 		}
-		var periods []map[string]any
-		for _, e := range jsmEntries {
-			if span, ok := intersect(period{e.Start, e.End}, period{start, end}); ok {
-				periods = append(periods, map[string]any{"startDate": span.Start, "endDate": span.End, "type": "base", "responder": responder{"user", "account-" + e.User.ID}})
+		layer := func(entries map[string][]entry) map[string]any {
+			var rows []map[string]any
+			for key, id := range rotationIDs {
+				var periods []map[string]any
+				for _, e := range entries[key] {
+					if span, ok := intersect(period{e.Start, e.End}, period{start, end}); ok {
+						periods = append(periods, map[string]any{"startDate": span.Start, "endDate": span.End, "type": "base", "responder": responder{"user", "account-" + e.User.ID}})
+					}
+				}
+				rows = append(rows, map[string]any{"id": id, "periods": periods})
 			}
+			return map[string]any{"rotations": rows}
 		}
-		layer := map[string]any{"rotations": []any{map[string]any{"id": jrot.ID, "periods": periods}}}
-		return 200, map[string]any{"startDate": start, "endDate": end, "baseTimeline": layer, "finalTimeline": layer}
+		return 200, map[string]any{"startDate": start, "endDate": end, "baseTimeline": layer(stagedData.base), "finalTimeline": layer(stagedData.final)}
 	})
 	step := Step{PD: pd.Client(), Ops: ops.New(site.Client(), "cloud"), now: func() time.Time {
 		if receivedLastPage.Load() {
