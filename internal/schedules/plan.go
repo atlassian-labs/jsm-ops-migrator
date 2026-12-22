@@ -489,7 +489,7 @@ func finishedRotations(links run.Mappings, parent string, start time.Time, remai
 		switch {
 		case len(parts) == 4 && parts[0] == "rotation" && parts[2] != "event":
 			end, _ = time.Parse(time.RFC3339, parts[3])
-		case len(parts) == 4 && parts[0] == "rotation" && parts[2] == "event" && validID(parts[1]) && validID(parts[3]):
+		case len(parts) >= 4 && parts[0] == "rotation" && parts[2] == "event" && validID(parts[1]) && validID(parts[3]) && validEventSuffix(parts[4:]):
 			end = ends[link.JSM.ID]
 		case len(parts) == 2 && parts[0] == "custom" && validID(parts[1]):
 			end = ends[link.JSM.ID]
@@ -500,6 +500,18 @@ func finishedRotations(links run.Mappings, parent string, start time.Time, remai
 		}
 	}
 	return out
+}
+
+// A suppression shares its rotation's key prefix. Counting it as a finished
+// rotation would hide an unrecognized destination rotation on refresh.
+func validEventSuffix(parts []string) bool {
+	if len(parts) >= 2 && (parts[0] == "from" || parts[0] == "extra") {
+		if _, err := time.Parse(time.RFC3339Nano, parts[1]); err != nil {
+			return false
+		}
+		parts = parts[2:]
+	}
+	return len(parts) == 0 || len(parts) == 1 && parts[0] == "empty" || len(parts) == 2 && parts[0] == "member" && validID(parts[1])
 }
 
 func sourceRef(key, kind string) *review.Ref {

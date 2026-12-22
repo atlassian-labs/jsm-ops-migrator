@@ -3,7 +3,9 @@ package schedules
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -20,11 +22,9 @@ func shiftKey(rotation, custom string) (string, error) {
 	}
 }
 
-func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride, loc *time.Location) error {
-	base := make([]timeline, len(p.Rotations))
+func (p *preview) shiftMasks(overrides []shiftOverride, base []timeline, loc *time.Location) ([]timeline, error) {
 	targets := make(map[string]int, len(base))
 	for i, r := range p.Rotations {
-		base[i] = r.render(loc, p.Window)
 		targets[r.SourceKey] = i
 	}
 	var scoped []scopedShift
@@ -34,7 +34,7 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 	seen := map[string]bool{}
 	for _, o := range overrides {
 		if !validID(o.ID) || seen[o.ID] || o.Start.IsZero() || !o.Start.Before(o.End) {
-			return fmt.Errorf("invalid shift override identity or dates")
+			return nil, fmt.Errorf("invalid shift override identity or dates")
 		}
 		seen[o.ID] = true
 		if !o.End.After(p.Window.Start) || !o.Start.Before(p.Window.End) {
@@ -42,7 +42,7 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 		}
 		pieces, err := o.assignments(p, base, loc)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		scoped = append(scoped, pieces...)
 	}
@@ -57,18 +57,32 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 			end = p.Window.End
 		}
 		if m := masks[i]; len(m) > 0 && m[len(m)-1].End.After(start) {
-			return fmt.Errorf("overlapping overrides on %s require review", o.Rotation)
+			return nil, fmt.Errorf("overlapping overrides on %s require review", o.Rotation)
 		}
 		masks[i].add(period{start, end}, o.User)
 	}
 	p.Scoped = scoped
 
+	return masks, nil
+}
+
+func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride, loc *time.Location) error {
+	base := make([]timeline, len(p.Rotations))
+	for i, r := range p.Rotations {
+		base[i] = r.assignments(loc, p.Window)
+	}
+	masks, err := p.shiftMasks(overrides, base, loc)
+	if err != nil {
+		return err
+	}
 	// Compare per source before taking the union. One rotation otherwise
 	// hides a missing shift on another when they have the same responder.
-	got := map[string]timeline{}
-	for i, r := range p.Rotations {
-		lane := combine(p.Window, []timeline{masks[i], base[i]}, false)
-		got[r.Layer] = append(got[r.Layer], lane...)
+	for i := range base {
+		base[i] = combine(p.Window, []timeline{masks[i], base[i]}, false)
+	}
+	got, err := p.rotationCoverage(base)
+	if err != nil {
+		return err
 	}
 	want, err := p.computedTimelines(final, overrides, loc)
 	if err != nil {
@@ -86,9 +100,6 @@ func (p *preview) verifyShifts(final []computedShift, overrides []shiftOverride,
 		}
 		delete(got, r.Layer)
 		expected := want[r.Layer]
-		if err := normalizeShifts(actual, r.Layer); err != nil {
-			return err
-		}
 		if diff := difference("Converted final for "+r.Layer, p.Window, expected, actual); diff != "" {
 			return fmt.Errorf("%s", diff)
 		}
@@ -131,8 +142,11 @@ func (p preview) computedTimelines(final []computedShift, overrides []shiftOverr
 	// Check the original render before moving either edge. Rounding must
 	// never make a contradictory source render appear well formed.
 	for key, lane := range lanes {
-		if err := normalizeShifts(lane, key); err != nil {
-			return nil, err
+		concurrent := slices.ContainsFunc(p.Rotations, func(r rotation) bool { return r.Layer == key && r.ConcurrentEvent != "" })
+		if !concurrent {
+			if err := normalizeShifts(lane, key); err != nil {
+				return nil, err
+			}
 		}
 		if len(p.Timing) > 0 {
 			for i, x := range lane {
@@ -149,8 +163,10 @@ func (p preview) computedTimelines(final []computedShift, overrides []shiftOverr
 					lane[i].period = span
 				}
 			}
-			if err := normalizeShifts(lane, key); err != nil {
-				return nil, err
+			if !concurrent {
+				if err := normalizeShifts(lane, key); err != nil {
+					return nil, err
+				}
 			}
 		}
 		// Preserve the source key even for an in-window empty-member shift.
@@ -161,12 +177,101 @@ func (p preview) computedTimelines(final []computedShift, overrides []shiftOverr
 			}
 		}
 		if len(clipped) > 0 {
+			if concurrent {
+				var err error
+				clipped, err = p.concurrentTimeline(key, clipped, loc)
+				if err != nil {
+					return nil, err
+				}
+			}
 			lanes[key] = clipped
 		} else {
 			delete(lanes, key)
 		}
 	}
 	return lanes, nil
+}
+
+// Preserve the source rotation when checking coverage. Only members of the
+// same all-members event may overlap within that source.
+func (p preview) rotationCoverage(lanes []timeline) (map[string]timeline, error) {
+	type eventKey struct{ source, event string }
+	events := map[eventKey][]timeline{}
+	sources := map[string]timeline{}
+	for i, r := range p.Rotations {
+		if r.ConcurrentEvent == "" {
+			sources[r.Layer] = append(sources[r.Layer], lanes[i]...)
+			continue
+		}
+		lane := slices.Clone(lanes[i])
+		if err := normalizeShifts(lane, r.SourceKey); err != nil {
+			return nil, err
+		}
+		k := eventKey{r.Layer, r.ConcurrentEvent}
+		events[k] = append(events[k], lane)
+	}
+	for k, members := range events {
+		sources[k.source] = append(sources[k.source], combine(p.Window, members, true)...)
+	}
+	for key, lane := range sources {
+		if err := normalizeShifts(lane, key); err != nil {
+			return nil, err
+		}
+	}
+	return sources, nil
+}
+
+// PagerDuty identifies the source rotation on computed assignments, including
+// replacements. Two member-scoped overrides can converge on the same user.
+func (p preview) concurrentTimeline(source string, shifts timeline, loc *time.Location) (timeline, error) {
+	type change struct {
+		at     time.Time
+		member string // Empty for the start or end of an available all-members assignment.
+		delta  int
+	}
+	var edges []change
+	add := func(span period, member string) {
+		edges = append(edges, change{span.Start, member, 1}, change{span.End, member, -1})
+	}
+	for _, x := range shifts {
+		add(x.period, x.who)
+	}
+	for _, r := range p.Rotations {
+		if r.Layer == source && r.ConcurrentEvent != "" {
+			for _, x := range r.assignments(loc, p.Window) {
+				add(x.period, "")
+			}
+		}
+	}
+	slices.SortFunc(edges, func(a, b change) int { return a.at.Compare(b.at) })
+	var result timeline
+	active := map[string]int{}
+	count, available := 0, 0
+	for i := 0; i < len(edges); {
+		start := edges[i].at
+		for i < len(edges) && edges[i].at.Equal(start) {
+			e := edges[i]
+			i++
+			if e.member == "" {
+				available += e.delta
+				continue
+			}
+			count += e.delta
+			if e.member != noOne {
+				active[e.member] += e.delta
+				if active[e.member] == 0 {
+					delete(active, e.member)
+				}
+			}
+		}
+		if count > 1 && count > available {
+			return nil, fmt.Errorf("overlapping assignments within %s exceed the available simultaneous members", source)
+		}
+		if i < len(edges) && len(active) > 0 {
+			result.add(period{start, edges[i].at}, strings.Join(slices.Sorted(maps.Keys(active)), ", "))
+		}
+	}
+	return result, nil
 }
 
 func crossesOverrideEdge(a, b time.Time, o shiftOverride) bool {
@@ -216,7 +321,7 @@ func (o shiftOverride) assignments(p *preview, base []timeline, loc *time.Locati
 		}
 		lane := base[i]
 		if o.End.After(p.Window.End) {
-			lane = r.render(loc, period{p.Window.Start, o.End})
+			lane = r.assignments(loc, period{p.Window.Start, o.End})
 		}
 		for _, x := range lane {
 			if x.who != from || !x.End.After(o.Start) || !x.Start.Before(o.End) {
@@ -231,6 +336,12 @@ func (o shiftOverride) assignments(p *preview, base []timeline, loc *time.Locati
 			}
 			pieces = append(pieces, scopedShift{ID: o.ID, Rotation: r.SourceKey, User: to,
 				Start: start, End: end, Piece: end.Before(o.End)})
+		}
+	}
+	slices.SortFunc(pieces, func(a, b scopedShift) int { return a.Start.Compare(b.Start) })
+	for i := 1; i < len(pieces); i++ {
+		if pieces[i].Start.Before(pieces[i-1].End) {
+			return nil, fmt.Errorf("override %s matches overlapping assignments", o.ID)
 		}
 	}
 	if len(pieces) == 0 && !o.Start.Before(p.Window.Start) {

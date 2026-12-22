@@ -27,11 +27,13 @@ type layer struct {
 type rotation struct {
 	Name, Layer, Type      string
 	SourceKey              string
+	ConcurrentEvent        string `json:",omitempty"` // Rotations belonging to one all-members event.
 	Length                 int
 	StartDate              time.Time
 	EndDate, SuppressUntil *time.Time
 	Participants           []string
 	Restrictions           restrictions
+	occurrenceStride       int // Only used when reconstructing assignments from live PagerDuty events.
 }
 
 type preview struct {
@@ -363,9 +365,20 @@ func civil(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
 }
 
+// JSM needs every participant turn, including noone padding between occurrences.
+func (r rotation) render(loc *time.Location, window period) timeline {
+	return r.renderTurns(loc, window, 1)
+}
+
+// Only real occurrences can be filled by a scoped override. Keep empty
+// members on those turns while skipping the padding between them.
+func (r rotation) assignments(loc *time.Location, window period) timeline {
+	return r.renderTurns(loc, window, r.occurrenceStride)
+}
+
 // All JSM hand-offs follow the schedule's local clock. Visit both occurrences
 // of a repeated local hour and count turns from the original rotation anchor.
-func (r rotation) render(loc *time.Location, window period) timeline {
+func (r rotation) renderTurns(loc *time.Location, window period, stride int) timeline {
 	start, end := window.Start, window.End
 	if r.StartDate.After(start) {
 		start = r.StartDate
@@ -402,7 +415,9 @@ func (r rotation) render(loc *time.Location, window period) timeline {
 		if r.Restrictions.active(local) {
 			size := int64(len(r.Participants))
 			index := (cycle.participantTurn(n)%size + size) % size
-			out.add(period{t, next}, r.Participants[index])
+			if stride <= 1 || index%int64(stride) == 0 {
+				out.add(period{t, next}, r.Participants[index])
+			}
 		}
 		t = next
 	}

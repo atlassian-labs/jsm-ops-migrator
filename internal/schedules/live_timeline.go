@@ -32,7 +32,8 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		query.Set("include[]", "final_schedule")
 	}
 	path := api.path + "/" + p.Source
-	src, err := s.renderSchedule(ctx, api, path, query, w.End)
+	render := renderQuery(query, w.End)
+	src, err := s.scheduleDetail(ctx, path, render)
 	if err != nil {
 		return out, err
 	}
@@ -104,8 +105,8 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		}
 		return coverageLayers{base: map[string]timeline{"": base}, final: map[string]timeline{"": final}}, nil
 	}
-	query.Del("include[]")
-	if err := s.readCustomShifts(ctx, path, query, &src); err != nil {
+	render.Del("include[]")
+	if err := s.readCustomShifts(ctx, path, render, &src); err != nil {
 		return out, err
 	}
 	// PagerDuty publishes computed assignments after overrides. Its events
@@ -125,34 +126,59 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 	if err := checkLiveCycles(rotations, w, loc); err != nil {
 		return out, err
 	}
-	out.base = map[string]timeline{}
+	livePreview.Rotations = rotations
+	base := make([]timeline, len(rotations))
 	allFinite := true
-	for _, r := range rotations {
+	for i, r := range rotations {
 		allFinite = allFinite && r.EndDate != nil
-		out.base[r.Layer] = append(out.base[r.Layer], r.render(loc, w)...)
+		base[i] = r.assignments(loc, w)
 	}
-	// For finite events, an effective-until date can fall in a gap after
-	// the last assignment. Use the actual end of verified base coverage.
+	out.base, err = livePreview.rotationCoverage(base)
+	if err != nil {
+		return out, err
+	}
+	// A member-scoped override can fill an empty shift. Keep its end for
+	// expiry even when the combined base has no on-call responder.
 	if allFinite {
 		out.lastShiftEnd = w.Start
-	}
-	for key, lane := range out.base {
-		if err := normalizeShifts(lane, key); err != nil {
-			return out, err
-		}
-		if allFinite && len(lane) != 0 && lane[len(lane)-1].End.After(out.lastShiftEnd) {
-			out.lastShiftEnd = lane[len(lane)-1].End
+		for _, lane := range base {
+			if len(lane) != 0 && lane[len(lane)-1].End.After(out.lastShiftEnd) {
+				out.lastShiftEnd = lane[len(lane)-1].End
+			}
 		}
 	}
 	var overrides []shiftOverride
-	if len(livePreview.Timing) > 0 {
-		overrides, err = s.shiftOverrides(ctx, path, query)
+	concurrent := slices.ContainsFunc(rotations, func(r rotation) bool { return r.ConcurrentEvent != "" })
+	if concurrent || len(livePreview.Timing) > 0 {
+		overrides, err = s.shiftOverrides(ctx, path, render)
 		if err != nil {
 			return out, err
 		}
 	}
 	out.final, err = livePreview.computedTimelines(src.Final.Assignments, overrides, loc)
-	return out, err
+	if err != nil || !concurrent {
+		return out, err
+	}
+	// The combined responder set alone cannot detect two member-scoped
+	// rotations swapping assignments. Also compare each checked copy.
+	masks, err := livePreview.shiftMasks(overrides, base, loc)
+	if err != nil {
+		return out, err
+	}
+	for i, r := range rotations {
+		if r.ConcurrentEvent == "" {
+			continue
+		}
+		final := combine(w, []timeline{masks[i], base[i]}, false)
+		if err := normalizeShifts(final, r.SourceKey); err != nil {
+			return out, err
+		}
+		if err := normalizeShifts(base[i], r.SourceKey); err != nil {
+			return out, err
+		}
+		out.base[r.SourceKey], out.final[r.SourceKey] = base[i], final
+	}
+	return out, nil
 }
 
 // The source query was bounded by the approved plan. If a live edit moved
@@ -430,6 +456,9 @@ func (layer timelineLayer) lanes(p proposal, accounts map[string]string, w perio
 			lane = lane.within(period{maskEnd, w.End})
 		}
 		groups[key] = append(groups[key], lane)
+		if info.MemberSource != "" {
+			groups[info.MemberSource] = append(groups[info.MemberSource], lane)
+		}
 	}
 	if len(seen) != len(p.Timeline.Rotations) {
 		return nil, &timelineDifference{"JSM omitted a staged rotation from the requested timeline."}

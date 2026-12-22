@@ -102,10 +102,32 @@ func (r rotation) body(deps run.Results) rotationBody {
 	return b
 }
 
+func (r *timeRestriction) matches(want *timeRestriction) bool {
+	if r == nil || want == nil || want.Type != "weekday-and-time-of-day" || len(want.Weekly) == 0 {
+		return reflect.DeepEqual(r, want)
+	}
+	if r.Type != want.Type || !reflect.DeepEqual(r.Daily, want.Daily) || len(r.Weekly) != len(want.Weekly) {
+		return false
+	}
+	// JSM can reorder weekday windows on readback. Count complete windows so
+	// a duplicate cannot stand in for a missing weekday or a different handoff.
+	remaining := make(map[clockWindow]int, len(want.Weekly))
+	for _, window := range want.Weekly {
+		remaining[window]++
+	}
+	for _, window := range r.Weekly {
+		if remaining[window] == 0 {
+			return false
+		}
+		remaining[window]--
+	}
+	return true
+}
+
 func (b rotationBody) matches(want rotationBody) bool {
 	sameEnd := b.End == nil && want.End == nil || b.End != nil && want.End != nil && b.End.Equal(*want.End)
 	return validID(b.ID) && b.Name == want.Name && b.Type == want.Type && b.Length == want.Length &&
-		b.Start.Equal(want.Start) && sameEnd && slices.Equal(b.Participants, want.Participants) && reflect.DeepEqual(b.Restriction, want.Restriction)
+		b.Start.Equal(want.Start) && sameEnd && slices.Equal(b.Participants, want.Participants) && b.Restriction.matches(want.Restriction)
 }
 
 func (o assignment) body(deps run.Results, now time.Time) overrideBody {

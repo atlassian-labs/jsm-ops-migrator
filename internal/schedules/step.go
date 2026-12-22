@@ -33,7 +33,7 @@ type Step struct {
 }
 
 func (Step) Name() string     { return "schedules" }
-func (Step) ReadVersion() int { return 20 }
+func (Step) ReadVersion() int { return 21 }
 
 // A nil owner list means the source omitted ownership. The preview
 // retains the proposed rotations and evidence needed for operator review.

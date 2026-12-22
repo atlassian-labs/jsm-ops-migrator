@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
@@ -24,6 +26,164 @@ func shiftJSON(t *testing.T, name string) json.RawMessage {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+func refreshShiftPlan(t *testing.T, engine *run.Engine) *run.PlanVersion {
+	t.Helper()
+	ctx := t.Context()
+	pd, err := engine.Read(ctx, review.PagerDuty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsm, err := engine.Read(ctx, review.JSM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Plan(ctx, pd, jsm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Version
+}
+
+func TestEventReceiptsRejectMalformedAndSuppressionKeys(t *testing.T) {
+	for _, suffix := range []string{"from/bad-date", "extra/2027-01-05T13:00:00Z/suppress", "member", "member/C/suppress", "empty/suppress"} {
+		if validEventSuffix(strings.Split(suffix, "/")) {
+			t.Errorf("accepted %q as a finished rotation", suffix)
+		}
+	}
+}
+
+func TestReplanRetainsFinishedEventRotations(t *testing.T) {
+	now := at("2027-01-03T00:00:00Z")
+	clock := func() time.Time { return now }
+	src, site := pdfake.New(t, "test-key"), newSite(t)
+	step := Step{PD: src.Client(), Ops: ops.New(site.Client(), "cloud"), JSMPlan: "premium", Stage: true, now: clock}
+	engine := journalEngine(t, clock, verifiedUsers{}, step)
+
+	// Thursday's refresh leaves only Friday's turn active. Both copies of
+	// the Monday event and its extra Tuesday shift have also ended.
+	monday := at("2027-01-04T09:00:00Z")
+	turns := newCutoverEvent(monday, 2*time.Hour, "Etc/UTC", "FREQ=DAILY;COUNT=5", "A", "B")
+	turns.Recurrence = append(turns.Recurrence, "EXDATE:20270105T090000Z,20270107T090000Z")
+	shared := newCutoverEvent(monday.Add(4*time.Hour), 2*time.Hour, "Etc/UTC", "FREQ=DAILY;COUNT=1", "C")
+	shared.Strategy.Type, shared.Strategy.Turns = "every_member_assignment_strategy", 0
+	shared.Strategy.Members = append(shared.Strategy.Members, shiftMember{Type: "empty_member"})
+	shared.Recurrence = append(shared.Recurrence, "RDATE:20270105T130000Z")
+	data := eventFixture(turns, nil)
+	data.ID, data.Name, data.Zone, data.Type, data.Teams = "P1", "Support", "Etc/UTC", "schedule_v3", []reference{}
+	data.Rotations = append(data.Rotations, shiftRotation{reference{"R2"}, []shiftEvent{shared}})
+	for i, who := range []string{"A", "B", "A"} {
+		start := monday.AddDate(0, 0, 2*i)
+		data.Final.Assignments = append(data.Final.Assignments, assignmentAt(start, start.Add(2*time.Hour), who))
+	}
+	for day := range 2 {
+		start := shared.Start.Date.AddDate(0, 0, day)
+		a := assignmentAt(start, start.Add(2*time.Hour), "C")
+		a.Source.Rotation = "R2"
+		data.Final.Assignments = append(data.Final.Assignments, a)
+	}
+	src.List("/schedules", "schedules", nil)
+	src.List("/v3/schedules", "schedules", []any{reference{"P1"}})
+	src.Answer("/v3/schedules/P1", map[string]any{"schedule": data})
+	src.Answer("/v3/schedules/P1/overrides", map[string]any{"overrides": []shiftOverride{}})
+	path := site.OpsPath(schedulesPath)
+	site.List("GET", path, "values", nil)
+	v := refreshShiftPlan(t, engine)
+	var decisions []review.MappingDecision
+	deps := run.Results{}
+	for _, id := range []string{"A", "B", "C", "D"} {
+		decisions = append(decisions, review.MappingDecision{PagerDutyID: id, Decision: "accept", AccountID: "account-" + id})
+		deps[userKey(id)] = run.Result{JSM: &review.Ref{Type: "user", ID: "account-" + id}}
+	}
+	if _, err := engine.SaveMappingApproval(t.Context(), v, "admin", decisions); err != nil {
+		t.Fatal(err)
+	}
+	parent := scheduleBody{ID: "S1", Name: data.Name, Zone: data.Zone, Enabled: new(bool), Description: stagedDescription + data.ID}
+	site.Answer("POST", path, 201, parent)
+	site.Answer("GET", path+"/S1", 200, parent)
+	rotations := path + "/S1/rotations"
+	var saved []any
+	ids := map[string]string{}
+	for _, it := range v.Plan.Items {
+		if it.PagerDuty == nil || it.PagerDuty.Type != rotationKind {
+			continue
+		}
+		p, err := decode(it)
+		if err != nil || p.Rotation == nil {
+			t.Fatalf("initial rotation %s: %v", it.Key, err)
+		}
+		body := p.Rotation.body(deps)
+		body.ID = "J" + strconv.Itoa(len(saved)+1)
+		if strings.HasSuffix(it.Key, "/empty") && !slices.Equal(body.Participants, []responder{{Type: "noone"}}) {
+			t.Fatalf("empty slot: %v", body.Participants)
+		}
+		ids[it.Key] = body.ID
+		saved = append(saved, body)
+		site.Fail("POST", rotations, jsmfake.Fault{Status: 201, Body: body})
+	}
+	result, err := engine.Apply(t.Context(), v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Info.State != review.Completed || result.Record.Counts().Done != len(v.Plan.Items) || len(saved) != 7 {
+		t.Fatalf("stage: rotations=%d, messages=%v, record=%+v", len(saved), v.Plan.Messages, result.Record.Entries)
+	}
+	now = at("2027-01-07T09:00:00Z")
+	site.List("GET", path, "values", []any{parent})
+	site.List("GET", rotations, "values", saved)
+	site.List("GET", path+"/S1/overrides", "values", nil)
+	const first = "schedules/P1/rotation/R1/event/E1"
+	const second = "schedules/P1/rotation/R2/event/E1"
+	want := map[string]string{
+		first:                                "2027-01-05T09:00:00Z",
+		first + "/from/2027-01-06T09:00:00Z": stamp(now),
+		first + "/from/2027-01-08T09:00:00Z": "",
+		second + "/member/C":                 "2027-01-04T15:00:00Z",
+		second + "/empty":                    "2027-01-04T15:00:00Z",
+		second + "/extra/2027-01-05T13:00:00Z/member/C": "2027-01-05T15:00:00Z",
+		second + "/extra/2027-01-05T13:00:00Z/empty":    "2027-01-05T15:00:00Z",
+	}
+	refreshed := refreshShiftPlan(t, engine)
+	for _, it := range refreshed.Plan.Items {
+		if it.PagerDuty == nil || it.PagerDuty.Type != rotationKind {
+			continue
+		}
+		end, ok := want[it.Key]
+		if !ok || it.Action != review.Verify || it.JSM == nil || it.JSM.ID != ids[it.Key] {
+			t.Fatalf("unexpected rotation after refresh: %+v", it)
+		}
+		p, err := decode(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if end == "" {
+			if p.Rotation == nil || p.Finished != nil {
+				t.Fatalf("lost upcoming rotation %s", it.Key)
+			}
+		} else if p.Finished == nil || stamp(*p.Finished) != end {
+			t.Fatalf("%s finished=%v want %q", it.Key, p.Finished, end)
+		}
+		delete(want, it.Key)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing rotations %v: %v", want, refreshed.Plan.Messages)
+	}
+	extraID := ids[second+"/extra/2027-01-05T13:00:00Z/member/C"]
+	for i, raw := range saved {
+		r := raw.(rotationBody)
+		if r.ID == extraID {
+			r.End = nil
+			saved[i] = r
+		}
+	}
+	site.List("GET", rotations, "values", saved)
+	drift := refreshShiftPlan(t, engine)
+	if !slices.ContainsFunc(drift.Plan.Messages, func(m messages.Message) bool {
+		return m.Item == scheduleKey(data.ID) && strings.Contains(m.Text, "unrecognized rotations")
+	}) {
+		t.Fatalf("reopened extra shift: %v", drift.Plan.Messages)
+	}
 }
 
 func TestStageConcurrentShiftsThroughJournal(t *testing.T) {
@@ -82,7 +242,7 @@ func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryS
 	}
 	for i, req := range reqs[3:] {
 		q := req.Query
-		if q.Get("since") != stamp(now) || q.Get("until") != "2028-01-03T00:00:00Z" || q.Get("time_zone") != "Etc/UTC" || q.Get("overflow") != "true" || q.Has("limit") ||
+		if q.Get("since") != stamp(now) || q.Get("until") != "2028-01-03T00:16:00Z" || q.Get("time_zone") != "Etc/UTC" || q.Get("overflow") != "true" || q.Has("limit") ||
 			i == 0 && q.Get("include[]") != "final_schedule" || i == 1 && q.Has("include[]") {
 			t.Fatal(req)
 		}
@@ -191,22 +351,7 @@ func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryS
 		r := raw.(rotationBody)
 		site.Answer("GET", rotations+"/"+r.ID, 200, r)
 	}
-	refresh := func() *run.PlanVersion {
-		t.Helper()
-		pd, err := engine.Read(ctx, review.PagerDuty)
-		if err != nil {
-			t.Fatal(err)
-		}
-		jsm, err := engine.Read(ctx, review.JSM)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := engine.Plan(ctx, pd, jsm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result.Version
-	}
+	refresh := func() *run.PlanVersion { return refreshShiftPlan(t, engine) }
 	v = refresh()
 	finished := map[string]time.Time{}
 	for _, item := range v.Plan.Items {

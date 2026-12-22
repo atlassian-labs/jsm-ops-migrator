@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Parse only recurrence components with an exact rotation representation.
-// In particular, EXDATE and RDATE change the phase of later hand-offs.
+// COUNT and UNTIL bound the ordinary occurrences. An added date can still
+// take a turn after the last occurrence, so it stays outside this rule.
 type recurrence struct {
 	frequency string
 	interval  int
@@ -21,7 +21,7 @@ type recurrence struct {
 func parseRecurrence(lines []string) (recurrence, error) {
 	rule := recurrence{interval: 1}
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "RRULE:") {
-		return rule, fmt.Errorf("expected a single RRULE without EXDATE or RDATE exceptions")
+		return rule, fmt.Errorf("expected one RRULE for the regular shift pattern")
 	}
 	seen := map[string]bool{}
 	for part := range strings.SplitSeq(strings.TrimPrefix(lines[0], "RRULE:"), ";") {
@@ -82,7 +82,7 @@ func parseRecurrence(lines []string) (recurrence, error) {
 	return rule, nil
 }
 
-func (e shiftEvent) propose(w period, loc *time.Location, source string, changes *timingChanges, notes *[]string) (rotation, error) {
+func (e shiftEvent) propose(w period, loc *time.Location, source string, dates datedExceptions, changes *timingChanges, notes *[]string) (rotation, error) {
 	var r rotation
 	rule, err := parseRecurrence(e.Recurrence)
 	if err != nil {
@@ -120,15 +120,12 @@ func (e shiftEvent) propose(w period, loc *time.Location, source string, changes
 		if r.EndDate.Year() > 9999 || !r.EndDate.After(anchor) {
 			return r, fmt.Errorf("invalid event end date")
 		}
-		if !r.EndDate.After(w.Start) {
-			return r, nil
+		if !r.EndDate.After(w.Start) && !dates.addsCoverageAfter(w.Start, e.Until, zone, width) {
+			return rotation{}, nil
 		}
 		if !r.EndDate.After(e.Since) {
 			return r, fmt.Errorf("invalid effective end")
 		}
-	}
-	if e.Strategy.Type == "every_member_assignment_strategy" {
-		return r, fmt.Errorf("all-members-on-call events need manual review")
 	}
 	if e.Strategy.Type != "rotating_member_assignment_strategy" || e.Strategy.Turns <= 0 || len(e.Strategy.Members) == 0 {
 		return r, fmt.Errorf("missing or unsupported assignment strategy")
@@ -274,6 +271,7 @@ func (e shiftEvent) propose(w period, loc *time.Location, source string, changes
 	if turns > 300 || stride > 300 || len(e.Strategy.Members) > 300/(stride*turns) {
 		return r, fmt.Errorf("event needs more than 300 participants")
 	}
+	r.occurrenceStride = stride
 	for _, m := range e.Strategy.Members {
 		user, err := m.participant()
 		if err != nil {

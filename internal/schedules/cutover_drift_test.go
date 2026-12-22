@@ -50,12 +50,10 @@ func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEve
 	}
 	d := destination{Source: "P1", Name: "Support", Model: "v3", Zone: loc.String(), Window: period{times.planned, times.planned.In(loc).AddDate(1, 0, 0)}}
 	p := preview{Window: d.Window}
-	r, err := approved.propose(d.Window, loc, "rotation/R1", &p.Timing, new([]string))
+	rotations, err := p.eventRotations("R1", approved, loc, new([]string))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Layer, r.SourceKey = "rotation/R1", "rotation/R1/event/E1"
-	rotations := []rotation{r}
 	parent := review.Ref{Type: staged, ID: "target"}
 	parentKey := scheduleKey(d.Source)
 	deps := run.Results{parentKey: {State: review.Done, JSM: &parent}}
@@ -75,6 +73,9 @@ func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEve
 			users = append(users, o.To.User)
 		}
 		for _, u := range users {
+			if u == noOne {
+				continue
+			}
 			child.DependsOn = append(child.DependsOn, userKey(u))
 			deps[userKey(u)] = run.Result{State: review.Done, JSM: &review.Ref{Type: "user", ID: "account-" + u}}
 		}
