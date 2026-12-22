@@ -59,6 +59,7 @@ func (s Step) readV2Preview(ctx context.Context, path string, query url.Values, 
 		if !maps.Equal(overrideCounts(window, records), overrideCounts(window, list)) {
 			return preview{Window: extended, Problem: "PagerDuty overrides changed during the extended read. Refresh discovery."}
 		}
+		full.Zone = refreshed.Zone
 		*item = refreshed
 		detail, window, records = full, extended, list
 	}

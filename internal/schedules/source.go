@@ -146,12 +146,20 @@ func (s Step) readCollection(ctx context.Context, w *discover.Writer, api schedu
 // responses that omit the zone, obtain it before asking for a rendered window.
 func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string, now time.Time) (inventory, error) {
 	path := api.path + "/" + id
+	reported := zone
+	inventoryOf := func(detail pdSchedule) (inventory, error) {
+		item, err := detail.inventory(id, api)
+		if err == nil && (reported == "" || detail.Zone != item.Zone) {
+			reported = detail.Zone
+		}
+		return item, err
+	}
 	plain := func() (inventory, error) {
 		detail, err := s.scheduleDetail(ctx, path, nil)
 		if err != nil {
 			return inventory{}, err
 		}
-		return detail.inventory(id, api)
+		return inventoryOf(detail)
 	}
 	var item inventory
 	if zone == "" {
@@ -162,8 +170,7 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 		}
 		zone = item.Zone
 	}
-	unverified := func(p preview) (inventory, error) {
-		p.ShiftBased = api.label == "v3"
+	withPreview := func(p preview) (inventory, error) {
 		if item.Model == "" {
 			var err error
 			item, err = plain()
@@ -171,12 +178,17 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 				return item, err
 			}
 		}
+		p.ShiftBased = api.label == "v3"
+		if reported != item.Zone && api.zone(reported) == item.Zone {
+			p.Notes = append(p.Notes, fmt.Sprintf("PagerDuty time zone %q maps to %s.", reported, item.Zone))
+		}
 		item.Preview = &p
 		return item, nil
 	}
+	zone = api.zone(zone)
 	loc, err := time.LoadLocation(zone)
 	if zone == "" || zone == "Local" || err != nil {
-		return unverified(preview{Problem: "Unknown schedule time zone."})
+		return withPreview(preview{Problem: fmt.Sprintf("Unknown schedule time zone %q. Choose an IANA time zone in PagerDuty and refresh discovery.", messages.Clean(reported))})
 	}
 	start := ceilSecond(now.In(loc))
 	window := period{start.UTC(), start.AddDate(1, 0, 0).UTC()}
@@ -190,28 +202,27 @@ func (s Step) readSchedule(ctx context.Context, api scheduleAPI, id, zone string
 		if ctx.Err() != nil {
 			return item, ctx.Err()
 		}
-		return unverified(preview{Window: window, Problem: "PagerDuty could not render the requested window. " + messages.Clean(err.Error())})
+		return withPreview(preview{Window: window, Problem: "PagerDuty could not render the requested window. " + messages.Clean(err.Error())})
 	}
-	item, err = bounded.inventory(id, api)
+	item, err = inventoryOf(bounded)
 	if err != nil {
 		return inventory{}, err
 	}
 	if item.Zone != zone {
-		item.Preview = &preview{ShiftBased: api.label == "v3", Problem: "The schedule time zone changed during discovery. Refresh the PagerDuty read."}
-		return item, nil
+		return withPreview(preview{Problem: "The schedule time zone changed during discovery. Refresh the PagerDuty read."})
 	}
 	var p preview
 	if api.label == "v3" {
 		render.Del("include[]")
 		p = s.readShifts(ctx, path, render, bounded, window, loc)
 	} else {
+		bounded.Zone = item.Zone
 		p = s.readV2Preview(ctx, path, query, bounded, window, &item, loc)
 	}
 	if ctx.Err() != nil {
 		return item, ctx.Err()
 	}
-	item.Preview = &p
-	return item, nil
+	return withPreview(p)
 }
 
 // A responder whose opening rounds backward can enter the comparison from
@@ -246,7 +257,7 @@ func (p pdSchedule) inventory(id string, api scheduleAPI) (inventory, error) {
 	}
 	name := messages.Clean(p.Name)
 	return inventory{
-		Name: name, NameWithheld: name != p.Name, Zone: p.Zone, Model: api.label,
+		Name: name, NameWithheld: name != p.Name, Zone: api.zone(p.Zone), Model: api.label,
 		Owners: p.Teams, Policies: p.Policies, Layers: layers, Rotations: rotations,
 	}, nil
 }

@@ -27,6 +27,113 @@ func serveSpringOverlap(t *testing.T, source *pdfake.Fake) {
 	}})
 }
 
+func TestV2ZoneNames(t *testing.T) {
+	for name, zone := range legacyZones {
+		if _, err := time.LoadLocation(zone); err != nil {
+			t.Errorf("%s maps to an unavailable zone: %v", name, err)
+		}
+		if shiftAPI.zone(name) != name {
+			t.Errorf("v3 accepted a legacy name %q", name)
+		}
+	}
+	for name, want := range map[string]string{
+		"Central Time (US & Canada)": "America/Chicago", "New Delhi": "Asia/Kolkata",
+		"Kathmandu": "Asia/Kathmandu", "Chatham Is.": "Pacific/Chatham",
+		"UTC": "UTC", "Europe/London": "Europe/London", "Local": "Local",
+		"Unknown": "Unknown", "eastern time": "eastern time",
+	} {
+		if got := layerAPI.zone(name); got != want {
+			t.Errorf("%q resolved to %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestV2ZoneOnExtendedRead(t *testing.T) {
+	start := at("2027-01-04T00:00:00Z")
+	end := start.AddDate(1, 0, 0)
+	o := entry{end.Add(-time.Hour), end.Add(time.Hour), reference{"A"}}
+	pd := pdfake.New(t, "test-key")
+	serveOverrideWindow(pd, "Berlin", []entry{o}, []entry{o})
+	item, err := (Step{PD: pd.Client()}).readSchedule(t.Context(), layerAPI, "P1", "Europe/Berlin", start)
+	if err != nil || item.Preview == nil || item.Preview.Problem != "" || !item.Preview.Window.End.Equal(o.End) || item.Zone != "Europe/Berlin" {
+		t.Fatalf("item=%+v preview=%+v error=%v", item, item.Preview, err)
+	}
+	if reqs := pd.Requests(); len(reqs) != 4 || reqs[2].Query.Get("time_zone") != item.Zone {
+		t.Fatal(reqs)
+	}
+}
+
+func TestLegacyV2ZoneAcrossClockChange(t *testing.T) {
+	const alias = "Eastern Time (US & Canada)"
+	const iana = "America/New_York"
+	raw, err := os.ReadFile("testdata/spring-overlap.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ listed, detail string }{
+		{alias, iana}, {iana, alias}, {"", alias}, {alias, alias},
+	} {
+		t.Run(tc.listed+"/"+tc.detail, func(t *testing.T) {
+			pd := pdfake.New(t, "test-key")
+			serveSpringOverlap(t, pd)
+			pd.Answer("/schedules/P1", json.RawMessage(strings.ReplaceAll(string(raw), iana, tc.detail)))
+			step := Step{PD: pd.Client(), Stage: true, JSMPlan: "premium"}
+			item, err := step.readSchedule(t.Context(), layerAPI, "P1", tc.listed, at("2027-03-12T13:40:00Z"))
+			if err != nil || item.Zone != iana || item.Preview == nil || item.Preview.Problem != "" || len(item.Preview.Rotations) != 2 {
+				t.Fatalf("inventory=%+v preview=%+v err=%v", item, item.Preview, err)
+			}
+			reqs := pd.Requests()
+			q := reqs[len(reqs)-2].Query
+			if q.Get("time_zone") != iana || q.Get("until") != "2028-03-12T12:56:00Z" {
+				t.Fatal(q)
+			}
+			report := strings.Join(item.Preview.details(item.Zone), "\n")
+			if !strings.Contains(report, alias) || !strings.Contains(report, iana) {
+				t.Fatal(report)
+			}
+			earlier := map[string]review.Item{}
+			for _, id := range []string{"A", "B", "C", "D"} {
+				earlier[userKey(id)] = review.Item{Action: review.Verify, ApprovalFor: id}
+			}
+			plan := run.Planned{Items: []review.Item{{Key: scheduleKey("P1"), PagerDuty: &review.Ref{Type: "schedule", ID: "P1"}}}}
+			if err := step.stage(&plan, run.PlanInput{Earlier: earlier}, map[string]inventory{"P1": item}, nil); err != nil {
+				t.Fatal(err)
+			}
+			var p proposal
+			if plan.Items[0].Action != review.Create || json.Unmarshal(plan.Items[0].Payload, &p) != nil || p.body(nil).Zone != iana {
+				t.Fatalf("staging: %+v, %v", plan.Items[0], plan.Messages)
+			}
+		})
+	}
+}
+
+func TestLegacyV2ZoneWhenRenderFails(t *testing.T) {
+	const alias, iana = "Eastern Time (US & Canada)", "America/New_York"
+	raw, err := os.ReadFile("testdata/spring-overlap.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := json.RawMessage(strings.ReplaceAll(string(raw), iana, alias))
+	for _, listed := range []string{alias, ""} {
+		t.Run("listed "+listed, func(t *testing.T) {
+			pd := pdfake.New(t, "test-key")
+			plain, rejected := pdfake.Fault{Status: 200, Body: detail}, pdfake.Fault{Status: 400}
+			if listed == "" {
+				pd.Fail("/schedules/P1", plain, rejected)
+			} else {
+				pd.Fail("/schedules/P1", rejected, plain)
+			}
+			item, err := (Step{PD: pd.Client()}).readSchedule(t.Context(), layerAPI, "P1", listed, at("2027-03-12T13:40:00Z"))
+			if err != nil || item.Preview == nil || !strings.Contains(item.Preview.Problem, "could not render") {
+				t.Fatal(item.Preview, err)
+			}
+			if item.Zone != iana || !strings.Contains(strings.Join(item.Preview.Notes, " "), alias) {
+				t.Fatalf("zone=%q notes=%v", item.Zone, item.Preview.Notes)
+			}
+		})
+	}
+}
+
 func TestRenderedJSONAcrossClockChange(t *testing.T) {
 	source := pdfake.New(t, "test-key")
 	serveSpringOverlap(t, source)
@@ -98,7 +205,7 @@ func TestPreviewFailurePreservesReadableInventory(t *testing.T) {
 		problem    string
 		fail       bool
 	}{
-		{"unknown zone", "Unavailable/Zone", nil, 1, "Unknown schedule time zone", false},
+		{"unknown zone", "Unavailable/Zone", nil, 1, "Unavailable/Zone", false},
 		{"render rejected", "Europe/London", []pdfake.Fault{{Status: 400}}, 2, "could not render", false},
 		{"plain inventory already read", "", []pdfake.Fault{{Status: 200, Body: pdDetail("P1", "schedule")}, {Status: 400}}, 2, "could not render", false},
 		{"zone changed", "Europe/Paris", nil, 1, "time zone changed", false},
