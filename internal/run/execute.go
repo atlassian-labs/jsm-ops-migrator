@@ -127,6 +127,10 @@ type executor struct {
 	// latest is each item's latest row from before this command, for a run
 	// that is resumed.
 	latest map[string]journalRow
+	// A hold lasts one pass. Keep its explanation out of the journal:
+	// a journal row for an unsent create would trigger a lookup on resume.
+	repeat map[string]bool
+	held   map[string]string
 	// skipCreates and skipVerifies are explicit operator decisions on resume.
 	skipCreates, skipVerifies map[string]bool
 	// taken and total count each step's items: taken those with a final
@@ -142,6 +146,7 @@ type executor struct {
 func newExecutor(e *Engine, info *RunInfo, p review.Plan, jsm *discover.Snapshot, j journal) *executor {
 	x := &executor{e: e, info: info, plan: p, jsm: jsm, results: Results{}, seq: j.seq, latest: j.latest,
 		taken: map[string]int{}, total: map[string]int{}, notDone: map[string]int{}, flagged: map[string]bool{}}
+	x.repeat, x.held = x.liveChecks()
 	for _, it := range p.Items {
 		x.total[it.Step()]++
 		if row, ok := j.latest[it.Key]; ok {
@@ -167,6 +172,54 @@ func (x *executor) flag(it review.Item, notDone bool) {
 	}
 }
 
+// Live verification is valid for one pass. Repeat it on resume only if an
+// unsent create still needs it. Never replay a create or its lookup as a check.
+type liveVerifier interface {
+	RecheckOnResume(review.Item) bool
+}
+
+func (x *executor) liveChecks() (repeat map[string]bool, held map[string]string) {
+	if len(x.latest) == 0 {
+		return nil, nil
+	}
+	needed, lookup := make(map[string][]string), make(map[string]string)
+	for _, it := range x.plan.Items {
+		if it.Action != review.Create {
+			continue
+		}
+		row, seen := x.latest[it.Key]
+		for _, dep := range it.DependsOn {
+			if !seen {
+				needed[dep] = append(needed[dep], it.Key)
+			} else if !settled(row.state) {
+				lookup[dep] = it.Key
+			}
+		}
+	}
+	repeat, held = make(map[string]bool), make(map[string]string)
+	for _, it := range x.plan.Items {
+		if len(needed[it.Key]) == 0 || it.Action != review.Verify || x.latest[it.Key].state != review.Done {
+			continue
+		}
+		step, ok := x.e.step(it.Step()).(liveVerifier)
+		if !ok || !step.RecheckOnResume(it) {
+			continue
+		}
+		// A lookup must reconstruct the original request, even if a fresh
+		// check would fail. Preserve its receipt and defer only new creates
+		// sharing it until the next pass.
+		if other := lookup[it.Key]; other != "" {
+			reason := fmt.Sprintf("The lookup for %s needs the original result of %s. Once the lookup is resolved, resume again to repeat the check before creating this item.", review.Quote(other), review.Quote(it.Key))
+			for _, key := range needed[it.Key] {
+				held[key] = reason
+			}
+		} else {
+			repeat[it.Key] = true
+		}
+	}
+	return repeat, held
+}
+
 // run takes every item in order that has no final state yet, then marks the
 // run and writes its record. An item whose call is sending or unknown, which
 // only a resumed run has, is looked up first. Before each item it checks
@@ -183,8 +236,8 @@ func (x *executor) run(ctx context.Context) (review.Run, error) {
 	sinceRecord := 0
 	for _, it := range x.plan.Items {
 		row, seen := x.latest[it.Key]
-		waiting := x.waitingForDependency(it)
-		if seen && settled(row.state) && !waiting {
+		waiting := x.waitingForDependency(it) || x.held[it.Key] != ""
+		if seen && settled(row.state) && !waiting && !x.repeat[it.Key] {
 			x.results[it.Key] = Result{State: row.state, JSM: doneObject(row)}
 			continue
 		}
@@ -306,7 +359,11 @@ func (x *executor) verify(ctx, db context.Context, it review.Item, row journalRo
 	if err := x.finish(db, row, it, !seen, before); err != nil {
 		return Result{}, err
 	}
-	return Result{State: entryState(it.Action, row.state), JSM: doneObject(row)}, nil
+	result := Result{State: entryState(it.Action, row.state), JSM: doneObject(row)}
+	if result.State == review.Done {
+		result.LastCoverageEnd = out.LastCoverageEnd
+	}
+	return result, nil
 }
 
 func doneObject(row journalRow) *review.Ref {
@@ -350,6 +407,13 @@ func (x *executor) writeRecord(ctx context.Context, info RunInfo) (review.Run, e
 	r, err := x.e.record(ctx, info, x.plan)
 	if err != nil {
 		return review.Run{}, err
+	}
+	for i := range r.Entries {
+		entry := &r.Entries[i]
+		if reason := x.held[entry.Key]; reason != "" && entry.State == review.Pending {
+			entry.Messages = append(entry.Messages, messages.Message{Class: messages.Information, Code: "waiting_for_lookup",
+				Item: entry.Key, Text: messages.CleanWith(x.e.Redactor, reason)})
+		}
 	}
 	if _, err := review.WriteRun(x.e.Workspace, r); err != nil {
 		return review.Run{}, err

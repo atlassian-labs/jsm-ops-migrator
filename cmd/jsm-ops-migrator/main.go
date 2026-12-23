@@ -198,6 +198,11 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 		},
 		accountroles.Step{Ops: operations, Assign: cfg.AssignAccountRoles(), UsersVerified: usersVerified},
 		teamsStep,
+		schedules.Step{
+			PolicyTargets: escalations.ScheduleTargets,
+			PD:            pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage", Cutover: cutover,
+			Owners: owners, Widen: widen, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
+		},
 		escalations.Step{
 			PD: pd.New(h), Ops: operations,
 			// A plan that reads PagerDuty alone runs no JSM plan check, so
@@ -215,10 +220,6 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			// check of it, such as plan approve-mappings, hands the setting
 			// on as it was typed, so it is put in the check's form here.
 			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
-		},
-		schedules.Step{
-			PD: pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage", Cutover: cutover,
-			Owners: owners, Widen: widen, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
 		},
 	}, nil
 }

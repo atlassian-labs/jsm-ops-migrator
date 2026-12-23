@@ -3,6 +3,7 @@ package escalations
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -73,11 +74,14 @@ func TestOneRulePerTargetSortedWithoutDuplicates(t *testing.T) {
 		{Delay: 5, Targets: append(users("U3"), other)},
 		{Delay: 5, Targets: users("U1")},
 	})
-	if rules := fmt.Sprint(got.rules); rules != "[{0 U1} {0 U2} {10 U1} {10 U3} {15 U1}]" {
-		t.Errorf("rules %s", rules)
+	if !slices.Equal(got.rules, []rulePayload{
+		{User: "U1"}, {User: "U2"}, {Schedule: "SCHED1"},
+		{Delay: 10, User: "U1"}, {Delay: 10, User: "U3"}, {Delay: 15, User: "U1"},
+	}) {
+		t.Errorf("rules %+v", got.rules)
 	}
-	if others := fmt.Sprint(got.others); others != "[{schedule SCHED1 schedule_reference} {unknown X1 webhook}]" {
-		t.Errorf("the targets that are not users: %s", others)
+	if others := fmt.Sprint(got.others); others != "[{unknown X1 webhook}]" {
+		t.Errorf("unsupported targets: %s", others)
 	}
 	if len(got.roundRobin)+len(got.unknown) != 0 {
 		t.Errorf("round robin %v, unknown %v", got.roundRobin, got.unknown)
@@ -114,8 +118,10 @@ func TestRoundRobinNotifiesEveryTarget(t *testing.T) {
 		{Delay: 5, Strategy: strategyUnknown, Targets: append(users("U4"), target{Kind: scheduleTarget, ID: "SCHED1"})},
 		{Delay: 5, Strategy: strategyEveryone, Targets: users("U5")},
 	})
-	if rules := fmt.Sprint(got.rules); rules != "[{0 U1} {5 U2} {5 U3} {15 U5}]" {
-		t.Errorf("rules %s", rules)
+	if !slices.Equal(got.rules, []rulePayload{
+		{User: "U1"}, {Delay: 5, User: "U2"}, {Delay: 5, User: "U3"}, {Delay: 15, User: "U5"},
+	}) {
+		t.Errorf("rules %+v", got.rules)
 	}
 	if fmt.Sprint(got.roundRobin) != "[2]" || fmt.Sprint(got.unknown) != "[3]" || len(got.others) != 1 {
 		t.Errorf("round robin %v, unknown %v, others %v", got.roundRobin, got.unknown, got.others)

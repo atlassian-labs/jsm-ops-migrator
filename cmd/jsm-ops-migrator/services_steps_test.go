@@ -29,7 +29,7 @@ func TestTheServicesStepIsBuiltFromTheSettings(t *testing.T) {
 			step = &ss
 		}
 	}
-	if got := strings.Join(names, ","); got != "users,account_roles,teams,escalations,services,schedules" {
+	if got := strings.Join(names, ","); got != "users,account_roles,teams,schedules,escalations,services" {
 		t.Errorf("the steps are %s", got)
 	}
 	want := services.Choices{

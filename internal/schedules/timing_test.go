@@ -26,6 +26,13 @@ func TestWideningNeedsExplicitScheduleChoice(t *testing.T) {
 	src := pdSchedule{Zone: "Etc/UTC", Layers: []layer{layerFor("L1", early, []restriction{{Type: "daily_restriction", Start: "09:00:00", Duration: 1800}}), layerFor("L2", all, []restriction{})},
 		Overrides: rendered{Entries: []entry{}}, Final: rendered{Entries: []entry{{start, early.Start, all.User}, early, {early.End, w.End, all.User}}}}
 	p := src.convert(w, nil)
+	onlyEarly := src
+	onlyEarly.Layers = onlyEarly.Layers[:1]
+	onlyEarly.Final.Entries = []entry{early}
+	only := onlyEarly.convert(w, nil)
+	if only.Problem != "" || !slices.Equal(only.Coverage, []period{{early.Start, early.End}}) {
+		t.Fatalf("widening must not hide a PagerDuty coverage gap: %+v %s", only.Coverage, only.Problem)
+	}
 	if p.Problem != "" || !p.Timing.needsWidening() || !strings.Contains(strings.Join(p.details(src.Zone), " "), "09:00:00–09:30:00 to 09:00:00–10:00:00") {
 		t.Fatalf("preview %+v", p)
 	}
@@ -176,6 +183,11 @@ func TestWidenedShiftStillRequiresExactLiveCoverage(t *testing.T) {
 	raw := []entry{{a, a.Add(slot), reference{"A"}}, {b, b.Add(slot), reference{"B"}}}
 	want := []entry{{a, a.Add(time.Hour), reference{"A"}}, {b, b.Add(time.Hour), reference{"B"}}}
 	inside := cutoverTimes{planned: now, start: a.Add(45 * time.Minute)}
+	p := preview{Window: period{now, now.AddDate(0, 0, 3)}}
+	data := eventFixture(e, []computedShift{assignmentAt(a, a.Add(slot), "A"), assignmentAt(b, b.Add(slot), "B")})
+	if err := p.convertShifts(data, []shiftOverride{}, time.UTC); err != nil || len(p.Coverage) != 2 || !p.Coverage[0].End.Equal(a.Add(slot)) {
+		t.Fatalf("widening must not hide a PagerDuty coverage gap: %+v %v", p.Coverage, err)
+	}
 	base := map[string][]entry{"rotation/R1/event/E1": want}
 	t.Run("activation inside widened tail", func(t *testing.T) {
 		checkEventCutover(t, inside, e, e, []reference{}, raw, stagedEvent{base: base, final: base}, "")

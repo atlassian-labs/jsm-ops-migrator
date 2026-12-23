@@ -4,6 +4,7 @@ import (
 	"context"
 	"iter"
 	"maps"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
@@ -112,6 +113,9 @@ type Outcome struct {
 	JSM       *review.Ref
 	Status    int
 	RequestID string
+	// LastCoverageEnd is the exclusive end of the last staffed interval
+	// a live check verified. Zero means no coverage was verified.
+	LastCoverageEnd time.Time
 	// Messages are about the item.
 	Messages []messages.Message
 }
@@ -123,6 +127,9 @@ type Result struct {
 	// JSM is the item's object: the one its call created or changed, or the
 	// one a map item links to. It is nil unless State is review.Done.
 	JSM *review.Ref
+	// Only a fresh verification can supply this. Never replay a deadline
+	// from the journal when a dependent write resumes.
+	LastCoverageEnd time.Time
 }
 
 // Results are the results of the items an item depends on, by key.

@@ -23,8 +23,17 @@ type liveCase struct {
 func TestCutoverComparesBothLiveLayersBeforeActivation(t *testing.T) {
 	for _, tc := range []liveCase{
 		{"verify", "v2", "", ""}, {"activate", "v2", "", ""}, {"verify", "v3", "", ""}, {"activate", "v3", "", ""},
+		{activeCheck, "v2", "", ""}, {activeCheck, "v3", "", ""},
+		{activeCheck, "v2", "new gap on both sides", "lost reviewed coverage"},
+		{activeCheck, "v3", "new gap on both sides", "lost reviewed coverage"},
+		{activeCheck, "v2", "lower layer leaks", "Base timeline differs"},
+		{activeCheck, "v3", "scoped override suppresses peer", "Final timeline for rotation/R2 differs"},
+		{activeCheck, "v2", "disabled during verification", "enabled state"},
 		{"activate", "v2", "legacy zone", ""},
 		{"activate", "v2", "different legacy zone", "time zone changed"},
+		{"verify", "v2", "different legacy zone", "time zone changed"},
+		{activeCheck, "v2", "different legacy zone", "time zone changed"},
+		{activeCheck, "v3", "different zone", "time zone changed"},
 		{"activate", "v2", "different summer offset", "time zone"},
 		{"activate", "v2", "reviewed rounding", ""},
 		{"activate", "v2", "reviewed rounding with other drift", "Final timeline differs"},
@@ -82,6 +91,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		t.Fatal(err)
 	}
 	d := destination{Source: "P1", Name: "Support", Model: tc.model, Zone: zone, Window: period{now, now.In(loc).AddDate(1, 0, 0)}}
+	d.Active = tc.mode == activeCheck
 	switch tc.fault {
 	case "window in future":
 		d.Window.Start = now.Add(time.Second)
@@ -135,7 +145,11 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		start := at("2027-01-04T09:00:00Z")
 		timing = timingChanges{{Source: "R1", Edge: "start", From: start.Add(10 * time.Minute), To: start}}
 	}
-	plan, reason, err := d.planTimeline(group, tc.mode, parent, ownerChoice, timing)
+	approved := preview{Timing: timing}
+	if tc.fault == "new gap on both sides" {
+		approved.Coverage = []period{d.Window}
+	}
+	plan, reason, err := d.planTimeline(group, tc.mode, parent, ownerChoice, approved)
 	if err != nil || reason != "" {
 		t.Fatal(reason, err)
 	}
@@ -159,6 +173,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	target := site.OpsPath(schedulesPath + "/target")
 	body := d.body(deps)
 	body.ID = "target"
+	*body.Enabled = d.Active
 	if tc.fault == "different summer offset" {
 		body.Zone = "America/Bogota"
 	}
@@ -265,7 +280,11 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		}
 		pd.Answer("/schedules/P1", map[string]any{"schedule": source})
 	} else {
-		pd.Answer("/v3/schedules/P1", shiftJSON(t, "based"))
+		source := shiftJSON(t, "based")
+		if tc.fault == "different zone" {
+			source = json.RawMessage(strings.Replace(string(source), "Etc/UTC", "Europe/Berlin", 1))
+		}
+		pd.Answer("/v3/schedules/P1", source)
 		pd.Answer("/v3/schedules/P1/overrides", shiftJSON(t, "overrides"))
 		base = []map[string]any{rot("J1", piece(9, 17, "A"), piece(57, 65, "B")), rot("J2", piece(12, 16, "C")), rot("J3", piece(10, 14, "D"))}
 		final = []map[string]any{rot("J1", piece(9, 11, "A"), piece(11, 13, "B"), piece(13, 17, "A"), piece(57, 65, "B")),
@@ -312,6 +331,10 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		pd.Fail("/schedules/P1", pdfake.Fault{Status: 403})
 	case "parent read failed":
 		site.Fail("GET", target, jsmfake.Fault{Status: 403})
+	case "disabled during verification":
+		disabled := body
+		disabled.Enabled = new(bool)
+		site.Fail("GET", target, jsmfake.Fault{Status: 200, Body: body}, jsmfake.Fault{Status: 200, Body: disabled})
 	case "second parent read failed":
 		site.Fail("GET", target, jsmfake.Fault{Status: 200, Body: body}, jsmfake.Fault{Status: 403})
 	}
@@ -339,7 +362,14 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	if tc.wantDiff != "" && (len(out.Messages) == 0 || !strings.Contains(out.Messages[0].Text, tc.wantDiff)) {
 		t.Fatal(out.Messages)
 	}
+	if tc.mode == activeCheck && out.Declined && strings.Contains(out.Messages[0].Text, "Cutover blocked") {
+		t.Fatal("an enabled schedule is not awaiting cutover", out.Messages)
+	}
 	switch tc.fault {
+	case "different legacy zone", "different zone":
+		if !strings.Contains(out.Messages[0].Text, "plan again") {
+			t.Fatalf("changed zone requires a fresh plan: %v", out.Messages)
+		}
 	case "override missing from list", "override missing from render", "override absent from final":
 		if !strings.Contains(out.Messages[0].Text, "Run the check again") || !strings.Contains(out.Messages[0].Text, "refresh PagerDuty and plan again") {
 			t.Fatalf("missing recovery steps: %v", out.Messages)
@@ -567,7 +597,7 @@ func TestCutoverRequiresStagingReceipts(t *testing.T) {
 	d := destination{Source: "P1", Zone: "Etc/UTC"}
 	for _, action := range []review.Action{review.Create, review.Manual} {
 		for _, mode := range []string{"verify", "activate"} {
-			items, why, err := d.planTimeline([]review.Item{{Action: action}}, mode, review.Ref{}, "", nil)
+			items, why, err := d.planTimeline([]review.Item{{Action: action}}, mode, review.Ref{}, "", preview{})
 			if err != nil || len(items) != 0 || !strings.Contains(why, "incomplete") {
 				t.Fatal(items, why, err)
 			}

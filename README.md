@@ -8,7 +8,7 @@ Users are the first supported migration domain. The CLI matches PagerDuty users 
 
 Teams are the second domain. Teams follow the users: once a provisioning policy is chosen, the plan creates the missing Atlassian teams, adds the members whose accounts the same run verifies and turns on Operations for each team. Without a policy the plan only lists what it would do, and `--teams review` holds teams back while users are provisioned.
 
-Escalation policies follow the users and the teams. Once a provisioning policy is chosen, the plan proposes one JSM escalation for each PagerDuty escalation policy whose rules notify only users the same run verifies, and `apply` creates them. A policy with a PagerDuty team is created in the Atlassian team the same plan creates or links for that team, and one without a team becomes a global escalation. A policy with a part JSM cannot hold, such as a schedule target, is reported with the reason and left for manual setup.
+With a user provisioning policy, the CLI can create JSM escalations that notify verified users and active schedules. After schedule activation, run a fresh plan with `--schedules activate` to verify live coverage before creating dependent policies. A policy goes to its mapped team, a global escalation or a team you choose. The plan explains any policy that needs manual setup. See [Escalation policies](docs/domains/escalation-policies.md).
 
 Once user access is verified, an admin can migrate contact methods and review when responders will be notified. On paid JSM tiers, the admin can stage rules disabled, edit them in JSM and choose when to activate them. On Free, the admin can preview and apply changes to the existing on-call handoff rules.
 

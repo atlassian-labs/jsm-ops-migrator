@@ -77,6 +77,18 @@ The comparison starts when the first JSM timeline page is received and covers at
 
 At cutover, use the same command with `--schedules activate`, inspect every proposed enable, approve the new plan, and apply it. Apply repeats the live check immediately before enabling each eligible schedule. It checks that the current PagerDuty teams still permit the approved owner and that the comparison covers each live rotation cycle. If a source edit extends the required window, refresh both sides and plan again. For a shift-based schedule with only finite events and custom shifts, apply checks the clock again immediately before enabling. If the last verified shift has ended, activation is blocked. Incomplete staging, unavailable evidence, and unexplained differences block that schedule. For a difference, the report identifies the affected layer, interval and responders. Resolve it and generate a fresh plan. Other schedules in the run are handled independently.
 
-The CLI compares timelines only while the staged schedule is disabled. After activation, compare the enabled schedule’s on-call timeline in JSM with PagerDuty before using it in a policy. A fresh plan recognizes the enabled schedule when its recorded ownership and child links still match. To undo activation, disable the schedule in JSM and check any policies that reference it. If a recorded schedule is missing, check your permissions and refresh JSM. Deleting a schedule leaves its recovery link in this workspace. To stage a replacement after confirming deletion, use a separate workspace.
+## Use an active schedule in a policy
+
+After this workspace records activation, make another full plan with the same provisioning, owner and widening choices. For the example above, run
+
+```sh
+jsm-ops-migrator plan --user-provisioning scim --schedules activate --schedule-owners PS1=PT2
+```
+
+Review the proposed [escalation policies](escalation-policies.md) and any other schedules the plan proposes to enable. Approve and apply this version. The CLI skips already active schedules that no new policy targets. For a schedule needed by a new policy, `schedules/PS1/verify-active` checks the recorded destination, rotations, overrides and both live timelines without enabling it again. A failed check blocks every new policy that needs this schedule. The check also detects lost coverage in the remaining preview window, even if both live timelines now show the same gap. Resume repeats this check for unsent policy creates. An enabled schedule without a recorded activation stays unavailable to policies.
+
+## Roll back manually
+
+Redirect alert routing and remove or retarget dependent escalations first. Confirm no policy still relies on the schedule before disabling it. If a recorded schedule is missing, check your permissions and refresh JSM. Deleting a schedule leaves its recovery link in this workspace. Use a separate workspace to stage a replacement after confirming deletion.
 
 [Command reference](../commands.md) (`docs commands`) · [Review and approve user mappings](../review-user-mappings.md) (`docs review-user-mappings`)

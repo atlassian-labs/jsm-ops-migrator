@@ -77,7 +77,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			path := site.OpsPath(schedulesPath)
 			site.List("GET", path, "values", nil)
 			step := Step{PD: src.Client(), Ops: ops.New(site.Client(), "cloud"), Stage: true, now: clock}
-			engine := journalEngine(t, clock, verifiedUsers{}, mappedTeam{}, step)
+			engine := journalEngine(t, clock, verifiedUsers{}, mappedTeam{}, &step)
 			plan := func() *run.PlanVersion {
 				t.Helper()
 				pd, err := engine.Read(ctx, review.PagerDuty)
@@ -269,6 +269,16 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			if len(cut.Plan.Items) != 7 || cut.Plan.Items[5].Action != review.Skip || !strings.Contains(cut.Plan.Items[5].Summary, "cutover") || len(cut.Plan.Messages) != 0 {
 				t.Fatalf("cutover: %+v %v", cut.Plan.Items[5], cut.Plan.Messages)
 			}
+			t.Run("enabled without an activation receipt", func(t *testing.T) {
+				step.Stage, step.Cutover = false, "activate"
+				defer func() { step.Stage, step.Cutover = true, "" }()
+				v := plan()
+				if v.Plan.Items[5].Action != review.Skip || slices.ContainsFunc(v.Plan.Items, func(item review.Item) bool {
+					return item.Key == RecipientKey("S")
+				}) {
+					t.Fatalf("manually enabled schedule offered to a policy: %+v", v.Plan.Items[5:])
+				}
+			})
 			t.Run("override expired since saved source read", func(t *testing.T) {
 				pd, err := engine.Read(ctx, review.PagerDuty)
 				if err != nil {
