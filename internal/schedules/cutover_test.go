@@ -3,13 +3,16 @@ package schedules
 import (
 	"encoding/json"
 	"maps"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/jsmfake"
@@ -29,6 +32,19 @@ func TestCutoverComparesBothLiveLayersBeforeActivation(t *testing.T) {
 		{activeCheck, "v2", "lower layer leaks", "Base timeline differs"},
 		{activeCheck, "v3", "scoped override suppresses peer", "Final timeline for rotation/R2 differs"},
 		{activeCheck, "v2", "disabled during verification", "enabled state"},
+		{"activate", "v2", "after enable drift", "Final timeline differs"},
+		{"activate", "v2", "before enable rotation", "rotation J1"},
+		{"activate", "v2", "before enable alias", "cover"},
+		{"activate", "v2", "after enable source flicker", "does not cover rendered responder"},
+		{"activate", "v2", "after enable incomplete page", "incomplete"},
+		{"activate", "v2", "after enable leading gap", "clock"},
+		{"activate", "v2", "after enable owner", "owner"},
+		{"activate", "v2", "after enable rotation", "rotation"},
+		{"activate", "v2", "after enable alias", "cover"},
+		{"activate", "v2", "after enable alias on success", "cover"},
+		{"activate", "v2", "after enable stale list", "cover"},
+		{"activate", "v3", "after enable drift", "Final timeline"},
+		{"activate", "v2", "after enable recovered", ""},
 		{"activate", "v2", "legacy zone", ""},
 		{"activate", "v2", "different legacy zone", "time zone changed"},
 		{"verify", "v2", "different legacy zone", "time zone changed"},
@@ -142,6 +158,16 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		group = append(group, child)
 		deps[child.Key] = run.Result{State: review.Done, JSM: child.JSM}
 	}
+	post := strings.HasPrefix(tc.fault, "after enable")
+	cover := overrideBody{Alias: "cover", Start: at("2027-01-04T13:00:00Z"), End: at("2027-01-04T15:00:00Z"), Responder: responder{"user", "account-B"}}
+	hasCover := post && tc.model == "v2" || tc.fault == "before enable alias"
+	if hasCover {
+		key := parentKey + "/override/cover"
+		o := assignment{User: "B", Start: cover.Start, End: cover.End}
+		ref := &review.Ref{Type: overrideKind, ID: cover.Alias}
+		deps[key] = run.Result{State: review.Done, JSM: ref}
+		group = append(group, review.Item{Key: key, Action: review.Verify, PagerDuty: sourceRef(key, overrideKind), JSM: ref, Payload: data(proposal{destination: d, Override: &o})})
+	}
 	var timing timingChanges
 	if strings.HasPrefix(tc.fault, "reviewed rounding") {
 		start := at("2027-01-04T09:00:00Z")
@@ -188,7 +214,43 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	default:
 		site.List("GET", target+"/overrides", "values", nil)
 	}
-	site.Answer("PATCH", target, 200, map[string]any{"id": parent.ID, "enabled": true})
+	mockActivationRotations(t, site, target, group, deps)
+	if hasCover {
+		site.List("GET", target+"/overrides", "values", []any{cover})
+		site.Answer("GET", target+"/overrides/cover", 200, cover)
+	}
+	switch tc.fault {
+	case "before enable rotation":
+		site.Answer("GET", target+"/rotations/J1", 200, rotationBody{ID: "J1", Name: "changed"})
+	case "before enable alias":
+		detail := cover
+		detail.End = detail.Start.Add(time.Second)
+		site.Answer("GET", target+"/overrides/cover", 200, detail)
+	}
+	site.AnswerWith("PATCH", target, func(url.Values) (int, any) {
+		*body.Enabled = true
+		switch tc.fault {
+		case "after enable source flicker":
+			pd.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{}})
+		case "after enable owner":
+			body.Team = "other"
+			site.Answer("GET", target, 200, body)
+		case "after enable rotation":
+			site.Answer("GET", target+"/rotations/J1", 200, rotationBody{ID: "J1", Name: "changed"})
+		case "after enable alias", "after enable alias on success":
+			detail := cover
+			detail.End = detail.Start.Add(time.Second)
+			site.Answer("GET", target+"/overrides/cover", 200, detail)
+			if tc.fault == "after enable alias" {
+				return 422, nil
+			}
+		case "after enable stale list":
+			site.List("GET", target+"/overrides", "values", nil)
+		case "after enable recovered":
+			return 422, nil
+		}
+		return 200, map[string]any{"id": parent.ID, "enabled": true}
+	})
 	hour := func(n int) time.Time { return at("2027-01-04T00:00:00Z").Add(time.Duration(n) * time.Hour) }
 	piece := func(a, b int, user string) map[string]any {
 		return map[string]any{"startDate": hour(a), "endDate": hour(b), "type": "base", "responder": responder{Type: "user", ID: "account-" + user}}
@@ -246,7 +308,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			late["startDate"] = hour(17).Add(time.Second)
 		}
 		final = []map[string]any{rot("J1", piece(9, 13, "A"), piece(13, 15, "B"), piece(15, 17, "A")), rot("J2", late)}
-		if observed.After(now) {
+		if observed.After(now) || tc.fault == "after enable leading gap" {
 			active := entry{now.Add(-time.Hour), now.Add(time.Hour), reference{"A"}}
 			source.Layers[0].Entries = append(source.Layers[0].Entries, active)
 			source.Final.Entries = append(source.Final.Entries, active)
@@ -255,6 +317,9 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			}
 			base[0]["periods"] = append(base[0]["periods"].([]map[string]any), current(active.Start))
 			serverNow := now.Add(943 * time.Millisecond)
+			if tc.fault == "after enable leading gap" {
+				serverNow = now
+			}
 			if tc.fault == "gap after read" {
 				serverNow = observed.Add(time.Millisecond)
 			}
@@ -307,6 +372,7 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			final[1]["periods"], final[2]["periods"] = final[2]["periods"], final[1]["periods"]
 		}
 	}
+	var readback []jsmfake.Fault
 	month := time.Date(now.In(loc).Year(), now.In(loc).Month(), 1, 0, 0, 0, 0, loc)
 	for i, n := range []int{6, 6, 1} {
 		end := month.AddDate(0, n, 0)
@@ -334,8 +400,35 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		} else {
 			site.Fail("GET", target+"/timeline", jsmfake.Fault{Status: 200, Body: page})
 		}
+		if tc.fault == "after enable leading gap" && i == 0 {
+			changed := slices.Clone(f)
+			history := piece(0, 1, "A")
+			history["startDate"], history["endDate"], history["type"] = now.Add(100*time.Millisecond), now.Add(time.Second), "historical"
+			current := piece(0, 1, "A")
+			current["startDate"], current["endDate"] = now.Add(time.Second), now.Add(time.Hour)
+			changed[0] = rot("J1", history, current, piece(9, 13, "A"), piece(13, 15, "B"), piece(15, 17, "A"))
+			page = maps.Clone(page)
+			page["finalTimeline"] = map[string]any{"rotations": changed}
+		}
+		if tc.fault == "after enable incomplete page" && i == 0 {
+			page = maps.Clone(page)
+			page["endDate"] = end.Add(-time.Hour)
+		}
+		if tc.fault == "after enable drift" && i == 0 {
+			changed := slices.Clone(f)
+			changed[0] = rot("J1", piece(9, 17, "D"))
+			page = maps.Clone(page)
+			page["finalTimeline"] = map[string]any{"rotations": changed}
+		}
+		readback = append(readback, jsmfake.Fault{Status: 200, Body: page})
 		month = end
 	}
+	complete := readback
+	if tc.fault == "after enable drift" || tc.fault == "after enable leading gap" || tc.fault == "after enable incomplete page" || tc.fault == "after enable source flicker" {
+		// Both verification passes stop on the first mismatching page.
+		readback = readback[:1]
+	}
+	site.Fail("GET", target+"/timeline", readback...)
 	switch tc.fault {
 	case "PagerDuty read failed":
 		pd.Fail("/schedules/P1", pdfake.Fault{Status: 403})
@@ -349,9 +442,42 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		site.Fail("GET", target, jsmfake.Fault{Status: 200, Body: body}, jsmfake.Fault{Status: 403})
 	}
 	out, err := step.Apply(t.Context(), item, deps)
+	if post && tc.wantDiff != "" {
+		pending := tc.fault == "after enable source flicker" || tc.fault == "after enable incomplete page"
+		if err != nil || out.JSM != nil || out.Declined || out.Pending != pending || out.Status == 0 || !slices.ContainsFunc(out.Messages, func(m messages.Message) bool {
+			return m.Class == messages.ManualTask && strings.Contains(m.Text, tc.wantDiff) && (pending || m.Code == "update_mismatch")
+		}) {
+			t.Fatalf("unverified activation: %+v %v", out, err)
+		}
+		// A restart must not infer success from the enabled bit either.
+		site.Fail("GET", target+"/timeline", readback...)
+		got, lookupErr := step.Lookup(t.Context(), item, deps, nil)
+		expected := run.LookupMismatch
+		if pending {
+			expected = run.LookupUnconfirmed
+		}
+		if lookupErr != nil || got.Outcome != expected || !strings.Contains(got.Note, tc.wantDiff) {
+			t.Fatalf("unverified recovery: %+v %v", got, lookupErr)
+		}
+		if tc.fault == "after enable leading gap" && !strings.Contains(got.Note, "from "+stamp(now)+" to "+stamp(now.Add(100*time.Millisecond))+": expected A, got nobody") {
+			t.Fatalf("lost leading gap: %s", got.Note)
+		}
+		if tc.fault == "after enable stale list" && !strings.Contains(got.Note, ". Keep routing on PagerDuty") {
+			t.Fatalf("unclear recovery instructions: %s", got.Note)
+		}
+		if tc.fault == "after enable source flicker" {
+			pd.Answer("/schedules/P1/overrides", map[string]any{"overrides": []entry{{cover.Start, cover.End, reference{"B"}}}})
+			site.Fail("GET", target+"/timeline", complete...)
+			got, err := step.Lookup(t.Context(), item, deps, nil)
+			if err != nil || got.Outcome != run.LookupFound || got.JSM == nil || *got.JSM != parent {
+				t.Fatal(got, err)
+			}
+		}
+		return
+	}
 	if strings.HasSuffix(tc.fault, "cutoff") {
 		reqs := pd.Requests()
-		if len(reqs) != 2 || reqs[1].Query.Get("until") != stamp(hour(cutoff)) {
+		if len(reqs) < 2 || reqs[1].Query.Get("until") != stamp(hour(cutoff)) {
 			t.Fatalf("expected midnight override cutoff, got %v", reqs)
 		}
 	}
@@ -415,7 +541,14 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		t.Fatalf("wrote despite read-only check or failed gate: %d", writes)
 	}
 	if tc.wantDiff == "" {
-		if reads != 3 {
+		wantReads := 3
+		if tc.mode == "activate" {
+			wantReads *= 2
+			if len(out.Messages) < 2 || out.Messages[len(out.Messages)-1].Code != "schedule_activation_verified" {
+				t.Fatal(out.Messages)
+			}
+		}
+		if reads != wantReads {
 			t.Fatalf("timeline reads = %d", reads)
 		}
 		q := pd.Requests()[0].Query
@@ -429,11 +562,30 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		}
 		if tc.model == "v2" {
 			reqs := pd.Requests()
-			if len(reqs) != 2 || reqs[1].Path != "/schedules/P1/overrides" || reqs[1].Query.Get("since") != q.Get("since") || reqs[1].Query.Get("until") != stamp(ceilSecond(end)) || reqs[1].Query.Get("overflow") != "true" {
+			if len(reqs)*3 != 2*wantReads || reqs[1].Path != "/schedules/P1/overrides" || reqs[1].Query.Get("since") != q.Get("since") || reqs[1].Query.Get("until") != stamp(ceilSecond(end)) || reqs[1].Query.Get("overflow") != "true" {
 				t.Fatal(reqs)
 			}
 		}
 	}
+}
+
+func mockActivationRotations(t *testing.T, site *jsmfake.Fake, target string, group []review.Item, deps run.Results) {
+	t.Helper()
+	var saved []any
+	for _, it := range group {
+		if it.JSM == nil || it.JSM.Type != rotationKind {
+			continue
+		}
+		p, err := decode(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := p.Rotation.body(deps)
+		r.ID = it.JSM.ID
+		site.Answer("GET", target+"/rotations/"+r.ID, 200, r)
+		saved = append(saved, r)
+	}
+	site.List("GET", target+"/rotations", "values", saved)
 }
 
 func TestExplainedBaseSuppressionRequiresTheExpectedResponder(t *testing.T) {
@@ -572,34 +724,36 @@ func TestActivationLookupAfterLostResponse(t *testing.T) {
 	key := parentKey + "/activate"
 	it := review.Item{Action: review.Update, Key: key, PagerDuty: sourceRef(key, timelineKind), JSM: &ref, DependsOn: []string{parentKey}, Payload: payload}
 	deps := run.Results{parentKey: {State: review.Done, JSM: &ref}}
-	// A pre-upgrade plan can still reconcile an outstanding PATCH, but its
-	// shorter saved cycles cannot authorize another verification or enable.
+	// A pre-upgrade plan lacks the child evidence needed to prove activation.
 	out, err := step.Apply(t.Context(), it, deps)
 	if err != nil || !out.Declined || len(out.Messages) == 0 || !strings.Contains(out.Messages[0].Text, "plan again") || len(site.Requests()) != 0 {
 		t.Fatal(out, err)
 	}
-	for _, tc := range []struct {
-		enabled, renamed bool
-		want             run.LookupOutcome
-	}{
-		{true, false, run.LookupFound}, {false, false, run.LookupNotFound}, {true, true, run.LookupUnattributed},
-	} {
-		body := d.body(deps)
-		body.ID = ref.ID
-		*body.Enabled = tc.enabled
-		if tc.renamed {
-			body.Name = "Changed"
-		}
-		site.Answer("GET", site.OpsPath(schedulesPath+"/target"), 200, body)
-		got, err := step.Lookup(t.Context(), it, deps, nil)
-		if err != nil || got.Outcome != tc.want {
-			t.Fatal(tc, got, err)
-		}
+	got, err := step.Lookup(t.Context(), it, deps, nil)
+	if err != nil || got.Outcome != run.LookupMismatch || got.Note == "" || len(site.Requests()) != 0 {
+		t.Fatal(got, err)
 	}
-	for _, req := range site.Requests() {
-		if req.Method != "GET" {
-			t.Fatal(req)
-		}
+}
+
+func TestActivationRequiresRotations(t *testing.T) {
+	d := destination{Source: "P1", Name: "Support", Zone: "Etc/UTC", Model: "v2", Window: period{at("2027-01-01T00:00:00Z"), at("2028-01-01T00:00:00Z")}}
+	parent := review.Ref{Type: staged, ID: "target"}
+	key := scheduleKey(d.Source)
+	body, err := json.Marshal(proposal{destination: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := []review.Item{{Key: key, Action: review.Verify, JSM: &parent, PagerDuty: &review.Ref{Type: "schedule", ID: d.Source}, Payload: body}}
+	if items, why, err := d.planTimeline(group, "activate", parent, "", preview{}); err != nil || len(items) != 0 || !strings.Contains(why, "rotation") {
+		t.Errorf("empty activation: %v %v %v", items, why, err)
+	}
+	site := newSite(t)
+	step := Step{Ops: ops.New(site.Client(), "cloud")}
+	plan := proposal{destination: d, Timeline: &timelineCheck{Version: timelineCheckVersion, Until: d.Window.End}}
+	item := review.Item{Action: review.Update, Key: key + "/activate", JSM: &parent, DependsOn: []string{key}}
+	out, err := step.checkStagedTimeline(t.Context(), item, plan, run.Results{key: {State: review.Done, JSM: &parent}})
+	if err != nil || !out.Declined || len(out.Messages) == 0 || !strings.Contains(out.Messages[0].Text, "rotation") || len(site.Requests()) != 0 {
+		t.Fatal(out, err, site.Requests())
 	}
 }
 

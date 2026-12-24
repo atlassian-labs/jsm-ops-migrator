@@ -26,6 +26,7 @@ func newCutoverEvent(start time.Time, width time.Duration, zone, rule string, us
 
 type cutoverTimes struct {
 	planned, start time.Time
+	afterEnable    bool
 	lastPage       time.Time // Optional clock advance on receipt of the final timeline page.
 }
 
@@ -109,7 +110,8 @@ func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEve
 	body := d.body(deps)
 	body.ID = parent.ID
 	site.Answer("GET", target, 200, body)
-	site.Answer("PATCH", target, 200, map[string]any{"id": parent.ID, "enabled": true})
+	mockActivationRotations(t, site, target, children, deps)
+	site.AnswerWith("PATCH", target, func(url.Values) (int, any) { *body.Enabled = true; return 200, body })
 	site.List("GET", target+"/overrides", "values", nil)
 	var receivedLastPage atomic.Bool
 	site.AnswerWith("GET", target+"/timeline", func(q url.Values) (int, any) {
@@ -119,7 +121,7 @@ func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEve
 			return 400, nil
 		}
 		end := start.AddDate(0, months, 0)
-		if !times.lastPage.IsZero() && !end.Before(times.start.In(loc).AddDate(1, 0, 0)) {
+		if (!times.afterEnable || *body.Enabled) && !times.lastPage.IsZero() && !end.Before(times.start.In(loc).AddDate(1, 0, 0)) {
 			receivedLastPage.Store(true)
 		}
 		layer := func(entries map[string][]entry) map[string]any {
@@ -152,6 +154,12 @@ func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEve
 	}
 	if !times.lastPage.IsZero() && !receivedLastPage.Load() {
 		t.Fatal("verification did not reach the last page")
+	}
+	if times.afterEnable {
+		if patches != 1 || out.Declined || out.JSM != nil || out.Status != 200 || err != nil || !out.UpdateMismatch || len(out.Messages) == 0 || !strings.Contains(out.Messages[len(out.Messages)-1].Text, reason) {
+			t.Fatalf("activation accepted after expiry: %+v %v", out, err)
+		}
+		return
 	}
 	if reason == "" {
 		if err != nil || patches != 1 || out.Declined || out.JSM == nil {
@@ -229,6 +237,10 @@ func TestCutoverLastShiftExpiresDuringVerification(t *testing.T) {
 	end := start.Add(time.Hour)
 	e := newCutoverEvent(start, time.Hour, "Etc/UTC", "FREQ=DAILY;COUNT=1", "A")
 	entries := []entry{{start, end, reference{"A"}}}
+	t.Run("expires on post-enable read", func(t *testing.T) {
+		times := cutoverTimes{planned: planned, start: end.Add(-time.Second), lastPage: end, afterEnable: true}
+		checkChangedEvent(t, times, e, e, []reference{}, entries, entries, "No active or upcoming shifts")
+	})
 	for _, tc := range []struct {
 		name   string
 		finish time.Time

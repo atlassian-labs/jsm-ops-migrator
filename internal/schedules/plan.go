@@ -267,7 +267,7 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		it.Action = review.Skip
 		it.Summary = "JSM schedule " + parent.ID + " is already enabled. Leave it in place after cutover."
 		if !activated(in.Mappings, id, parent) {
-			it.Summary = "JSM schedule " + parent.ID + " is enabled without a verified activation. Keep routing on PagerDuty. Handoffs with ongoing overrides or generated exclusions do not authorize dependent policies."
+			it.Summary = "JSM schedule " + parent.ID + " is enabled without a verified activation. " + activationRecovery
 		}
 		it.Details = append(it.Details, "The CLI checks coverage before activation. A policy requires a recorded activation in this workspace and a new plan with --schedules activate.")
 		return []review.Item{it}, "", nil

@@ -97,7 +97,8 @@ type Outcome struct {
 	// Expired means a time-bounded item ended before its turn. No call
 	// was made and the step supplies an explanation instead of a link.
 	Expired bool
-	// Pending leaves a read-only verification for a later resume.
+	// Pending leaves a verification for resume. An update that already
+	// tried to read back its effect can also request a later lookup.
 	Pending bool
 	// Declined means the step made no call: because of what an item it
 	// depends on gave, because of what it read in JSM before the call, or
@@ -105,6 +106,13 @@ type Outcome struct {
 	// say which, where it is not the first. The zero Outcome is a call that
 	// was made.
 	Declined bool
+	// UpdateMismatch means the call was sent but its result contradicts
+	// the approved update. Messages explain the discrepancy.
+	UpdateMismatch bool
+	// UpdateObserved records that readback proved the update reached its
+	// reviewed target even though verification failed. This is evidence for
+	// a later check, never a successful mapping or a dependency result.
+	UpdateObserved bool
 	// JSM is the object the call created or changed. It is saved in the
 	// mapping with the item's PagerDuty object, so a create of an item with
 	// one must name it: without it, the next plan would create the object
@@ -176,17 +184,26 @@ const (
 	// LookupNotApplied identifies an unchanged target of a non-repeatable
 	// update. Recheck after the consistency delay, then fail without resending.
 	LookupNotApplied
+	// LookupMismatch means a non-repeatable update left contradictory
+	// evidence. Fail without linking the object or repeating the request.
+	LookupMismatch
+	// LookupUnconfirmed is an inconclusive read of a non-repeatable
+	// update. Stop waiting after the consistency delay without resending.
+	LookupUnconfirmed
 )
 
 // Lookup is what Step.Lookup found.
 type Lookup struct {
 	Outcome LookupOutcome
 	JSM     *review.Ref
+	// UpdateObserved has the same meaning as in Outcome for a failed check.
+	UpdateObserved bool
 	// Note is why a lookup that worked cannot tell, and what the operator
 	// can do about it in JSM, in full sentences. The engine adds it to the
 	// item's entry as the step's reason; returned as an error, the same
 	// reason is reported as a lookup that failed. It goes with LookupUnknown
-	// and LookupUnattributed, or explains LookupExpired. It leaves the
+	// and LookupUnattributed, explains a non-repeatable update or expiry,
+	// or reports what was verified on update recovery. It leaves the
 	// skip to the engine, which offers
 	// it only where it is open: the step cannot know whether JSM
 	// acknowledged the create.
@@ -196,6 +213,8 @@ type Lookup struct {
 // Mapping links one PagerDuty object to the JSM object a run migrated it to.
 type Mapping struct {
 	PagerDuty, JSM review.Ref
+	// RunID binds related receipts to the same approved operation.
+	RunID string
 	// Item is the key of the item that made the link.
 	Item string
 	// Called reports that an item with this key, a create or an update,
@@ -233,14 +252,45 @@ type Mapping struct {
 }
 
 // Mappings are the links earlier runs made.
-type Mappings struct{ byPD map[mappingKey]Mapping }
+type Mappings struct {
+	byPD     map[mappingKey]Mapping
+	attempts map[string]Attempt
+}
+
+// Attempt describes a journaled write, independently of any successful link.
+// On failure JSM is set only when the step observed the reviewed update.
+type Attempt struct {
+	Item, RunID string
+	PlanVersion int
+	JSMRead     int64
+	State       review.EntryState
+	JSM         review.Ref
+}
+
+// LatestAttempt compares plan versions, since a migration version runs only
+// once and workstation clock changes can reorder run timestamps.
+func (m Mappings) LatestAttempt(keys ...string) Attempt {
+	var last Attempt
+	for _, k := range keys {
+		if a := m.attempts[k]; a.PlanVersion > last.PlanVersion {
+			last = a
+		}
+	}
+	return last
+}
 
 type mappingKey struct{ pdType, pdID, jsmType string }
 
 // Find returns the JSM object of type jsmType that pd was migrated to.
 func (m Mappings) Find(pd review.Ref, jsmType string) (review.Ref, bool) {
-	l, ok := m.byPD[mappingKey{pd.Type, pd.ID, jsmType}]
+	l, ok := m.Link(pd, jsmType)
 	return l.JSM, ok
+}
+
+// Link includes the run and call evidence for the current mapping.
+func (m Mappings) Link(pd review.Ref, jsmType string) (Mapping, bool) {
+	l, ok := m.byPD[mappingKey{pd.Type, pd.ID, jsmType}]
+	return l, ok
 }
 
 // Len is how many links there are.
