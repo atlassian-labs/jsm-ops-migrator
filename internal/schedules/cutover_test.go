@@ -62,6 +62,8 @@ func TestCutoverComparesBothLiveLayersBeforeActivation(t *testing.T) {
 		{"activate", "v3", "child declined", "unavailable"},
 		{"verify", "v2", "active at read", ""}, {"activate", "v2", "active at read", ""},
 		{"activate", "v2", "gap after read", "Final timeline differs"},
+		{"activate", "v2", "running alias", "cover-now"},
+		{"activate", "v2", "override inventory failed", "No enable request was sent"},
 		{"activate", "v2", "page exceeds limit", "730 days"},
 		{"verify", "v2", "window in future", "has not started"},
 		{"activate", "v2", "window expired", "has expired"},
@@ -178,6 +180,14 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		body.Zone = "America/Bogota"
 	}
 	site.Answer("GET", target, 200, body)
+	switch tc.fault {
+	case "running alias":
+		site.List("GET", target+"/overrides", "values", []any{overrideBody{Alias: "cover-now", Start: now, End: now.Add(time.Hour)}})
+	case "override inventory failed":
+		site.Answer("GET", target+"/overrides", 403, nil)
+	default:
+		site.List("GET", target+"/overrides", "values", nil)
+	}
 	site.Answer("PATCH", target, 200, map[string]any{"id": parent.ID, "enabled": true})
 	hour := func(n int) time.Time { return at("2027-01-04T00:00:00Z").Add(time.Duration(n) * time.Hour) }
 	piece := func(a, b int, user string) map[string]any {
@@ -439,14 +449,14 @@ func TestExplainedBaseSuppressionRequiresTheExpectedResponder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, page := range []period{{w.Start, boundary}, {boundary, w.End}} {
-		got, err := layer.lanes(p, map[string]string{"account": "A"}, page, time.UTC, true)
+		got, err := layer.lanes(p, map[string]string{"account": "A"}, page, time.UTC, true, nil)
 		if err != nil || got[""].at(page.Start) != "" || (page.End.After(until) && got[""].at(until) != "A") {
 			t.Fatal(page, got, err)
 		}
-		if _, err := layer.lanes(p, map[string]string{"account": "B"}, page, time.UTC, true); err == nil {
+		if _, err := layer.lanes(p, map[string]string{"account": "B"}, page, time.UTC, true, nil); err == nil {
 			t.Fatal("unexplained raw base accepted", page)
 		}
-		got, err = layer.lanes(p, map[string]string{"account": "A"}, page, time.UTC, false)
+		got, err = layer.lanes(p, map[string]string{"account": "A"}, page, time.UTC, false, nil)
 		if err != nil || got[""].at(page.Start) != "A" {
 			t.Fatal("final coverage was masked", page, got, err)
 		}

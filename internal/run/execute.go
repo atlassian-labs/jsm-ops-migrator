@@ -667,6 +667,13 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		row.state, row.jsm = review.Done, found.JSM
 		row.msgs = []messages.Message{{Class: messages.Information, Code: "outcome_found",
 			Text: fmt.Sprintf("A lookup when the run was resumed identified the JSM object for the %s call.", it.Action)}}
+	case err == nil && found.Outcome == LookupNotApplied && it.Action == review.Update:
+		row.state, row.jsm = review.Failed, nil
+		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "update_not_applied", Text: found.Note}}
+		if now.Before(believed) {
+			row.state, stop = review.Unknown, true
+			row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "lookup_too_soon", Text: "The update is not visible yet. Resume after " + messageTime(believed) + " to check again. The update will not be sent again."}}
+		}
 	case notFound && skipRequested:
 		row.state, row.jsm = review.Failed, nil
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "create_skipped",
@@ -833,7 +840,7 @@ func (x *executor) failed(ctx context.Context, step Step, it review.Item, deps R
 		return false
 	}
 	text := fmt.Sprintf("It is not known whether the %s call took effect: %v. Check it in JSM. Resume looks it up again.", it.Action, callErr)
-	if it.Action == review.Update {
+	if it.Action == review.Update && found.Outcome != LookupNotApplied {
 		text += fmt.Sprintf(" Resume may retry the update if a lookup at least %d minutes later finds it did not take effect.",
 			int(resendAfter/time.Minute))
 	}

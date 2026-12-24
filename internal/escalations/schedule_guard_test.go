@@ -31,7 +31,7 @@ func timelineItem(t *testing.T, id, owner, model string, rotations map[string]an
 	data, err := json.Marshal(map[string]any{
 		"Active": true, "Name": "On call", "Zone": "Etc/UTC", "Source": id, "Model": model, "OwnerKey": owner,
 		"Window":   map[string]string{"Start": "2027-01-01T00:00:00Z", "End": "2028-01-01T00:00:00Z"},
-		"Timeline": map[string]any{"Version": 4, "Rotations": rotations, "Until": "2028-01-01T00:00:00Z", "Coverage": spans},
+		"Timeline": map[string]any{"Version": 5, "Rotations": rotations, "Until": "2028-01-01T00:00:00Z", "Coverage": spans},
 	})
 	if err != nil {
 		t.Fatal(err)

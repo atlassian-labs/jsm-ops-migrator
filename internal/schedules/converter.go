@@ -42,11 +42,14 @@ type preview struct {
 	Coverage   []period `json:",omitempty"` // Final on-call spans for policy planning.
 	Rotations  []rotation
 	Overrides  []entry // Resolved assignments intersecting the window, including overflow.
-	Scoped     []scopedShift
-	LayerUsers []string // Includes participants hidden by a higher-priority layer.
-	Notes      []string
-	Timing     timingChanges `json:",omitempty"`
-	Problem    string
+	// A clipped render can still have an unambiguous original start in the
+	// override list. Use it for review only, never to change precedence.
+	V2SourceStart time.Time `json:",omitzero"`
+	Scoped        []scopedShift
+	LayerUsers    []string // Includes participants hidden by a higher-priority layer.
+	Notes         []string
+	Timing        timingChanges `json:",omitempty"`
+	Problem       string
 }
 
 const (
@@ -161,6 +164,19 @@ func (p pdSchedule) convert(window period, records []entry) preview {
 		}
 	}
 	slices.SortFunc(result.Overrides, func(a, b entry) int { return a.Start.Compare(b.Start) })
+	if len(result.Overrides) > 0 && result.Overrides[0].Start.Equal(window.Start) {
+		for _, record := range records {
+			if record.User != result.Overrides[0].User || record.Start.After(window.Start) || !record.End.After(window.Start) {
+				continue
+			}
+			if !result.V2SourceStart.IsZero() && !record.Start.Equal(result.V2SourceStart) {
+				// Several records can explain this winner. Show the rendered edge.
+				result.V2SourceStart = time.Time{}
+				break
+			}
+			result.V2SourceStart = record.Start
+		}
+	}
 
 	result.Rotations, result.Timing, result.Notes, err = planLayerTimes(p.Layers, window, loc)
 	if err != nil {

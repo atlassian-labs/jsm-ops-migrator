@@ -110,6 +110,7 @@ func checkEventCutover(t *testing.T, times cutoverTimes, approved, live shiftEve
 	body.ID = parent.ID
 	site.Answer("GET", target, 200, body)
 	site.Answer("PATCH", target, 200, map[string]any{"id": parent.ID, "enabled": true})
+	site.List("GET", target+"/overrides", "values", nil)
 	var receivedLastPage atomic.Bool
 	site.AnswerWith("GET", target+"/timeline", func(q url.Values) (int, any) {
 		start := at(q.Get("date")).In(loc)

@@ -174,9 +174,10 @@ func TestRotationScopeAndOverrideLookup(t *testing.T) {
 		"schedules/S/rotation/2": {State: review.Done, JSM: &review.Ref{Type: rotationKind, ID: "R2"}},
 		"users/Pat":              {State: review.Done, JSM: &review.Ref{Type: "user", ID: "pat-account"}},
 	}
-	d := destination{Source: "S", Name: "Support", Zone: "Etc/UTC"}
+	deps["schedules/S/enable"] = deps["schedules/S"]
+	d := destination{Source: "S", Name: "Support", Zone: "Etc/UTC", Active: true}
 	p := proposal{destination: d, Override: &assignment{RotationKey: "schedules/S/rotation/2", End: now.Add(8 * time.Hour)}}
-	mask, err := p.item(run.PlanInput{}, "schedules/S/rotation/2/suppress", overrideKind, "mask", []string{"schedules/S", "schedules/S/rotation/1", "schedules/S/rotation/2"})
+	mask, err := p.item(run.PlanInput{}, "schedules/S/rotation/2/suppress", overrideKind, "mask", []string{"schedules/S", "schedules/S/rotation/1", "schedules/S/rotation/2", "schedules/S/enable"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,19 @@ func TestRotationScopeAndOverrideLookup(t *testing.T) {
 	path := site.OpsPath(schedulesPath + "/J1")
 	parent := d.body(deps)
 	parent.ID = "J1"
+	*parent.Enabled = true
 	site.Answer("GET", path, 200, parent)
+	// Stage-time creates must still refuse an enabled schedule.
+	future := p
+	future.Active = false
+	future.Override = &assignment{User: "Pat", Start: now.Add(time.Hour), End: now.Add(2 * time.Hour)}
+	stagedItem, err := future.item(run.PlanInput{}, "schedules/S/future", overrideKind, "future", []string{"schedules/S", "users/Pat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.Apply(t.Context(), stagedItem, deps); err != nil || !out.Declined || len(site.Requests()) != 1 || site.Requests()[0].Method != "GET" {
+		t.Fatalf("staging on enabled parent: %+v %v", out, err)
+	}
 	ids := []any{reference{"R2"}, reference{"R1"}}
 	site.List("GET", path+"/rotations", "values", ids)
 	site.List("GET", path+"/overrides", "values", nil)
@@ -215,10 +228,10 @@ func TestRotationScopeAndOverrideLookup(t *testing.T) {
 	if out, err := s.Apply(t.Context(), mask, deps); err != nil || !out.Declined {
 		t.Fatalf("changed IDs: %+v %v", out, err)
 	}
-	*parent.Enabled = true
+	*parent.Enabled = false
 	site.Answer("GET", path, 200, parent)
 	if out, err := s.Apply(t.Context(), mask, deps); err != nil || !out.Declined || !strings.Contains(out.Messages[0].Text, "name") || !strings.Contains(out.Messages[0].Text, "description") {
-		t.Fatalf("enabled: %+v %v", out, err)
+		t.Fatalf("disabled: %+v %v", out, err)
 	}
 	for _, req := range site.Requests()[before:] {
 		if req.Method != "GET" {

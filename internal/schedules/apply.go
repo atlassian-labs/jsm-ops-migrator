@@ -32,7 +32,7 @@ func declined(reason string) run.Outcome {
 
 func expiredOverride() run.Outcome {
 	return run.Outcome{Expired: true, Messages: []messages.Message{{Class: messages.Information, Code: "override_expired",
-		Text: "The override interval has ended. No further call is needed."}}}
+		Text: "The override interval has ended. No changes were made for this interval."}}}
 }
 
 func decode(it review.Item) (proposal, error) {
@@ -45,7 +45,9 @@ func decode(it review.Item) (proposal, error) {
 	}
 	if (it.Action != review.Create && it.Action != review.Verify) || it.PagerDuty == nil ||
 		json.Unmarshal(it.Payload, &p) != nil || !validID(p.Source) || p.Name == "" || p.Zone == "" ||
-		p.Active && it.Action != review.Verify || p.Timeline != nil || (p.Rotation != nil && p.Override != nil) ||
+		p.Active && it.Action != review.Verify && (p.Override == nil || it.PagerDuty.Type != overrideKind ||
+			!slices.Contains(it.DependsOn, scheduleKey(p.Source)+"/enable")) ||
+		p.Timeline != nil || (p.Rotation != nil && p.Override != nil) ||
 		(p.Finished != nil && (it.Action != review.Verify || p.Rotation != nil || p.Override != nil)) {
 		return proposal{}, messages.ValidationFailed(errors.New("invalid schedule item in plan"))
 	}
@@ -63,6 +65,9 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 	now := s.clock()
 	if p.Override != nil && !p.Override.End.After(now) {
 		return expiredOverride(), nil
+	}
+	if p.Override != nil && !p.Active && it.Action == review.Create && !p.Override.Start.After(now) {
+		return declined(startedDuringStage), nil
 	}
 	if reason := p.ready(it, deps, now); reason != "" {
 		return declined(reason), nil
@@ -116,10 +121,12 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: path + "/rotations", Body: body}, &made)
 		return receipt(res, rotationKind, made.ID, made.matches(body)), err
 	}
-	return s.createOverride(ctx, path, *p.Override, deps)
+	return s.createOverride(ctx, path, *p.Override, deps, p.Active)
 }
 
-func (s Step) createOverride(ctx context.Context, path string, o assignment, deps run.Results) (run.Outcome, error) {
+const startedDuringStage = "The override started before staging finished. Refresh both sides and plan again to create the remainder after enable."
+
+func (s Step) createOverride(ctx context.Context, path string, o assignment, deps run.Results, enabled bool) (run.Outcome, error) {
 	// Check the final ID set against the journal. Replacing rotations can
 	// orphan scoped exclusions and leave a global override covering new users.
 	current, err := ops.List[reference](ctx, s.Ops, ops.ListRequest{Path: path + "/rotations"})
@@ -127,7 +134,7 @@ func (s Step) createOverride(ctx context.Context, path string, o assignment, dep
 		return run.Outcome{}, err
 	}
 	if !sameRotations(current, deps) {
-		return declined("The final rotation IDs no longer match the journal. Check the disabled schedule."), nil
+		return declined("The final rotation IDs no longer match the journal. Check the schedule."), nil
 	}
 	list, err := ops.List[overrideBody](ctx, s.Ops, ops.ListRequest{Path: path + "/overrides"})
 	if err != nil {
@@ -137,6 +144,12 @@ func (s Step) createOverride(ctx context.Context, path string, o assignment, dep
 	body := o.body(deps, now)
 	if !body.End.After(now) {
 		return expiredOverride(), nil
+	}
+	if !enabled && !o.Start.After(now) {
+		return declined(startedDuringStage), nil
+	}
+	if enabled && o.Start.After(now) && !o.followsSuppression(deps) {
+		return declined("The reviewed ongoing override has not started. Check the clock before continuing."), nil
 	}
 	if !body.Start.Before(body.End) {
 		return declined("The override has an invalid interval. Refresh the schedule plan."), nil
@@ -156,7 +169,27 @@ func (s Step) createOverride(ctx context.Context, path string, o assignment, dep
 	}
 	var made overrideBody
 	res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: path + "/overrides", Body: body}, &made)
-	return receipt(res, overrideKind, made.Alias, made.matches(body, now)), err
+	// JSM can stamp a running override at its own processing time. Only
+	// accept a shift within the request, never move a future boundary.
+	received := s.clock()
+	startOK := made.Start.Equal(body.Start) || enabled && !o.Start.After(now) &&
+		!made.Start.Before(now.Truncate(time.Millisecond)) && !made.Start.After(received)
+	out := receipt(res, overrideKind, made.Alias, made.matches(body, received) && startOK)
+	if enabled && err == nil && out.JSM != nil {
+		out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: "override_remainder", Text: "JSM override " + made.Alias + ". " + o.describe("Confirmed JSM start", made.Start)})
+	}
+	return out, err
+}
+
+func (o assignment) followsSuppression(deps run.Results) bool {
+	if o.RotationKey == "" {
+		for key, end := range o.MaskEnds {
+			if ref := deps[key].JSM; ref != nil && ref.Type == overrideKind && o.Start.Before(end) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func recordedOverride(deps run.Results, alias string) bool {

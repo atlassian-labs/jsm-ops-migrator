@@ -19,19 +19,24 @@ import (
 
 const timelineKind = "schedule_timeline"
 
-// Earlier plans did not bind reviewed time changes to the live comparison.
-const timelineCheckVersion = 4
+// Earlier plans could enable a schedule under a running override.
+const timelineCheckVersion = 5
 
 // The approved plan identifies which staged rotations belong to each source.
 // Live responder intervals are read again on every verification or activation.
 type timelineCheck struct {
-	Version     int
-	Coverage    []period      `json:",omitempty"`
-	Timing      timingChanges `json:",omitempty"`
-	OwnerChoice string        `json:",omitempty"`
-	Rotations   map[string]checkedRotation
-	Expires     map[string]time.Time
-	Until       time.Time
+	Version      int
+	Coverage     []period      `json:",omitempty"`
+	Timing       timingChanges `json:",omitempty"`
+	OwnerChoice  string        `json:",omitempty"`
+	Rotations    map[string]checkedRotation
+	Expires      map[string]time.Time
+	StagedStarts map[string]time.Time `json:",omitempty"` // Alias to reviewed start before enable.
+	// Preserve write order, including multiple v2 winners after a mask.
+	Pending []remainder `json:",omitempty"`
+	Until   time.Time
+	// Populated only by live alias readback, never by the approved plan.
+	writtenAt map[string]time.Time
 }
 
 type checkedRotation struct {
@@ -40,7 +45,7 @@ type checkedRotation struct {
 	Begins       time.Time
 	End          *time.Time `json:",omitempty"`
 	CycleSeconds int64
-	// Only a journaled suppression can explain extra base coverage.
+	// A suppression must have a receipt or a reviewed pending write.
 	Masked *rotation `json:",omitempty"`
 }
 
@@ -98,7 +103,7 @@ func (c checkedRotation) cycleEnd(start time.Time, loc *time.Location) time.Time
 	return end
 }
 
-func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string, p preview) ([]review.Item, string, error) {
+func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string, p preview, pending ...review.Item) ([]review.Item, string, error) {
 	check := timelineCheck{Version: timelineCheckVersion, Timing: p.Timing, OwnerChoice: ownerChoice, Rotations: map[string]checkedRotation{}, Expires: map[string]time.Time{}, Until: d.Window.End}
 	if d.Active {
 		check.Coverage = p.Coverage
@@ -129,10 +134,21 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 		case part.Finished != nil:
 			check.Rotations[child.JSM.ID] = checkedRotation{}
 		case part.Override != nil:
+			if !d.Active {
+				if check.StagedStarts == nil {
+					check.StagedStarts = map[string]time.Time{}
+				}
+				check.StagedStarts[child.JSM.ID] = part.Override.Start
+			}
 			check.Expires[child.Key] = part.Override.End
 			if part.Override.End.After(check.Until) {
 				check.Until = part.Override.End
 			}
+		}
+	}
+	if len(pending) > 0 {
+		if reason, err := check.prepareHandoff(group, pending, deps); err != nil || reason != "" {
+			return nil, reason, err
 		}
 	}
 	action := review.Verify
@@ -144,12 +160,27 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 		action = review.Update
 		summary = "Enable " + d.Name + " only if its live base and final timelines match PagerDuty"
 	}
+	if len(pending) > 0 {
+		summary = "Compare " + d.Name + " with the reviewed ongoing overrides projected onto the staged timeline"
+		if action == review.Update {
+			mode = "enable"
+			summary += " and enable before writing the remaining intervals. Keep PagerDuty responsible."
+		}
+	}
 	key := scheduleKey(d.Source) + "/" + mode
 	body, err := json.Marshal(proposal{destination: d, Timeline: &check})
 	if err != nil {
 		return nil, "", err
 	}
 	group = append(group, review.Item{Key: key, Action: action, Summary: summary, DependsOn: slices.Sorted(maps.Keys(deps)), PagerDuty: sourceRef(key, timelineKind), JSM: &parent, Payload: body})
+	if len(pending) > 0 {
+		if action == review.Update {
+			return d.planHandoff(group, pending, check, deps, parent)
+		}
+		for _, child := range pending {
+			group[len(group)-1].Details = append(group[len(group)-1].Details, child.Summary)
+		}
+	}
 	return group, "", nil
 }
 
@@ -157,8 +188,14 @@ func (p proposal) validCheck(it review.Item) bool {
 	mode := "verify"
 	if p.Active && it.Action == review.Verify {
 		mode = activeCheck
+		if p.Timeline != nil && len(p.Timeline.Pending) > 0 {
+			mode = "verify-handoff"
+		}
 	} else if !p.Active && it.Action == review.Update {
 		mode = "activate"
+		if p.Timeline != nil && len(p.Timeline.Pending) > 0 {
+			mode = "enable"
+		}
 	} else if it.Action != review.Verify {
 		return false
 	}
@@ -194,6 +231,11 @@ func (p proposal) checkInputs(it review.Item, deps run.Results, now time.Time) (
 	if parent := deps[parentKey].JSM; parent == nil || *parent != *it.JSM {
 		return nil, fmt.Sprintf("The staged schedule receipt for %s changed. Refresh JSM and plan again.", parentKey)
 	}
+	if p.Active && len(p.Timeline.Pending) > 0 {
+		if enabled := deps[parentKey+"/enable"]; enabled.State != review.Done || enabled.JSM == nil || *enabled.JSM != *it.JSM {
+			return nil, "Cannot confirm that this run enabled the reviewed schedule. Keep routing on PagerDuty."
+		}
+	}
 	if p.OwnerKey != "" {
 		if owner := deps[p.OwnerKey].JSM; owner == nil || owner.Type != "team" || !validID(owner.ID) {
 			return nil, fmt.Sprintf("The owner receipt for %s is invalid. Verify the team mapping and plan again.", p.OwnerKey)
@@ -226,7 +268,13 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 	if err != nil {
 		return declined(blocked + "unknown schedule time zone."), nil
 	}
-	verified, err := s.verifyTimelines(ctx, path, p, accounts, now, loc)
+	if p.Active && len(p.Timeline.Pending) > 0 {
+		now, err = s.handoffStart(ctx, path, p, deps, now)
+	}
+	var verified verifiedTimelines
+	if err == nil {
+		verified, err = s.verifyTimelines(ctx, path, p, accounts, now, loc)
+	}
 	if err != nil {
 		var diff *timelineDifference
 		if errors.As(err, &diff) {
@@ -235,12 +283,25 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 		return cutoverReadError(it, err)
 	}
 	match := "Base and final on-call coverage match PagerDuty"
+	code := "schedule_timelines_match"
+	if !p.Active && len(p.Timeline.Pending) > 0 {
+		code = "schedule_timelines_projected"
+		match = "Base and projected final coverage match PagerDuty assuming the reviewed ongoing overrides"
+	}
 	if len(p.Timeline.Timing) > 0 {
 		match += " with the reviewed time changes"
 	}
-	out := run.Outcome{JSM: it.JSM, Messages: []messages.Message{{Class: messages.Information, Code: "schedule_timelines_match", Text: match + " from " + stamp(verified.Start) + " to " + stamp(verified.End) + " (end exclusive)."}}}
+	out := run.Outcome{JSM: it.JSM, Messages: []messages.Message{{Class: messages.Information, Code: code, Text: match + " from " + stamp(verified.Start) + " to " + stamp(verified.End) + " (end exclusive)."}}}
+	for _, o := range p.Timeline.Pending {
+		at, ok := p.Timeline.writtenAt[o.Key]
+		if !ok {
+			continue
+		}
+		out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: "override_verified",
+			Text: "Verified JSM override " + deps[o.Key].JSM.ID + ". " + o.describe("Confirmed JSM start", at)})
+	}
 	for _, r := range p.Timeline.Rotations {
-		if r.Masked != nil && r.Masked.SuppressUntil.After(verified.Start) {
+		if code == "schedule_timelines_match" && r.Masked != nil && r.Masked.SuppressUntil.After(verified.Start) {
 			out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: "schedule_base_suppression", Text: "The base comparison accounted for journaled no-one overrides before their rotations become effective. Final coverage was checked as returned by JSM."})
 			break
 		}
@@ -252,6 +313,11 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 		}
 		if path == "" {
 			return declined(parentChanged), nil
+		}
+		if !p.Active {
+			if _, err := s.checkAliases(ctx, path, p, deps); err != nil {
+				return cutoverReadError(it, err)
+			}
 		}
 		if !verified.lastShiftEnd.IsZero() && !s.clock().Before(verified.lastShiftEnd) {
 			return declined(blocked + "No active or upcoming shifts remain in the verified window. Refresh PagerDuty and plan again."), nil
@@ -298,6 +364,9 @@ func (s Step) lookupActivation(ctx context.Context, it review.Item, p proposal, 
 	}
 	if enabled {
 		return run.Lookup{Outcome: run.LookupFound, JSM: it.JSM}, nil
+	}
+	if len(p.Timeline.Pending) > 0 {
+		return run.Lookup{Outcome: run.LookupNotApplied, Note: "JSM still shows the reviewed schedule disabled. Keep PagerDuty responsible. Refresh both sides and plan again before enabling."}, nil
 	}
 	return run.Lookup{Outcome: run.LookupNotFound}, nil
 }

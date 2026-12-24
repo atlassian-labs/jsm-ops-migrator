@@ -21,7 +21,7 @@ func TestVerifiedSchedulePolicy(t *testing.T) {
 	target := review.Ref{Type: "staged_schedule", ID: "J1"}
 	check := review.Item{Key: key, Action: review.Verify, JSM: &target, DependsOn: []string{"schedules/S"},
 		PagerDuty: &review.Ref{Type: "schedule_timeline", ID: "S/verify-active"},
-		Payload:   json.RawMessage(`{"Active":true,"Model":"v2","Name":"On call","Source":"S","Zone":"Etc/UTC","Window":{"Start":"2027-01-01T00:00:00Z","End":"2028-01-01T00:00:00Z"},"Timeline":{"Version":4,"Rotations":{"R":{}},"Until":"2028-01-01T00:00:00Z"}}`)}
+		Payload:   json.RawMessage(`{"Active":true,"Model":"v2","Name":"On call","Source":"S","Zone":"Etc/UTC","Window":{"Start":"2027-01-01T00:00:00Z","End":"2028-01-01T00:00:00Z"},"Timeline":{"Version":5,"Rotations":{"R":{}},"Until":"2028-01-01T00:00:00Z"}}`)}
 	pd, jsm := w.read()
 	input := run.PlanInput{PagerDuty: pd, JSM: jsm, Earlier: map[string]review.Item{key: check}}
 	planned, err := w.step.Plan(t.Context(), input)
