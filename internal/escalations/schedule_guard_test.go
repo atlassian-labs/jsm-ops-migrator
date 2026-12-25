@@ -280,7 +280,7 @@ func (s *activationHistory) Plan(ctx context.Context, in run.PlanInput) (run.Pla
 	if err != nil {
 		return p, err
 	}
-	s.active = schedules.HasActivation(in.Mappings, "1")
+	s.active, _ = schedules.ActivationStatus(in.Mappings, "1")
 	child := &p.Items[1]
 	child.Key, child.Action = "schedules/1/"+s.mode, review.Update
 	child.PagerDuty = &review.Ref{Type: "schedule_timeline", ID: "1/" + s.mode}
@@ -304,6 +304,29 @@ func TestNewEnableInvalidatesOldActivation(t *testing.T) {
 	}
 }
 
+func TestPolicyPointsToIncompleteActivation(t *testing.T) {
+	w := newWorld(t)
+	w.known("U1")
+	s := &activationHistory{checkedSchedule: stubSchedule(t), mode: "enable"}
+	e := w.engine(w.users, s)
+	applyWith(t, e)
+	w.policies(policyOf("P1", "Mixed", 0, rule(5, schedule("1"), user("U1"))))
+	s.item.Key = "schedules/1/reconcile/v1"
+	s.item.PagerDuty = &review.Ref{Type: "schedule_timeline", ID: "1/reconcile/v1"}
+	e.Steps[1] = s.checkedSchedule
+	p := planWith(t, e)
+	it := itemOf(t, p, "P1")
+	for _, m := range p.Messages {
+		if m.Item == it.Key && m.Code == "target_not_migrated" {
+			if it.Action != review.Manual || !strings.Contains(m.Text, s.item.Key) || !strings.Contains(m.Text, "Keep routing on PagerDuty") || strings.Contains(m.Text, "Activate schedules") {
+				t.Fatalf("policy should point to the recheck: %s %s", it.Action, m.Text)
+			}
+			return
+		}
+	}
+	t.Fatal("no blocked policy message", p.Messages)
+}
+
 // First record a real activation receipt. On the next plan a targeted
 // schedule needs attention, while a schedule with no eligible policy is skipped.
 type activatedSchedule struct{ *checkedSchedule }
@@ -313,7 +336,7 @@ func (s activatedSchedule) Plan(ctx context.Context, in run.PlanInput) (run.Plan
 	if err != nil {
 		return p, err
 	}
-	if !schedules.HasActivation(in.Mappings, "1") {
+	if active, _ := schedules.ActivationStatus(in.Mappings, "1"); !active {
 		child := &p.Items[1]
 		child.Key, child.Action = "schedules/1/activate", review.Update
 		child.PagerDuty = &review.Ref{Type: "schedule_timeline", ID: "1/activate"}

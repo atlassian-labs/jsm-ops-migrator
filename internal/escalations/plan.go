@@ -407,7 +407,7 @@ func (p *planner) rules(pol policy, c *choice) spread {
 			byHand)
 	}
 
-	var unavailable, blocked, unsupported, missing, types []string
+	var unavailable, rechecks, blocked, unsupported, missing, types []string
 	var hasResponder bool
 	for _, t := range levels.others {
 		if t.Kind == scheduleTarget {
@@ -420,9 +420,13 @@ func (p *planner) rules(pol policy, c *choice) spread {
 		if r.Schedule != "" {
 			recipient, ok := schedules.PlannedRecipient(r.Schedule, p.in.Earlier)
 			if !ok {
-				if !schedules.HasActivation(p.in.Mappings, r.Schedule) {
+				verified, recheck := schedules.ActivationStatus(p.in.Mappings, r.Schedule)
+				switch {
+				case recheck != "" && p.in.Earlier[recheck].Action == review.Verify:
+					rechecks = append(rechecks, recheck)
+				case !verified:
 					unavailable = append(unavailable, r.Schedule)
-				} else if whole && levels.supported() {
+				case whole && levels.supported():
 					// ScheduleTargets intentionally skips checks for policies
 					// whose targets cannot be translated.
 					blocked = append(blocked, "schedules/"+r.Schedule)
@@ -446,6 +450,7 @@ func (p *planner) rules(pol policy, c *choice) spread {
 		ids  []string
 	}{
 		{"schedules without a verified active destination: ", unavailable},
+		{"incomplete activations to recheck: ", rechecks},
 		{"active schedule checks to review: ", blocked},
 		{"schedules on rules with an unsupported assignment strategy: ", unsupported},
 		{"users that are not among the PagerDuty users the plan read: ", missing},
@@ -458,10 +463,13 @@ func (p *planner) rules(pol policy, c *choice) spread {
 	}
 	if len(left) > 0 {
 		next := byHand
-		if len(unavailable) > 0 || len(blocked) > 0 {
+		if len(unavailable)+len(rechecks)+len(blocked) > 0 {
 			next = "Resolve the listed schedule items and run a fresh plan with --schedules activate. Resolve any other missing targets or create the escalation by hand."
 			if len(unavailable) > 0 {
-				next = "Activate schedules without a recorded activation in this workspace. " + next
+				next = "Activate only schedules that are still disabled. " + next
+			}
+			if len(rechecks) > 0 {
+				next = "Keep routing on PagerDuty until the listed read-only rechecks pass. " + next
 			}
 		}
 		c.leave("target_not_migrated",

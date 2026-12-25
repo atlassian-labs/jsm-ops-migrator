@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ func decode(it review.Item) (proposal, error) {
 	}
 	if (it.Action != review.Create && it.Action != review.Verify) || it.PagerDuty == nil ||
 		json.Unmarshal(it.Payload, &p) != nil || !validID(p.Source) || p.Name == "" || p.Zone == "" ||
+		p.Reconcile != 0 && (p.Reconcile < 0 || !p.Active || it.Action != review.Verify) ||
 		p.Active && it.Action != review.Verify && (p.Override == nil || it.PagerDuty.Type != overrideKind ||
 			!slices.Contains(it.DependsOn, scheduleKey(p.Source)+"/enable")) ||
 		p.Timeline != nil || (p.Rotation != nil && p.Override != nil) ||
@@ -88,6 +90,9 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 			return run.Outcome{}, err
 		}
 		if !ok {
+			if p.Reconcile > 0 && p.Override != nil {
+				return declined(fmt.Sprintf("Check JSM override %s against the reviewed responder, scope and end %s. Keep routing on PagerDuty. Correct the recorded alias in place, then refresh both sides.", it.JSM.ID, stamp(p.Override.End))), nil
+			}
 			return declined("The previously staged object is missing or changed. Review the schedule before proceeding."), nil
 		}
 		return run.Outcome{JSM: it.JSM}, nil

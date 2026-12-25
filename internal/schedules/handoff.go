@@ -230,7 +230,11 @@ func (s Step) listAliases(ctx context.Context, path string, p proposal, deps run
 		if !p.Active && (!now.Before(o.Start) || reviewed && !now.Before(start)) {
 			return nil, &timelineDifference{fmt.Sprintf("JSM override %s is already running. Leave it in place. Wait until %s, then refresh both sides and plan again", o.Alias, stamp(o.End))}
 		}
-		if !expected[o.Alias].Equal(o.End) || reviewed && !start.Equal(o.Start) {
+		// A fresh source read clips an ongoing override to the new window.
+		// Its recorded JSM start can be earlier. The two JSM reads still
+		// have to agree exactly, even for an interval already in progress.
+		ongoing := p.Active && len(p.Timeline.Pending) == 0 && !start.After(p.Window.Start) && !o.Start.After(p.Window.Start)
+		if !expected[o.Alias].Equal(o.End) || reviewed && !ongoing && !start.Equal(o.Start) {
 			return nil, &timelineDifference{fmt.Sprintf("unexpected or changed JSM override %s. Refresh JSM and plan again", o.Alias)}
 		}
 		delete(expected, o.Alias)
@@ -257,10 +261,11 @@ func (s Step) checkAliases(ctx context.Context, path string, p proposal, deps ru
 			return nil, fmt.Errorf("cannot read staged override %s: %w", alias, err)
 		}
 		want := o.body(deps, o.Start)
-		if detail.Alias != alias || !detail.Start.Equal(o.Start) || !detail.End.Equal(o.End) {
-			return nil, &timelineDifference{fmt.Sprintf("JSM override %s expected from %s to %s, got %s from %s to %s.", alias, stamp(o.Start), stamp(o.End), detail.Alias, stamp(detail.Start), stamp(detail.End))}
+		listed := aliases[alias]
+		if detail.Alias != alias || !detail.Start.Equal(listed.Start) || !detail.End.Equal(o.End) {
+			return nil, &timelineDifference{fmt.Sprintf("JSM override %s expected from %s to %s, got %s from %s to %s.", alias, stamp(listed.Start), stamp(o.End), detail.Alias, stamp(detail.Start), stamp(detail.End))}
 		}
-		if !detail.matches(want, now) || !aliases[alias].matches(want, now) {
+		if !detail.matches(want, now) || !listed.matches(want, now) {
 			return nil, &timelineDifference{fmt.Sprintf("JSM override %s differs from the reviewed responder, scope or interval.", alias)}
 		}
 	}

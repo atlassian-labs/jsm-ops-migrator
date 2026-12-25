@@ -345,8 +345,8 @@ func (e *Engine) confirm(ctx context.Context, info RunInfo, c review.Confirmatio
 			VALUES (?, ?, ?, ?, ?)`, c.PlanVersion, formatTime(c.At), c.AccountID, c.Via, sealed); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO runs(id, plan_version, state, started_at, total, record, jsm_read)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, info.ID, info.PlanVersion, string(info.State), formatTime(info.StartedAt),
+		_, err := tx.ExecContext(ctx, `INSERT INTO runs(id, plan_version, state, started_at, total, record, jsm_read, last_read_at_start)
+			VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT MAX(id) FROM snapshot_reads))`, info.ID, info.PlanVersion, string(info.State), formatTime(info.StartedAt),
 			info.Total, filepath.ToSlash(info.Record), info.JSMRead)
 		return err
 	})

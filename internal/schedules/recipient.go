@@ -2,6 +2,7 @@ package schedules
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -17,24 +18,54 @@ func (Step) RecheckOnResume(it review.Item) bool {
 	return it.PagerDuty != nil && it.PagerDuty.Type == timelineKind && strings.HasSuffix(it.Key, "/"+activeCheck)
 }
 
-// HasActivation distinguishes a missing activation from a failed live check.
-func HasActivation(links run.Mappings, source string) bool {
+// ActivationStatus identifies a verified activation or the recheck that
+// could complete it. Neither is a substitute for a live policy check.
+func ActivationStatus(links run.Mappings, source string) (verified bool, recheck string) {
 	parent, ok := links.Find(review.Ref{Type: "schedule", ID: source}, staged)
-	return ok && activated(links, source, parent)
+	if !ok {
+		return false, ""
+	}
+	a := activationFor(links, source, parent)
+	if !a.verified && a.attempt.PlanVersion > 0 {
+		return false, scheduleKey(source) + "/" + recoveryMode(a.attempt.PlanVersion)
+	}
+	return a.verified, ""
 }
 
-func activated(links run.Mappings, source string, parent review.Ref) bool {
+type activationState struct {
+	verified bool
+	attempt  run.Attempt
+}
+
+func recoveryMode(version int) string { return fmt.Sprintf("reconcile/v%d", version) }
+
+// A recheck belongs to one particular enable attempt. An earlier success
+// must never cover a later partial enable, even under a different item key.
+func activationFor(links run.Mappings, source string, parent review.Ref) activationState {
 	root := scheduleKey(source) + "/"
 	a := links.LatestAttempt(root+"activate", root+"enable")
-	if a.RunID == "" || a.JSM != parent || a.State != review.Done {
-		return false
+	if a.RunID == "" || a.JSM != parent || (a.State != review.Done && a.State != review.Failed) {
+		return activationState{}
 	}
-	receipt := func(key string, called bool) bool {
+	receipt := func(key string, called bool) string {
 		link, ok := links.Link(*sourceRef(key, timelineKind), staged)
-		return ok && link.JSM == parent && link.Item == key && link.Called == called && link.RunID == a.RunID
+		if !ok || link.JSM != parent || link.Item != key || link.Called != called {
+			return ""
+		}
+		return link.RunID
 	}
-	// A previous verification cannot authorize a later, incomplete handoff.
-	return receipt(a.Item, true) && (a.Item == root+"activate" || receipt(root+"verify-handoff", false))
+	if a.State == review.Done {
+		if receipt(a.Item, true) != a.RunID {
+			return activationState{}
+		}
+		if a.Item == root+"activate" || receipt(root+"verify-handoff", false) == a.RunID {
+			return activationState{verified: true, attempt: a}
+		}
+	}
+	if receipt(root+recoveryMode(a.PlanVersion), false) != "" {
+		return activationState{verified: true, attempt: a}
+	}
+	return activationState{attempt: a}
 }
 
 // A schedule name or a staging receipt alone does not establish that the

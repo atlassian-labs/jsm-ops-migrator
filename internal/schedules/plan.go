@@ -16,13 +16,14 @@ import (
 // The plan carries only source identities. Apply resolves them from the
 // approved user verifications and the team's Operations result.
 type destination struct {
-	Window   period
-	Model    string
-	Source   string
-	Name     string
-	Zone     string
-	OwnerKey string `json:",omitempty"`
-	Active   bool   `json:",omitempty"`
+	Window    period
+	Model     string
+	Source    string
+	Name      string
+	Zone      string
+	OwnerKey  string `json:",omitempty"`
+	Active    bool   `json:",omitempty"`
+	Reconcile int    `json:",omitempty"` // Plan version whose enable reached this destination.
 }
 
 type assignment struct {
@@ -159,7 +160,16 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 		i := sources[id]
 		parent, linked := in.Mappings.Find(*it.PagerDuty, staged)
 		enabled := targets[parent.ID].Enabled
-		active := s.Cutover == "activate" && linked && enabled != nil && *enabled && activated(in.Mappings, id, parent)
+		var activation activationState
+		if linked && enabled != nil {
+			activation = activationFor(in.Mappings, id, parent)
+			// A snapshot from before the enable still shows a disabled
+			// schedule. Only a newer read can establish a rollback.
+			if !*enabled && in.JSM.ID() > activation.attempt.LastReadAtStart {
+				activation = activationState{}
+			}
+		}
+		active := s.Cutover == "activate" && activation.verified
 		if active && !s.policyTargets[id] {
 			it.Action = review.Skip
 			it.Summary = "JSM schedule " + parent.ID + " is already active. No new policy needs a live check."
@@ -167,13 +177,16 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 			continue
 		}
 		name := fold(i.Name)
-		group, reason, err := s.group(it, i, in, targets, active, names[name] > 1, byName[name])
+		group, reason, err := s.group(it, i, in, targets, activation, names[name] > 1, byName[name])
 		if err != nil {
 			return err
 		}
 		if reason != "" {
 			it.Summary = "Cannot stage " + i.Name + " disabled in JSM."
-			if active {
+			if !activation.verified && activation.attempt.PlanVersion > 0 && s.Cutover != "" {
+				it.Summary = "Cannot reconcile enabled JSM schedule " + parent.ID + " (" + i.Name + ")."
+				reason += " Keep routing on PagerDuty. Review the activation report and refresh both sides after resolving the issue."
+			} else if active {
 				it.Summary = "Cannot verify active schedule " + i.Name + " for escalation policies."
 			} else if s.Cutover != "" {
 				it.Summary = "Cannot " + s.Cutover + " " + i.Name + " in JSM."
@@ -205,7 +218,7 @@ const emptyShiftPlan = "No active or upcoming shifts to stage in the preview win
 
 func fold(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
 
-func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[string]inventory, active, duplicate bool, sameName []string) ([]review.Item, string, error) {
+func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[string]inventory, activation activationState, duplicate bool, sameName []string) ([]review.Item, string, error) {
 	id := it.PagerDuty.ID
 	p := i.Preview
 	if i.NameWithheld {
@@ -253,7 +266,15 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	}
 	// A manually enabled schedule has no recorded timeline check. Only a
 	// later activation plan can offer an already activated one to policies.
-	d.Active = active
+	d.Active = s.Cutover == "activate" && activation.verified
+	if a := activation.attempt; a.PlanVersion > 0 {
+		if in.JSM.ID() <= a.LastReadAtStart || s.Cutover != "" && in.PagerDuty.ID() <= a.LastReadAtStart {
+			return nil, "Checking this schedule needs fresh PagerDuty and JSM reads after the enable attempt. Run plan without --only.", nil
+		}
+		if s.Cutover != "" && !activation.verified {
+			d.Active, d.Reconcile = true, a.PlanVersion
+		}
+	}
 	if linked && *t.Enabled && !d.Active {
 		group, reason, err := d.children(in, it, p, t)
 		if err != nil || reason != "" {
@@ -266,8 +287,12 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		}
 		it.Action = review.Skip
 		it.Summary = "JSM schedule " + parent.ID + " is already enabled. Leave it in place after cutover."
-		if !activated(in.Mappings, id, parent) {
-			it.Summary = "JSM schedule " + parent.ID + " is enabled without a verified activation. " + activationRecovery
+		if !activation.verified {
+			guidance := activationRecovery
+			if activation.attempt.PlanVersion > 0 {
+				guidance = recheckActivation
+			}
+			it.Summary = "JSM schedule " + parent.ID + " is enabled without a verified activation. " + guidance
 		}
 		it.Details = append(it.Details, "The CLI checks coverage before activation. A policy requires a recorded activation in this workspace and a new plan with --schedules activate.")
 		return []review.Item{it}, "", nil
@@ -298,7 +323,10 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		it.Action, it.JSM = review.Verify, &parent
 		it.Summary = "Check the previously staged disabled schedule " + i.Name
 	}
-	if d.Active {
+	if d.Reconcile > 0 {
+		it.Summary = fmt.Sprintf("Recheck enabled JSM schedule %s after the incomplete activation in plan v%d", parent.ID, d.Reconcile)
+		it.Details = append(it.Details, "Keep routing on PagerDuty. This check makes no schedule changes. Correct discrepancies in place and review earlier coverage separately.")
+	} else if d.Active {
 		it.Summary = "Check the enabled schedule " + i.Name + " before using it in escalation policies"
 	} else {
 		it.Details = append(it.Details, "Stage only with approved, Operations-ready participants. Keep disabled until timeline verification and cutover.")
@@ -313,6 +341,18 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		return group, reason, err
 	}
 	var pending []review.Item
+	if d.Reconcile > 0 {
+		for _, child := range group[1:] {
+			if child.Action != review.Create || child.PagerDuty.Type != overrideKind {
+				continue
+			}
+			title := strings.TrimPrefix(child.Summary, "Create ")
+			if in.Mappings.LatestAttempt(child.Key).PlanVersion == d.Reconcile {
+				return nil, "No saved alias for " + title + ". Do not repeat the create or attach another alias. Check the original run and refresh after the interval ends.", nil
+			}
+			return nil, "Cannot verify a new or changed " + title + " in a read-only recheck. Wait for the interval to end, or confirm that no policy relies on this schedule before disabling it and staging again.", nil
+		}
+	}
 	if !d.Active {
 		asOf := d.Window.Start
 		if in.JSM != nil && in.JSM.At().After(asOf) {
@@ -331,7 +371,9 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		return group, "", nil
 	}
 	mode := s.Cutover
-	if d.Active {
+	if d.Reconcile > 0 {
+		mode = recoveryMode(d.Reconcile)
+	} else if d.Active {
 		mode = activeCheck
 	}
 	return d.planTimeline(group, mode, parent, s.Owners[id], *p, pending...)
@@ -503,7 +545,7 @@ func checkOverrideReceipts(links run.Mappings, parent string, children []review.
 			return "", err
 		}
 		if p.Override.End.After(asOf) && !target.OverrideEnds[child.JSM.ID].Equal(p.Override.End) {
-			return "Recorded JSM override " + child.JSM.ID + " is missing or has a different end date. Review the enabled schedule before cutover.", nil
+			return "Recorded JSM override " + child.JSM.ID + " is missing or has a different end date. Expected end " + stamp(p.Override.End) + ". Review the enabled schedule before cutover.", nil
 		}
 	}
 	var stale []string

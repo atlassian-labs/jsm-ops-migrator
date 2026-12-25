@@ -110,7 +110,7 @@ type Outcome struct {
 	// the approved update. Messages explain the discrepancy.
 	UpdateMismatch bool
 	// UpdateObserved records that readback proved the update reached its
-	// reviewed target even though verification failed. This is evidence for
+	// reviewed target even if verification failed or is pending. This is evidence for
 	// a later check, never a successful mapping or a dependency result.
 	UpdateObserved bool
 	// JSM is the object the call created or changed. It is saved in the
@@ -198,6 +198,9 @@ type Lookup struct {
 	JSM     *review.Ref
 	// UpdateObserved has the same meaning as in Outcome for a failed check.
 	UpdateObserved bool
+	// ObservedNote replaces Note when an unconfirmed update is finally
+	// settled and this or an earlier read proved it reached its target.
+	ObservedNote string
 	// Note is why a lookup that worked cannot tell, and what the operator
 	// can do about it in JSM, in full sentences. The engine adds it to the
 	// item's entry as the step's reason; returned as an error, the same
@@ -263,8 +266,11 @@ type Attempt struct {
 	Item, RunID string
 	PlanVersion int
 	JSMRead     int64
-	State       review.EntryState
-	JSM         review.Ref
+	// LastReadAtStart includes both sides, even snapshots newer than the
+	// selected plan. For older workspaces the boundary is the upgrade.
+	LastReadAtStart int64
+	State           review.EntryState
+	JSM             review.Ref
 }
 
 // LatestAttempt compares plan versions, since a migration version runs only

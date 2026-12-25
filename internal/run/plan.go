@@ -617,7 +617,7 @@ func (e *Engine) mappings(ctx context.Context) (Mappings, error) {
 	}
 	// A mapping only describes successes. A newer attempt can supersede
 	// one without producing a link, including after a partial update.
-	attempts, err := e.Store.DB().QueryContext(ctx, `SELECT j.item_key, j.run_id, r.plan_version, r.jsm_read,
+	attempts, err := e.Store.DB().QueryContext(ctx, `SELECT j.item_key, j.run_id, r.plan_version, r.jsm_read, r.last_read_at_start,
 			j.state, COALESCE(j.jsm_type, ''), COALESCE(j.jsm_id, '')
 		FROM journal j JOIN runs r ON r.id = j.run_id
 		WHERE j.attempt > 0 ORDER BY r.plan_version, j.seq`)
@@ -628,7 +628,7 @@ func (e *Engine) mappings(ctx context.Context) (Mappings, error) {
 	m.attempts = make(map[string]Attempt)
 	for attempts.Next() {
 		var a Attempt
-		if err := attempts.Scan(&a.Item, &a.RunID, &a.PlanVersion, &a.JSMRead, &a.State, &a.JSM.Type, &a.JSM.ID); err != nil {
+		if err := attempts.Scan(&a.Item, &a.RunID, &a.PlanVersion, &a.JSMRead, &a.LastReadAtStart, &a.State, &a.JSM.Type, &a.JSM.ID); err != nil {
 			return Mappings{}, err
 		}
 		m.attempts[a.Item] = a
