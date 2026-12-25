@@ -51,12 +51,9 @@ func journalEngine(t *testing.T, clock func() time.Time, steps ...run.Step) *run
 }
 
 func TestStageOverlappingLayersThroughJournal(t *testing.T) {
-	for _, skip := range []bool{false, true} {
-		name := "resume"
-		if skip {
-			name = "excluded participant"
-		}
+	for _, name := range []string{"resume", "excluded participant", "started before apply"} {
 		t.Run(name, func(t *testing.T) {
+			skip := name == "excluded participant"
 			ctx := t.Context()
 			src, site := pdfake.New(t, "test-key"), newSite(t)
 			src.List("/schedules", "schedules", []any{reference{ID: "P1"}})
@@ -106,7 +103,10 @@ func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 			if _, err := engine.SaveMappingApproval(ctx, v, "admin", decisions); err != nil {
 				t.Fatal(err)
 			}
-			now = at("2027-03-14T15:40:00Z")
+			now = at("2027-03-14T15:20:00Z")
+			if name == "started before apply" {
+				now = at("2027-03-14T15:30:00Z")
+			}
 			parent := scheduleBody{ID: "S1", Name: "Support", Zone: "US/Eastern", Description: "Staged by jsm-ops-migrator from PagerDuty schedule P1", Enabled: new(bool)}
 			site.Answer("POST", path, 201, parent)
 			site.Answer("GET", path+"/S1", 200, parent)
@@ -146,6 +146,13 @@ func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 				}
 				return
 			}
+			if name == "started before apply" {
+				row := r.Record.Entries[7]
+				if len(calls) != 3 || row.State != review.Declined || len(row.Messages) != 1 || !strings.Contains(row.Messages[0].Text, "after enable") {
+					t.Fatalf("unsafe staging: %v %+v", calls, row)
+				}
+				return
+			}
 			if r.Info.State != review.Interrupted || len(calls) != 4 {
 				t.Fatalf("calls=%+v record=%+v", calls, r.Record)
 			}
@@ -167,7 +174,7 @@ func TestStageOverlappingLayersThroughJournal(t *testing.T) {
 				t.Fatal(string(calls[1].Body), err)
 			}
 			var made overrideBody
-			if err := json.Unmarshal(calls[3].Body, &made); err != nil || !made.Start.Equal(now) || !made.End.Equal(at("2027-03-14T16:30:00Z")) || made.Responder != (responder{"user", "account-D"}) || !strings.Contains(string(calls[3].Body), `"rotationIds":null`) {
+			if err := json.Unmarshal(calls[3].Body, &made); err != nil || !made.Start.Equal(at("2027-03-14T15:30:00Z")) || !made.End.Equal(at("2027-03-14T16:30:00Z")) || made.Responder != (responder{"user", "account-D"}) || !strings.Contains(string(calls[3].Body), `"rotationIds":null`) {
 				t.Fatal(string(calls[3].Body), err)
 			}
 			made.Alias = "alias1"

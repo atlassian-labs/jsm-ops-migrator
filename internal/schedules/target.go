@@ -179,6 +179,12 @@ func (p proposal) ready(it review.Item, deps run.Results, now time.Time) string 
 			kind = "team"
 		case key == scheduleKey(p.Source):
 			kind = staged
+		case key == scheduleKey(p.Source)+"/enable":
+			parent := deps[scheduleKey(p.Source)].JSM
+			if !p.Active || p.Override == nil || parent == nil || *parent != *d.JSM {
+				return "The enable receipt does not match the reviewed schedule. Keep routing on PagerDuty."
+			}
+			kind = staged
 		case strings.HasSuffix(key, "/suppress"):
 			// A source ID can itself be "suppress". Only a mask has its
 			// parent rotation in the same dependency set.

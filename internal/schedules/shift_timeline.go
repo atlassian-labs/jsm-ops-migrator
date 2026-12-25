@@ -336,7 +336,7 @@ func (o shiftOverride) assignments(p *preview, base []timeline, loc *time.Locati
 				end = o.End
 			}
 			pieces = append(pieces, scopedShift{ID: o.ID, Rotation: r.SourceKey, User: to,
-				Start: start, End: end, Piece: end.Before(o.End)})
+				SourceStart: o.Start, Start: start, End: end, Piece: end.Before(o.End)})
 		}
 	}
 	slices.SortFunc(pieces, func(a, b scopedShift) int { return a.Start.Compare(b.Start) })

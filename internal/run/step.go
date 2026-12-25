@@ -173,6 +173,9 @@ const (
 	// historical write. Its effect cannot outlive the expired interval.
 	// The step must explain this in Note. No object is linked or retried.
 	LookupExpired
+	// LookupNotApplied identifies an unchanged target of a non-repeatable
+	// update. Recheck after the consistency delay, then fail without resending.
+	LookupNotApplied
 )
 
 // Lookup is what Step.Lookup found.

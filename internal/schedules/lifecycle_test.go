@@ -69,8 +69,14 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			clock := func() time.Time { return now }
 			src, site := pdfake.New(t, "test-key"), newSite(t)
 			fixture := teamFixture()
-			src.Answer("/schedules/S/overrides", map[string]any{"overrides": fixture.Overrides.Entries})
 			change := fixture.Layers[0].End
+			// A future assignment exercises expiry and lost receipts while
+			// the generated suppression waits for the enable step.
+			early := entry{change, change.Add(time.Hour), reference{"C"}}
+			fixture.Overrides.Entries = append([]entry{early}, fixture.Overrides.Entries...)
+			fixture.Final.Entries[1].Start = early.End
+			fixture.Final.Entries = slices.Insert(fixture.Final.Entries, 1, early)
+			src.Answer("/schedules/S/overrides", map[string]any{"overrides": fixture.Overrides.Entries})
 			src.List("/schedules", "schedules", []any{reference{"S"}})
 			src.List("/v3/schedules", "schedules", nil)
 			src.Answer("/schedules/S", map[string]any{"schedule": fixture})
@@ -110,8 +116,8 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 				return result.Record
 			}
 			v := plan()
-			if len(v.Plan.Items) != 10 {
-				t.Fatalf("expected team, users, schedule, two rotations and two overrides: %v", v.Plan.Messages)
+			if len(v.Plan.Items) != 11 || v.Plan.Items[10].Action != review.Skip || !strings.HasSuffix(v.Plan.Items[10].Key, "/suppress") {
+				t.Fatalf("expected two future overrides and a deferred suppression: %v", v.Plan.Messages)
 			}
 			parent := scheduleBody{ID: "J", Name: "Support", Zone: "Etc/UTC", Enabled: new(bool), Description: stagedDescription + "S", Team: "JT"}
 			site.Answer("POST", path, 201, parent)
@@ -132,14 +138,14 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			}
 			site.List("GET", rots, "values", saved)
 			site.List("GET", ovs, "values", nil)
-			mask := overrideBody{Alias: "mask", Start: now, End: change, Responder: responder{Type: "noone"}, RotationIDs: []string{"R2"}}
-			e := fixture.Overrides.Entries[0]
+			first := overrideBody{Alias: "first", Start: early.Start, End: early.End, Responder: responder{"user", "account-C"}}
+			e := fixture.Overrides.Entries[1]
 			global := overrideBody{Alias: "whole", Start: e.Start, End: e.End, Responder: responder{"user", "account-D"}}
 			switch mode {
 			case "live", "reopened":
-				site.Fail("POST", ovs, jsmfake.Fault{Status: 201, Body: mask})
+				site.Fail("POST", ovs, jsmfake.Fault{Status: 201, Body: first})
 			case "expired before apply":
-				now = change
+				now = early.End
 			case "expired on resume":
 				site.Fail("POST", ovs, jsmfake.Fault{Status: 504})
 			case "lost success":
@@ -149,10 +155,10 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			site.Answer("GET", ovs+"/whole", 200, global)
 			record := apply(v)
 			if mode == "expired on resume" || mode == "lost success" {
-				if record.State != review.Interrupted || record.Entries[8].State != review.Unknown || record.Entries[9].State != review.Pending {
-					t.Fatalf("unresolved exclusion: %+v", record.Entries[8:])
+				if record.State != review.Interrupted || record.Entries[8].State != review.Unknown || record.Entries[9].State != review.Done {
+					t.Fatalf("unresolved override: %+v", record.Entries[8:])
 				}
-				now = change
+				now = early.End
 				resumed, err := engine.Resume(ctx)
 				if err != nil {
 					t.Fatal(err)
@@ -163,7 +169,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 					t.Fatalf("unattributed expiry: %+v", item)
 				}
 			}
-			if record.State != review.Completed || record.Counts().Done != 10 || record.Entries[9].JSM == nil || record.Entries[9].JSM.ID != "whole" {
+			if record.State != review.Completed || record.Counts().Done != 11 || record.Entries[9].JSM == nil || record.Entries[9].JSM.ID != "whole" {
 				t.Fatalf("override blocked: %+v", record.Entries[5:])
 			}
 			var writes []jsmfake.Request
@@ -176,19 +182,19 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			if mode == "expired before apply" {
 				n = 4
 				if row := record.Entries[8]; row.Attempts != 0 || row.JSM != nil || len(row.Messages) != 1 || row.Messages[0].Code != "override_expired" {
-					t.Fatalf("expired suppression: %+v", row)
+					t.Fatalf("expired override: %+v", row)
 				}
 			}
 			if len(writes) != n || !strings.Contains(string(writes[0].Body), `"teamId":"JT"`) || writes[n-1].Path != ovs || !strings.Contains(string(writes[n-1].Body), `"rotationIds":null`) {
 				t.Fatalf("unexpected writes: %+v", writes)
 			}
-			if n == 5 && (writes[3].Path != ovs || !strings.Contains(string(writes[3].Body), `"rotationIds":["R2"]`)) {
-				t.Fatalf("expected scoped suppression first: %s", writes[3].Body)
+			if n == 5 && (writes[3].Path != ovs || !strings.Contains(string(writes[3].Body), "account-C")) {
+				t.Fatalf("expected earlier assignment first: %s", writes[3].Body)
 			}
 			if mode != "live" && mode != "reopened" {
 				return
 			}
-			now = change
+			now = early.End
 			site.List("GET", path, "values", []any{parent})
 			site.List("GET", ovs, "values", []any{global})
 			next := plan()
@@ -228,7 +234,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 				src.Answer("/schedules/S", map[string]any{"schedule": canceled})
 				src.Answer("/schedules/S/overrides", map[string]any{"overrides": []entry{}})
 				expectManual(t, plan(), "no longer in the PagerDuty plan: whole")
-				site.List("GET", ovs, "values", []any{mask}) // Only an expired alias remains.
+				site.List("GET", ovs, "values", []any{first}) // Only an expired alias remains.
 				if got := plan(); got.Plan.Items[5].Action != review.Verify {
 					t.Fatalf("expired alias blocked refresh: %+v", got.Plan.Messages)
 				}
@@ -266,7 +272,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			expectManual(t, plan(), "override whole is missing")
 			site.List("GET", ovs, "values", []any{global})
 			cut := plan()
-			if len(cut.Plan.Items) != 7 || cut.Plan.Items[5].Action != review.Skip || !strings.Contains(cut.Plan.Items[5].Summary, "cutover") || len(cut.Plan.Messages) != 0 {
+			if len(cut.Plan.Items) != 7 || cut.Plan.Items[5].Action != review.Skip || !strings.Contains(cut.Plan.Items[5].Summary, "Keep routing on PagerDuty") || len(cut.Plan.Messages) != 0 {
 				t.Fatalf("cutover: %+v %v", cut.Plan.Items[5], cut.Plan.Messages)
 			}
 			t.Run("enabled without an activation receipt", func(t *testing.T) {
@@ -298,7 +304,7 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 					t.Fatalf("expired alias blocked cutover: %v", got.Version.Plan.Messages)
 				}
 			})
-			now = change
+			now = early.End
 			site.List("GET", ovs, "values", []any{global})
 			parent.Team = "other"
 			site.List("GET", path, "values", []any{parent})

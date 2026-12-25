@@ -89,7 +89,8 @@ type computedShift struct {
 }
 
 type scopedShift struct {
-	Piece              bool `json:",omitempty"` // The interval ends before the source override; its end distinguishes journal entries.
+	SourceStart        time.Time `json:",omitzero"`
+	Piece              bool      `json:",omitempty"` // The interval ends before the source override; its end distinguishes journal entries.
 	ID, Rotation, User string
 	Start, End         time.Time
 }

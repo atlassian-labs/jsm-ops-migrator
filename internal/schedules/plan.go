@@ -26,6 +26,7 @@ type destination struct {
 }
 
 type assignment struct {
+	SourceStart time.Time `json:",omitzero"`
 	Start       time.Time
 	End         time.Time
 	User        string               `json:",omitempty"`
@@ -184,6 +185,9 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 			group = []review.Item{it}
 		}
 		for _, child := range group {
+			if child.Action == review.Skip && child.PagerDuty != nil && child.PagerDuty.Type == overrideKind {
+				plan.Messages = append(plan.Messages, messages.Message{Class: messages.Information, Item: child.Key, Code: "override_deferred", Text: child.Summary})
+			}
 			if child.Action == review.Manual {
 				text := child.Summary
 				if child.Key == it.Key {
@@ -262,6 +266,9 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		}
 		it.Action = review.Skip
 		it.Summary = "JSM schedule " + parent.ID + " is already enabled. Leave it in place after cutover."
+		if !activated(in.Mappings, id, parent) {
+			it.Summary = "JSM schedule " + parent.ID + " is enabled without a verified activation. Keep routing on PagerDuty. Handoffs with ongoing overrides or generated exclusions do not authorize dependent policies."
+		}
 		it.Details = append(it.Details, "The CLI checks coverage before activation. A policy requires a recorded activation in this workspace and a new plan with --schedules activate.")
 		return []review.Item{it}, "", nil
 	}
@@ -302,14 +309,32 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	}
 	it.Payload = payload
 	group, reason, err := d.children(in, it, p, t)
-	if s.Cutover == "" || err != nil || reason != "" {
+	if err != nil || reason != "" {
 		return group, reason, err
+	}
+	var pending []review.Item
+	if !d.Active {
+		asOf := d.Window.Start
+		if in.JSM != nil && in.JSM.At().After(asOf) {
+			asOf = in.JSM.At()
+		}
+		group, pending, err = deferOngoing(group, asOf)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if s.Cutover == "" {
+		for _, child := range pending {
+			child.Action = review.Skip
+			group = append(group, child)
+		}
+		return group, "", nil
 	}
 	mode := s.Cutover
 	if d.Active {
 		mode = activeCheck
 	}
-	return d.planTimeline(group, mode, parent, s.Owners[id], *p)
+	return d.planTimeline(group, mode, parent, s.Owners[id], *p, pending...)
 }
 
 func sameOwner(owners []reference, key string, earlier map[string]review.Item) bool {
@@ -420,7 +445,7 @@ func (d destination) children(in run.PlanInput, it review.Item, p *preview, targ
 			}
 			dep = append(dep, userKey(scoped.User))
 		}
-		o := assignment{User: scoped.User, Start: scoped.Start, End: scoped.End, RotationKey: it.Key + "/" + scoped.Rotation, MaskEnds: maskEnds}
+		o := assignment{User: scoped.User, SourceStart: scoped.SourceStart, Start: scoped.Start, End: scoped.End, RotationKey: it.Key + "/" + scoped.Rotation, MaskEnds: maskEnds}
 		title := "override on " + scoped.Rotation + " for " + scoped.User + " from " + stamp(o.Start) + " to " + stamp(o.End)
 		item, err := (proposal{destination: d, Override: &o}).item(in, key, overrideKind, title, dep)
 		if err != nil {
@@ -436,6 +461,9 @@ func (d destination) children(in run.PlanInput, it review.Item, p *preview, targ
 			continue
 		}
 		o := assignment{User: u, Start: e.Start, End: e.End, MaskEnds: maskEnds}
+		if e.Start.Equal(p.Window.Start) {
+			o.SourceStart = p.V2SourceStart
+		}
 		title := "whole-schedule override for " + u + " from " + stamp(e.Start) + " to " + stamp(e.End)
 		item, err := (proposal{destination: d, Override: &o}).item(in, key, overrideKind, title, append(slices.Clone(deps), userKey(u)))
 		if err != nil {

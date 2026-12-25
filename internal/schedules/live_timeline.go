@@ -228,7 +228,8 @@ type timelineResponder struct {
 }
 
 type timelineLayer struct {
-	Rotations []struct {
+	historyThrough time.Time // Only the first final page of a confirmed handoff.
+	Rotations      []struct {
 		ID      string
 		Deleted bool
 		Periods []struct {
@@ -323,6 +324,14 @@ func (s Step) verifyTimelines(ctx context.Context, path string, p proposal, acco
 	if start.Before(now) || !start.Before(page.End) {
 		return verifiedTimelines{}, &timelineDifference{"The verification clock moved outside the requested timeline. Check the clock and retry."}
 	}
+	if p.Active && len(p.Timeline.writtenAt) > 0 {
+		// JSM marks the time between the confirmed write and this read as
+		// historical. It must still account for every responder, including
+		// unaffected rotations. Allow subsecond skew in the service clock's
+		// history label without shifting or dropping any coverage boundary.
+		page.Final.historyThrough = start.Add(time.Second)
+		start = now
+	}
 	w, err := p.verificationWindow(start, loc)
 	if err != nil {
 		return verifiedTimelines{}, err
@@ -367,6 +376,7 @@ func (s Step) verifyTimelines(ctx context.Context, path string, p proposal, acco
 }
 
 func (page timelinePage) compare(p proposal, accounts map[string]string, want coverageLayers, window period, loc *time.Location) error {
+	rawBase := map[string]timeline{}
 	for _, layer := range []struct {
 		name     string
 		data     timelineLayer
@@ -374,7 +384,7 @@ func (page timelinePage) compare(p proposal, accounts map[string]string, want co
 	}{
 		{"Base", page.Base, want.base}, {"Final", page.Final, want.final},
 	} {
-		actual, err := layer.data.lanes(p, accounts, window, loc, layer.name == "Base")
+		actual, err := layer.data.lanes(p, accounts, window, loc, layer.name == "Base", rawBase)
 		if err != nil {
 			return err
 		}
@@ -399,7 +409,7 @@ func (page timelinePage) compare(p proposal, accounts map[string]string, want co
 	return nil
 }
 
-func (layer timelineLayer) lanes(p proposal, accounts map[string]string, w period, loc *time.Location, base bool) (map[string]timeline, error) {
+func (layer timelineLayer) lanes(p proposal, accounts map[string]string, w period, loc *time.Location, base bool, rawBase map[string]timeline) (map[string]timeline, error) {
 	if layer.Rotations == nil {
 		return nil, &timelineDifference{"JSM omitted the requested timeline rotations."}
 	}
@@ -420,7 +430,7 @@ func (layer timelineLayer) lanes(p proposal, accounts map[string]string, w perio
 		}
 		var lane timeline
 		for _, v := range r.Periods {
-			if v.Type == "historical" {
+			if v.Type == "historical" && layer.historyThrough.IsZero() {
 				continue
 			}
 			if v.Start.IsZero() || !v.Start.Before(v.End) {
@@ -430,7 +440,13 @@ func (layer timelineLayer) lanes(p proposal, accounts map[string]string, w perio
 			if !ok {
 				continue
 			}
-			if v.Type != "base" && v.Type != "override" && v.Type != "forwarding" {
+			switch v.Type {
+			case "base", "override", "forwarding":
+			case "historical":
+				if v.End.After(layer.historyThrough) {
+					return nil, &timelineDifference{"JSM returned historical coverage beyond the timeline read. Check the local clock."}
+				}
+			default:
 				return nil, &timelineDifference{"JSM returned an unknown period type."}
 			}
 			who := accounts[v.Responder.ID]
@@ -453,6 +469,17 @@ func (layer timelineLayer) lanes(p proposal, accounts map[string]string, w perio
 		for j := 1; j < len(lane); j++ {
 			if lane[j].Start.Before(lane[j-1].End) {
 				return nil, &timelineDifference{"JSM returned overlapping periods within one rotation."}
+			}
+		}
+		if len(p.Timeline.Pending) > 0 && (!p.Active || p.Timeline.writtenAt != nil) {
+			if base {
+				rawBase[r.ID] = lane
+			} else {
+				var err error
+				lane, err = p.Timeline.project(r.ID, w, rawBase[r.ID], lane)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 		if base && info.Masked != nil && info.Masked.SuppressUntil.After(w.Start) {
