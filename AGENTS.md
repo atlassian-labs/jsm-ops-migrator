@@ -34,10 +34,15 @@ govulncheck -test ./...                                       # golang.org/x/vul
 osv-scanner scan source --lockfile=go.mod --lockfile=tools/pdseed/go.mod
 go-licenses check ./... --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT
 go test ./internal/testkit -run '^TestTestdataIsClean$'       # secrets and phone numbers in testdata/
+python3 -B -m unittest discover -s .github/scripts             # macOS CI retry decisions
 ```
 
 CI also runs the tests on macOS, Windows and Linux, builds six targets without
-cgo and fuzzes every `Fuzz` function. Set `JSM_OPS_MIGRATOR_TEST_REAL_KEYCHAIN=1` to
+cgo and fuzzes every `Fuzz` function. If GitHub reports a runner acquisition
+failure and a capacity warning for an unstarted macOS job, `retry-macos.yml`
+retries that job once on the current run when all other CI jobs passed.
+
+Set `JSM_OPS_MIGRATOR_TEST_REAL_KEYCHAIN=1` to
 run the keychain test against the real OS keychain. No other test may touch
 it: the binary's tests in `cmd/jsm-ops-migrator` use a file-backed keychain from
 `testkit`, and the `internal` tests use `testkit.FakeKeychain`. The scripts reach
