@@ -200,6 +200,10 @@ func TestStageConcurrentShiftsThroughJournal(t *testing.T) {
 		{"disabled throughout", 200, map[string]any{"id": "S1", "enabled": false}, review.Unknown},
 		{"missing on resume", 504, nil, review.Unknown},
 		{"denied on resume", 504, nil, review.Unknown},
+		{"enabled but unreadable rotation", 504, nil, review.Unknown},
+		{"observed before resume", 200, map[string]any{"id": "S1", "enabled": true}, review.Unknown},
+		{"observed on early resume", 504, nil, review.Unknown},
+		{"never observed", 200, map[string]any{"id": "S1", "enabled": true}, review.Unknown},
 		{"enabled with drift", 200, map[string]any{"id": "S1", "enabled": true}, review.Failed},
 		{"enabled despite rejection", 422, map[string]any{"error": "rejected"}, review.Done},
 		{"response lost", 504, nil, review.Unknown},
@@ -413,7 +417,12 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 		}
 	}
 	timelines()
+	var wantRequestID string
 	if mode == "enabled with drift" {
+		// Even a read newer than this plan can predate the actual enable.
+		if _, err := engine.Read(ctx, review.PagerDuty); err != nil {
+			t.Fatal(err)
+		}
 		site.AnswerWith("PATCH", path+"/S1", func(url.Values) (int, any) {
 			*parent.Enabled = true
 			reopened := saved[2].(rotationBody)
@@ -421,7 +430,13 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 			site.Answer("GET", rotations+"/J3", 200, reopened)
 			return status, ack
 		})
-	} else if mode == "read failed" {
+	} else if mode == "observed before resume" {
+		site.AnswerWith("PATCH", path+"/S1", func(url.Values) (int, any) {
+			*parent.Enabled = true
+			site.Answer("GET", rotations+"/J3", 503, nil)
+			return status, ack
+		})
+	} else if mode == "read failed" || mode == "never observed" {
 		site.AnswerWith("PATCH", path+"/S1", func(url.Values) (int, any) {
 			*parent.Enabled = true
 			site.Answer("GET", path+"/S1", 403, nil)
@@ -431,7 +446,8 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 		timelines()
 		site.AnswerWith("PATCH", path+"/S1", func(url.Values) (int, any) { *parent.Enabled = true; return status, ack })
 	} else {
-		site.Fail("PATCH", path+"/S1", jsmfake.Fault{Status: status, Body: ack, Header: map[string][]string{"X-Request-Id": {"activation-id"}}})
+		wantRequestID = "activation-id"
+		site.Fail("PATCH", path+"/S1", jsmfake.Fault{Status: status, Body: ack, Header: map[string][]string{"X-Request-Id": {wantRequestID}}})
 	}
 	result, err = engine.Apply(ctx, v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
 	if err != nil {
@@ -442,23 +458,86 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 		t.Fatal("missing activation in run record")
 	}
 	entry := result.Record.Entries[index]
-	if entry.State != want || entry.Status != status || entry.Attempts != 1 || (want != review.Done && mode != "read failed" && mode != "enabled with drift" && entry.RequestID != "activation-id") {
+	if entry.State != want || entry.Status != status || entry.Attempts != 1 || (wantRequestID != "" && entry.RequestID != wantRequestID) {
 		t.Fatalf("activation: %+v", entry)
+	}
+	recheck := func() {
+		t.Helper()
+		site.Answer("GET", rotations+"/J3", 200, saved[2])
+		site.List("GET", path, "values", []any{parent})
+		s.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) {
+			return map[string]bool{"P1": true}, nil
+		}
+		before := len(site.Requests())
+		switch mode {
+		case "enabled with drift":
+			requireFreshReads(t, planReadingOnly(t, engine, review.JSM), "P1")
+			s.Stage, s.Cutover = true, ""
+			stagePlan := refresh()
+			if item := stagePlan.Plan.Items[4]; item.Action != review.Skip || !strings.Contains(item.Summary, "--schedules verify") {
+				t.Fatalf("missing recheck guidance during staging: %s", item.Summary)
+			}
+			s.Stage, s.Cutover = false, "activate"
+		case "observed before resume":
+			requireFreshReads(t, planReadingOnly(t, engine, review.PagerDuty), "P1")
+		}
+		fresh := recoveryPlan(t, refresh(), "P1")
+		if _, err := engine.SaveMappingApproval(ctx, fresh, "admin", decisions); err != nil {
+			t.Fatal(err)
+		}
+		timelines()
+		repaired, err := engine.Apply(ctx, fresh, review.Confirmation{PlanVersion: fresh.Version, PlanHash: fresh.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := recoveryEntry(t, repaired.Record, "P1"); e.State != review.Done || e.Attempts != 0 {
+			t.Fatalf("recheck failed: %+v", e)
+		}
+		if next := refresh(); !slices.ContainsFunc(next.Plan.Items, func(item review.Item) bool { return item.Key == RecipientKey("P1") }) {
+			t.Fatalf("no policy check after successful reconciliation: %v", next.Plan.Messages)
+		}
+		for _, req := range site.Requests()[before:] {
+			if req.Method != "GET" {
+				t.Fatalf("replayed %s %s", req.Method, req.Path)
+			}
+		}
+		if mode == "enabled with drift" {
+			// A later attempt on the same destination invalidates recovery
+			// of the earlier attempt, even under the same wall clock.
+			*parent.Enabled = false
+			site.List("GET", path, "values", []any{parent})
+			retry := refresh()
+			if _, err := engine.SaveMappingApproval(ctx, retry, "admin", decisions); err != nil {
+				t.Fatal(err)
+			}
+			timelines()
+			second, err := engine.Apply(ctx, retry, review.Confirmation{PlanVersion: retry.Version, PlanHash: retry.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
+			if err != nil || second.Record.Entries[index].State != review.Failed || !*parent.Enabled {
+				t.Fatalf("second attempt: %v %+v", err, second.Record)
+			}
+			site.Answer("GET", rotations+"/J3", 200, saved[2])
+			site.List("GET", path, "values", []any{parent})
+			recoveryPlan(t, refresh(), "P1")
+		}
 	}
 	if want == review.Failed {
 		if !slices.ContainsFunc(entry.Messages, func(m messages.Message) bool { return m.Class == messages.ManualTask && m.Code == "update_mismatch" }) {
 			t.Errorf("missing manual mismatch: %+v", entry)
 		}
 		if mode == "enabled with drift" {
-			site.Answer("GET", rotations+"/J3", 200, saved[2])
-			site.List("GET", path, "values", []any{parent})
-			if got := refresh().Plan.Items[4]; got.Action != review.Skip || !strings.Contains(got.Summary, "disable") || !strings.Contains(got.Summary, "--schedules activate") {
-				t.Errorf("missing recovery guidance: %+v", got)
+			if !slices.ContainsFunc(entry.Messages, func(m messages.Message) bool {
+				return m.Code == "update_mismatch" && strings.Contains(m.Text, "--schedules verify")
+			}) {
+				t.Errorf("missing recovery guidance: %+v", entry)
 			}
-			*parent.Enabled = false
+			recheck()
+		} else {
+			// A response for another schedule cannot establish that this
+			// run enabled the reviewed parent.
+			*parent.Enabled = true
 			site.List("GET", path, "values", []any{parent})
-			if got := refresh(); !slices.ContainsFunc(got.Plan.Items, func(it review.Item) bool { return it.Key == entry.Key && it.Action == review.Update }) {
-				t.Errorf("no activation after rollback: %+v", got.Plan.Items[4:])
+			if got := refresh(); got.Plan.Items[4].Action != review.Skip {
+				t.Fatalf("adopted external enable: %s", got.Plan.Items[4].Summary)
 			}
 		}
 		return
@@ -478,9 +557,48 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 				t.Errorf("activation sent %d times", patches)
 			}
 		})
-		if mode == "missing on resume" || mode == "denied on resume" || mode == "disabled throughout" {
+		if mode == "observed before resume" || mode == "observed on early resume" || mode == "never observed" {
+			if mode == "observed on early resume" {
+				*parent.Enabled = true
+				site.Answer("GET", path+"/S1", 200, parent)
+				site.Answer("GET", rotations+"/J3", 403, nil)
+				now = now.Add(time.Minute)
+				early, err := engine.Resume(ctx)
+				if err != nil || early.Record.Entries[index].State != review.Unknown {
+					t.Fatalf("premature settlement: %v %v", early, err)
+				}
+			}
+			site.Answer("GET", path+"/S1", 503, nil)
+			now = now.Add(10 * time.Minute)
+			last, err := engine.Resume(ctx)
+			if err != nil || last.Info.State != review.Completed || last.Record.Entries[index].State != review.Failed {
+				t.Fatalf("inconclusive enable was not settled as failed: %v %v", last, err)
+			}
+			guided := slices.ContainsFunc(last.Record.Entries[index].Messages, func(m messages.Message) bool {
+				return m.Code == "update_unconfirmed" && strings.Contains(m.Text, "--schedules verify")
+			})
+			wantGuidance := mode != "never observed"
+			if guided != wantGuidance {
+				t.Errorf("recheck guidance does not match the recorded observation: %v", last.Record.Entries[index].Messages)
+			}
+			site.Answer("GET", path+"/S1", 200, parent)
+			if mode == "never observed" {
+				site.List("GET", path, "values", []any{parent})
+				if got := refresh(); got.Plan.Items[4].Action != review.Skip {
+					t.Fatal("accepted the PATCH response alone as proof of enable")
+				}
+				return
+			}
+			recheck()
+			return
+		}
+		if mode == "missing on resume" || mode == "denied on resume" || mode == "disabled throughout" || mode == "enabled but unreadable rotation" {
 			code := "update_unconfirmed"
 			switch mode {
+			case "enabled but unreadable rotation":
+				*parent.Enabled = true
+				site.Answer("GET", path+"/S1", 200, parent)
+				site.Answer("GET", rotations+"/J3", 403, nil)
 			case "missing on resume":
 				site.Answer("GET", path+"/S1", 404, nil)
 			case "denied on resume":
@@ -505,7 +623,22 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 				t.Fatalf("unsettled: %+v", failed)
 			}
 			site.Answer("GET", path+"/S1", 200, parent)
-			refresh()
+			if mode == "enabled but unreadable rotation" {
+				if !slices.ContainsFunc(failed.Messages, func(m messages.Message) bool {
+					return m.Code == "update_unconfirmed" && strings.Contains(m.Text, "--schedules verify")
+				}) {
+					t.Errorf("missing recheck guidance after observing enable: %v", failed.Messages)
+				}
+				recheck()
+			} else {
+				// Seeing an enabled parent for the first time in a later
+				// plan cannot establish which request enabled it.
+				*parent.Enabled = true
+				site.List("GET", path, "values", []any{parent})
+				if got := refresh(); got.Plan.Items[4].Action != review.Skip {
+					t.Fatalf("adopted external enable: %s", got.Plan.Items[4].Summary)
+				}
+			}
 			return
 		}
 		// The receipt was inconclusive. The next read must check both timelines again.
@@ -537,6 +670,7 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 			}) {
 				t.Fatalf("reopened rotation accepted: %+v", recovered)
 			}
+			recheck()
 		} else if result.Info.State != review.Completed || result.Record.Counts().Done != len(v.Plan.Items) || !slices.ContainsFunc(recovered.Messages, func(m messages.Message) bool { return strings.Contains(m.Text, "remaining coverage") }) {
 			t.Fatalf("resume: %v %+v", err, result.Record)
 		}
@@ -592,5 +726,18 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 	site.List("GET", rotations, "values", []any{saved[0], saved[1], reopened})
 	if drift := refresh(); drift.Plan.Items[4].Action != review.Manual {
 		t.Fatal("accepted reopened custom shift")
+	}
+	if mode == "enabled" {
+		// A done journal row without its matching receipt must not
+		// authorize either recovery or a policy check.
+		site.List("GET", rotations, "values", saved)
+		if _, err := st.DB().ExecContext(ctx, `DELETE FROM mappings WHERE item_key = ?`, entry.Key); err != nil {
+			t.Fatal(err)
+		}
+		s.Cutover = "activate"
+		next := refresh()
+		if it := next.Plan.Items[4]; it.Action != review.Skip || !strings.Contains(it.Summary, "without a verified activation") {
+			t.Fatalf("accepted activation without a receipt: %s %s", it.Action, it.Summary)
+		}
 	}
 }

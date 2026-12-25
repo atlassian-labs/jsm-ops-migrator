@@ -52,7 +52,7 @@ func (s Step) enable(ctx context.Context, it review.Item, p proposal, deps run.R
 		out.Messages = append(out.Messages, messages.Message{Class: messages.ManualTask, Code: "update_mismatch", Text: found.Note})
 		return out, nil
 	}
-	out.Pending = true
+	out.Pending, out.UpdateObserved = true, found.UpdateObserved
 	out.Messages = append(out.Messages, messages.Message{Class: messages.ManualTask, Code: "enable_unconfirmed", Text: found.Note + " Resume to check again without repeating the enable request."})
 	return out, nil
 }
@@ -61,7 +61,9 @@ func (s Step) lookupActivation(ctx context.Context, it review.Item, p proposal, 
 	result, err := s.activationResult(ctx, it, p, deps, s.clock())
 	if err != nil && ctx.Err() == nil {
 		result.Outcome = run.LookupUnconfirmed
-		result.Note = "Keep routing on PagerDuty and inspect the schedule in JSM. Cannot verify the enable request: " + strings.TrimSuffix(err.Error(), ".") + "."
+		reason := "Cannot verify the enable request: " + strings.TrimSuffix(err.Error(), ".") + "."
+		result.Note = "Keep routing on PagerDuty and inspect the schedule in JSM. " + reason
+		result.ObservedNote = reason + " " + recheckActivation
 		return result, nil
 	}
 	if result.Outcome == run.LookupFound && len(p.Timeline.Pending) == 0 {
@@ -71,6 +73,7 @@ func (s Step) lookupActivation(ctx context.Context, it review.Item, p proposal, 
 }
 
 const activationRecovery = "Keep routing on PagerDuty. If enabled, confirm no policy relies on the schedule before you disable it in JSM. Resolve the difference, refresh both sides and plan again with --schedules activate."
+const recheckActivation = "Keep routing on PagerDuty. Resolve the difference in place and refresh both sides with --schedules verify to check remaining coverage without changing this schedule."
 
 func activationMismatch(reason string) run.Lookup {
 	return run.Lookup{Outcome: run.LookupMismatch, Note: "Activation unverified. " + strings.TrimSuffix(reason, ".") + ". " + activationRecovery}
@@ -109,9 +112,7 @@ func (s Step) activationResult(ctx context.Context, it review.Item, p proposal, 
 		var retry *inconclusiveTimeline
 		var diff *timelineDifference
 		if !errors.As(err, &retry) && errors.As(err, &diff) {
-			result := activationMismatch(diff.Error())
-			result.UpdateObserved = true
-			return result, nil
+			return run.Lookup{Outcome: run.LookupMismatch, UpdateObserved: true, Note: "Activation unverified. " + strings.TrimSuffix(diff.Error(), ".") + ". " + recheckActivation}, nil
 		}
 		return run.Lookup{UpdateObserved: true}, err
 	}

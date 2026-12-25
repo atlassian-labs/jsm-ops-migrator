@@ -27,6 +27,7 @@ func TestCutoverComparesBothLiveLayersBeforeActivation(t *testing.T) {
 	for _, tc := range []liveCase{
 		{"verify", "v2", "", ""}, {"activate", "v2", "", ""}, {"verify", "v3", "", ""}, {"activate", "v3", "", ""},
 		{activeCheck, "v2", "", ""}, {activeCheck, "v3", "", ""},
+		{recoveryMode(3), "v2", "generated suppression", ""},
 		{activeCheck, "v2", "new gap on both sides", "lost reviewed coverage"},
 		{activeCheck, "v3", "new gap on both sides", "lost reviewed coverage"},
 		{activeCheck, "v2", "lower layer leaks", "Base timeline differs"},
@@ -110,6 +111,9 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	}
 	d := destination{Source: "P1", Name: "Support", Model: tc.model, Zone: zone, Window: period{now, now.In(loc).AddDate(1, 0, 0)}}
 	d.Active = tc.mode == activeCheck
+	if tc.mode == recoveryMode(3) {
+		d.Active, d.Reconcile = true, 3
+	}
 	switch tc.fault {
 	case "window in future":
 		d.Window.Start = now.Add(time.Second)
@@ -151,12 +155,26 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	if tc.model == "v2" {
 		sourceIDs = sourceIDs[:2]
 	}
+	until := at("2027-01-04T09:00:00Z")
 	for j, key := range sourceIDs {
 		r := rotation{Layer: key, SourceKey: key, Participants: []string{"A"}, Type: "daily", Length: 1, StartDate: now}
+		if tc.fault == "generated suppression" && j == 0 {
+			r.SuppressUntil = &until
+		}
 		child := review.Item{Key: parentKey + "/" + key, Action: review.Verify, PagerDuty: sourceRef(parentKey+"/"+key, rotationKind),
 			JSM: &review.Ref{Type: rotationKind, ID: "J" + strconv.Itoa(j+1)}, Payload: data(proposal{destination: d, Rotation: &r})}
 		group = append(group, child)
 		deps[child.Key] = run.Result{State: review.Done, JSM: child.JSM}
+	}
+	var mask overrideBody
+	if tc.fault == "generated suppression" {
+		o := assignment{RotationKey: group[1].Key, End: until}
+		mask = o.body(deps, now)
+		mask.Alias = "suppress"
+		key := o.RotationKey + "/suppress"
+		ref := &review.Ref{Type: overrideKind, ID: mask.Alias}
+		deps[key] = run.Result{State: review.Done, JSM: ref}
+		group = append(group, review.Item{Key: key, Action: review.Verify, PagerDuty: sourceRef(key, overrideKind), JSM: ref, Payload: data(proposal{destination: d, Override: &o})})
 	}
 	post := strings.HasPrefix(tc.fault, "after enable")
 	cover := overrideBody{Alias: "cover", Start: at("2027-01-04T13:00:00Z"), End: at("2027-01-04T15:00:00Z"), Responder: responder{"user", "account-B"}}
@@ -182,6 +200,16 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		t.Fatal(reason, err)
 	}
 	item := plan[len(plan)-1]
+	if d.Reconcile > 0 {
+		bad, err := decode(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad.Timeline.Pending = []remainder{{Key: "unexpected"}}
+		if bad.validCheck(item) {
+			t.Fatal("read-only reconciliation accepted a pending override write")
+		}
+	}
 	if tc.fault == "child declined" {
 		deps[group[1].Key] = run.Result{State: review.Declined}
 	}
@@ -211,6 +239,9 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 		site.List("GET", target+"/overrides", "values", []any{overrideBody{Alias: "cover-now", Start: now, End: now.Add(time.Hour)}})
 	case "override inventory failed":
 		site.Answer("GET", target+"/overrides", 403, nil)
+	case "generated suppression":
+		site.List("GET", target+"/overrides", "values", []any{mask})
+		site.Answer("GET", target+"/overrides/"+mask.Alias, 200, mask)
 	default:
 		site.List("GET", target+"/overrides", "values", nil)
 	}
@@ -297,6 +328,9 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 			layer.Turn, layer.Users = 200*86400, []layerUser{{reference{"A"}}, {reference{"B"}}}
 		}
 		base = []map[string]any{rot("J1", piece(9, 17, "A")), rot("J2", piece(17, 20, "C"))}
+		if tc.fault == "generated suppression" {
+			base[0] = rot("J1", piece(-24, 17, "A"))
+		}
 		if tc.fault == "lower layer leaks" {
 			base[1] = rot("J2", piece(12, 20, "C"))
 		}
@@ -514,8 +548,15 @@ func testLiveCutover(t *testing.T, tc liveCase) {
 	if tc.fault == "gap after read" && !strings.Contains(out.Messages[0].Text, stamp(observed)+" to "+stamp(observed.Add(time.Millisecond))) {
 		t.Fatal(out.Messages)
 	}
-	if tc.wantDiff == "" && (out.JSM == nil || *out.JSM != parent || len(out.Messages) == 0 || out.Messages[0].Code != "schedule_timelines_match") {
+	wantCode := "schedule_timelines_match"
+	if d.Reconcile > 0 {
+		wantCode = "schedule_activation_recovered"
+	}
+	if tc.wantDiff == "" && (out.JSM == nil || *out.JSM != parent || len(out.Messages) == 0 || out.Messages[0].Code != wantCode) {
 		t.Fatal(out)
+	}
+	if tc.fault == "generated suppression" && !slices.ContainsFunc(out.Messages, func(m messages.Message) bool { return m.Code == "schedule_base_suppression" }) {
+		t.Fatal("missing explanation for suppressed base", out.Messages)
 	}
 	var writes, reads int
 	for _, req := range site.Requests() {

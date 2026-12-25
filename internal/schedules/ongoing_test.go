@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/pdfake"
@@ -259,7 +260,7 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 	}
 	step.Stage, step.Cutover = false, "verify"
 	site.List("GET", path, "values", []any{parent})
-	if mode == "success" {
+	if mode == "success" || mode == "missing final" {
 		verify := apply(plan())
 		row := verify.Entries[7]
 		if row.State != review.Done || len(row.Messages) == 0 || row.Messages[0].Code != "schedule_timelines_projected" || *parent.Enabled || made.Alias != "" {
@@ -267,7 +268,15 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		}
 	}
 	step.Cutover = "activate"
-	cut := plan()
+	var cut *run.PlanVersion
+	if mode == "missing final" {
+		cut = planReadingOnly(t, engine, review.PagerDuty)
+		if cut.PagerDutyRead <= cut.JSMRead {
+			t.Fatal("activation must use the newer PagerDuty snapshot")
+		}
+	} else {
+		cut = plan()
+	}
 	if len(cut.Plan.Items) < 10 || cut.Plan.Items[7].Key != "schedules/S/enable" || cut.Plan.Items[9].Key != "schedules/S/verify-handoff" {
 		for _, it := range cut.Plan.Items {
 			t.Log(it.Key, it.Action)
@@ -358,8 +367,103 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 			t.Fatalf("unverified handoff: %v %+v", writes, result.Entries[7:])
 		}
 		step.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) { return map[string]bool{"S": true}, nil }
-		if after := plan(); slices.ContainsFunc(after.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) {
-			t.Fatal("unverified handoff authorized routing")
+		site.List("GET", path, "values", []any{parent})
+		if mode == "missing final" {
+			step.Cutover = "verify"
+			requireFreshReads(t, planReadingOnly(t, engine, review.JSM), "S")
+			step.Cutover = "activate"
+		}
+		after := plan()
+		switch mode {
+		case "rejected override", "stale list":
+			// A missing receipt cannot be repaired by attaching a lookalike.
+			if mode == "rejected override" {
+				if !slices.ContainsFunc(after.Plan.Messages, func(m messages.Message) bool {
+					return strings.Contains(m.Text, "Do not repeat the create")
+				}) {
+					t.Fatalf("lost warning about attempted write: %v", after.Plan.Messages)
+				}
+				other := overrideBody{Alias: "operator", Start: now, End: end, Responder: responder{"user", "account-D"}}
+				site.List("GET", ovs, "values", []any{other})
+				after = plan()
+			}
+			if after.Plan.Items[5].Action != review.Manual || !slices.ContainsFunc(after.Plan.Messages, func(m messages.Message) bool {
+				return strings.Contains(m.Text, "Keep routing on PagerDuty") && strings.Contains(m.Text, stamp(end))
+			}) {
+				t.Fatalf("no guidance for missing alias or receipt: %v", after.Plan.Messages)
+			}
+			// Once the interval ends, the unconfirmed history is no longer
+			// part of the fresh check. Never fill it with a new POST.
+			now = end
+			f.Overrides.Entries = []entry{}
+			f.Final.Entries = []entry{entryFor(end, last, "B")}
+			src.Answer("/schedules/S", map[string]any{"schedule": f})
+			src.Answer("/schedules/S/overrides", map[string]any{"overrides": []entry{}})
+			site.List("GET", ovs, "values", nil)
+		case "missing final":
+			// A new source interval has no create in the activation journal.
+			later := entryFor(end.Add(time.Hour), end.Add(2*time.Hour), "C")
+			changed := f
+			changed.Overrides.Entries = []entry{over, later}
+			changed.Final.Entries = []entry{entryFor(first, start, "B"), over, entryFor(end, later.Start, "B"), later, entryFor(later.End, last, "B")}
+			src.Answer("/schedules/S", map[string]any{"schedule": changed})
+			src.Answer("/schedules/S/overrides", map[string]any{"overrides": changed.Overrides.Entries})
+			added := plan()
+			if added.Plan.Items[5].Action != review.Manual || !slices.ContainsFunc(added.Plan.Messages, func(m messages.Message) bool {
+				return strings.Contains(m.Text, "new or changed") && strings.Contains(m.Text, stamp(later.End)) && !strings.Contains(m.Text, "repeat the create")
+			}) {
+				t.Errorf("misleading recovery for a new override: %v", added.Plan.Messages)
+			}
+			src.Answer("/schedules/S", map[string]any{"schedule": f})
+			src.Answer("/schedules/S/overrides", map[string]any{"overrides": []entry{entryFor(start, end.Add(-time.Second), "C"), over}})
+			after = plan()
+			failed := apply(recoveryPlan(t, after, "S"))
+			check := recoveryEntry(t, failed, "S")
+			if check.State != review.Declined || len(check.Messages) == 0 || !strings.Contains(check.Messages[0].Text, "expected D, got B") {
+				t.Fatalf("persistent discrepancy lost: %+v", check)
+			}
+			mode = "repaired"
+		case "truncated detail":
+			failed := apply(recoveryPlan(t, after, "S"))
+			if row := recoveryEntry(t, failed, "S"); row.State != review.Declined {
+				t.Fatalf("accepted stale detail: %+v", row)
+			}
+			// Repair the detail in place. The alias and its original JSM
+			// start survive a new, later PagerDuty discovery window.
+			site.Answer("GET", ovs+"/cover", 200, made)
+		}
+		now = now.Add(3 * time.Second)
+		step.Cutover = "verify"
+		check := recoveryEntry(t, apply(recoveryPlan(t, plan(), "S")), "S")
+		if check.State != review.Done || check.Attempts != 0 || !slices.ContainsFunc(check.Messages, func(m messages.Message) bool {
+			return m.Code == "schedule_activation_recovered" && strings.Contains(m.Text, stamp(now))
+		}) {
+			t.Fatalf("repair not verified: %+v", check)
+		}
+		step.Cutover = "activate"
+		next := plan()
+		if !slices.ContainsFunc(next.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) {
+			t.Fatalf("fresh policy check unavailable: %v", next.Plan.Messages)
+		}
+		if mode == "truncated detail" {
+			conflict := made
+			conflict.Alias = "other"
+			site.List("GET", ovs, "values", []any{made, conflict})
+			changed := apply(next)
+			if !slices.ContainsFunc(changed.Entries, func(e review.Entry) bool {
+				return e.Key == RecipientKey("S") && e.State == review.Declined && len(e.Messages) > 0 && strings.Contains(e.Messages[0].Text, "other")
+			}) {
+				t.Fatal("an extra alias with the same responder escaped the policy check")
+			}
+		}
+		count := 0
+		for _, q := range site.Requests() {
+			if q.Method != "GET" {
+				count++
+			}
+		}
+		if count != len(writes) {
+			t.Fatal("recovery repeated a write")
 		}
 		return
 	}
@@ -392,6 +496,12 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		}
 		// Policies still require a fresh live check in a separate plan.
 		step.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) { return map[string]bool{"S": true}, nil }
+		if mode == "success" {
+			requireFreshReads(t, planReadingOnly(t, engine, review.JSM), "S")
+		} else {
+			// The prior JSM read still shows this schedule as disabled.
+			requireFreshReads(t, planReadingOnly(t, engine, review.PagerDuty), "S")
+		}
 		after := plan()
 		if !slices.ContainsFunc(after.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) {
 			t.Fatalf("missing active check after handoff: %+v", after.Plan.Messages)

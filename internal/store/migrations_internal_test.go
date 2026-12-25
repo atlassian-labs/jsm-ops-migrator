@@ -223,6 +223,7 @@ func TestReadCoverageUpgradePreservesLegacyUnfinishedWrites(t *testing.T) {
 				args []any
 			}{
 				{sql: `INSERT INTO snapshot_reads(id, side, started_at) VALUES (1, 'jsm', 'time')`},
+				{sql: `INSERT INTO snapshot_reads(id, side, started_at) VALUES (2, 'pagerduty', 'time')`},
 				{`INSERT INTO plan_versions(version, hash, content_hash, created_at, calls, blockers, warnings, dir, plan)
 					VALUES (1, 'hash', 'content', 'time', ?, 0, 0, 'v1', x'00')`, []any{tc.calls}},
 				{sql: `INSERT INTO confirmations(plan_version, confirmed_at, account_id, via, record)
@@ -259,6 +260,10 @@ func TestReadCoverageUpgradePreservesLegacyUnfinishedWrites(t *testing.T) {
 			defer func() { _ = upgraded.Close() }()
 			if upgraded.SchemaVersion() <= len(legacy) {
 				t.Fatalf("schema version %d did not advance", upgraded.SchemaVersion())
+			}
+			var last int64
+			if err := upgraded.DB().QueryRowContext(ctx, `SELECT last_read_at_start FROM runs WHERE id = 'legacy-run'`).Scan(&last); err != nil || last != 2 {
+				t.Fatalf("legacy run should require new reads on both sides: %d, %v", last, err)
 			}
 		})
 	}

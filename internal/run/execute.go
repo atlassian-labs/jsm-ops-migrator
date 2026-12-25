@@ -529,11 +529,13 @@ func (x *executor) take(ctx, db context.Context, it review.Item, again *resend) 
 	}
 	acknowledged := false
 	switch {
-	case callErr == nil && out.Pending && it.Action == review.Update:
-		// Readback was inconclusive. Keep the attempt and its HTTP evidence.
-		row.state, row.jsm = review.Unknown, nil
-	case callErr == nil && out.UpdateMismatch && it.Action == review.Update:
+	case callErr == nil && (out.Pending || out.UpdateMismatch) && it.Action == review.Update:
+		// An observed destination is evidence for this attempt only. Only
+		// a done row can create a mapping or supply a dependency result.
 		row.state, row.jsm = review.Failed, nil
+		if out.Pending {
+			row.state = review.Unknown
+		}
 		if out.UpdateObserved {
 			row.jsm = it.JSM
 		}
@@ -686,18 +688,24 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		}
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "update_mismatch", Text: found.Note}}
 	case err == nil && (found.Outcome == LookupNotApplied || found.Outcome == LookupUnconfirmed) && it.Action == review.Update:
-		row.state, row.jsm = review.Failed, nil
+		row.state = review.Failed
 		code, note := "update_not_applied", found.Note
 		if found.Outcome == LookupUnconfirmed {
 			code = "update_unconfirmed"
+			// A later outage cannot disprove a previous observation of
+			// this exact destination. A definitive negative read can.
 			if found.UpdateObserved {
 				row.jsm = it.JSM
 			}
+		} else {
+			row.jsm = nil
 		}
 		if now.Before(believed) {
-			row.state, row.jsm, stop = review.Unknown, nil, true
+			row.state, stop = review.Unknown, true
 			code = "lookup_too_soon"
 			note += " Resume after " + messageTime(believed) + " to check again. The update will not be sent again."
+		} else if row.jsm != nil && found.ObservedNote != "" {
+			note = found.ObservedNote
 		}
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: code, Text: note}}
 	case notFound && skipRequested:

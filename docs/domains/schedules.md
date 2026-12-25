@@ -86,7 +86,7 @@ Activation requires at least one staged rotation. Apply checks the rotation defi
 
 Keep routing on PagerDuty until the enabled schedule, owner, rotations, overrides and both live timelines pass verification. The CLI compares each staged override with both the list and its individual record because the list can still show the original end after JSM shortens an override. A confirmed match can recover a failed response. An unexplained change blocks activation and dependent policies. Inspect the reported discrepancy in JSM before planning again. The CLI does not disable the schedule or rewrite conflicting overrides.
 
-If an activation fails with the schedule enabled, a fresh plan skips it. Follow the [manual rollback steps](#roll-back-manually) before retrying. Confirm no policy relies on the schedule, disable it in JSM, resolve the reported difference, refresh both sides and plan again with `--schedules activate`.
+If verification fails after the CLI observes the schedule enabled, [recheck the recorded schedule](#recover-an-enabled-schedule-after-a-failed-check) before considering a rollback. A successful recheck verifies remaining coverage without another enable request.
 
 ### When an override is already in progress
 
@@ -102,11 +102,28 @@ If all deferred intervals have ended before apply can write them, verification s
 
 Use `resume` after a temporary read failure or uncertain enable, even if the request was rejected. The CLI checks the result without sending another enable request. A later recovery of an ordinary activation verifies remaining coverage from the recovery check. Review earlier history separately. If a check at least ten minutes after the attempt still shows a disabled schedule or cannot establish the result, the attempt fails. Check the actual state in JSM before retrying.
 
-For handoffs with ongoing overrides or generated exclusions, the enable entry alone cannot authorize routing. Both the enable and the successful live handoff check must belong to the same run. A later plan can then verify the active schedule for its dependent policies.
+For handoffs with ongoing overrides or generated exclusions, the enable entry alone cannot authorize routing. The successful live handoff check must belong to the same run. If that check fails, follow the recovery procedure below.
+
+### Recover an enabled schedule after a failed check
+
+**Keep routing on PagerDuty.** If the run is interrupted, use `resume` first. It looks up uncertain writes. Do not send a second enable request or create another override while the outcome is unknown.
+
+1. In the run report, find the affected schedule ID, the first differing interval and the expected and actual responders. Check the owner, rotation IDs, participants and override aliases in JSM. Compare each alias with its individual record and the final timeline, including the end time and rotation scope. Resolve conflicts in place with the schedule owner. Correct access problems before refreshing incomplete reads.
+2. Keep the recorded IDs. The CLI will not delete a conflicting override or adopt a replacement. If an override has no saved alias, or the original alias cannot be restored, keep PagerDuty responsible through the interval. Refresh after its exclusive end. Review any earlier gap separately.
+3. Refresh **both** sides with the same provisioning, ownership and widening choices. A read taken before the activation run cannot show its result. For activations recorded by an older version without that boundary, refresh both sides after upgrading the workspace. Use `--schedules verify` to avoid enabling other schedules. For example, run
+
+   ```sh
+   jsm-ops-migrator plan --user-provisioning scim --schedules verify --schedule-owners PS1=PT2
+   ```
+
+4. Look for `schedules/PS1/reconcile/vN`, where `N` is the plan version that enabled the schedule. Review and apply the plan. This schedule check only reads the recorded destination. It compares the remaining base and final coverage with live PagerDuty and records the result automatically. An `activate` plan offers the same check for this schedule, and may propose enabling others.
+5. After a successful check, make a **new** activation plan for dependent policies. If a discrepancy remains, review it and repeat the check after correcting it.
+
+Recovery requires evidence in this workspace that the CLI observed the exact enabled destination during the latest enable attempt. A matching name, a staging record, a manually enabled schedule or a rejected request that left the destination disabled is insufficient. If the run lacks that evidence, keep routing on PagerDuty and review the handoff manually. To retry activation, follow the [manual rollback steps](#roll-back-manually) before disabling the schedule in JSM, refresh both sides and plan again with `--schedules activate`.
 
 ## Use an active schedule in a policy
 
-After this workspace records activation, make another full plan with the same provisioning, owner and widening choices. For the example above, run
+After this workspace records activation, make another full plan with the same provisioning, owner and widening choices. Omit `--only` so both reads include the handoff. For the example above, run
 
 ```sh
 jsm-ops-migrator plan --user-provisioning scim --schedules activate --schedule-owners PS1=PT2

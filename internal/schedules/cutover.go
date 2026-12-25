@@ -23,7 +23,9 @@ const timelineCheckVersion = 6
 // The approved plan identifies which staged rotations belong to each source.
 // Live responder intervals are read again on every verification or activation.
 type timelineCheck struct {
-	Version         int
+	Version int
+	// Older policy checks did not carry the full rotation and alias definitions.
+	RecheckChildren bool          `json:",omitempty"`
 	Coverage        []period      `json:",omitempty"`
 	Timing          timingChanges `json:",omitempty"`
 	OwnerChoice     string        `json:",omitempty"`
@@ -109,6 +111,7 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 	if d.Active || mode == "activate" {
 		check.Coverage = p.Coverage
 	}
+	check.RecheckChildren = d.Active
 	deps := map[string]bool{}
 	loc, err := time.LoadLocation(d.Zone)
 	if err != nil {
@@ -116,6 +119,9 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 	}
 	for _, child := range group {
 		if child.Action != review.Verify || child.JSM == nil {
+			if d.Reconcile > 0 {
+				return nil, "Resolve the recorded rotations and overrides before rechecking this enabled schedule.", nil
+			}
 			if d.Active {
 				return nil, "Resolve the schedule, rotations and overrides before using this active schedule in a policy.", nil
 			}
@@ -132,14 +138,14 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 		switch {
 		case part.Rotation != nil:
 			r := checkRotation(part.Rotation, loc)
-			if mode == "activate" {
+			if mode == "activate" || d.Active {
 				r.Reviewed = part.Rotation
 			}
 			check.Rotations[child.JSM.ID] = r
 		case part.Finished != nil:
 			check.Rotations[child.JSM.ID] = checkedRotation{Retained: part.Finished}
 		case part.Override != nil:
-			if mode == "activate" {
+			if mode == "activate" || d.Active {
 				if check.StagedOverrides == nil {
 					check.StagedOverrides = map[string]assignment{}
 				}
@@ -162,6 +168,8 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 	action := review.Verify
 	summary := "Compare the staged base and final timelines with PagerDuty for " + d.Name
 	switch mode {
+	case recoveryMode(d.Reconcile):
+		summary = "Reconcile remaining base and final coverage for " + d.Name + " without repeating any writes. Keep routing on PagerDuty until verified. Plan again for dependent policies."
 	case activeCheck:
 		summary = "Verify the live base and final timelines of enabled schedule " + d.Name + " before policy creation"
 	case "activate":
@@ -194,7 +202,12 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 
 func (p proposal) validCheck(it review.Item) bool {
 	mode := "verify"
-	if p.Active && it.Action == review.Verify {
+	if p.Reconcile != 0 {
+		if p.Reconcile < 0 || !p.Active || it.Action != review.Verify || p.Timeline == nil || len(p.Timeline.Pending) != 0 {
+			return false
+		}
+		mode = recoveryMode(p.Reconcile)
+	} else if p.Active && it.Action == review.Verify {
 		mode = activeCheck
 		if p.Timeline != nil && len(p.Timeline.Pending) > 0 {
 			mode = "verify-handoff"
@@ -279,16 +292,19 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 	if err != nil {
 		return declined(blocked + "unknown schedule time zone."), nil
 	}
-	if it.Action == review.Update {
-		err = s.checkRotations(ctx, path, p, deps)
-		if err == nil {
-			_, err = s.checkAliases(ctx, path, p, deps)
-		}
-	} else if p.Active && len(p.Timeline.Pending) > 0 {
+	if p.Active && len(p.Timeline.Pending) > 0 {
 		now, err = s.handoffStart(ctx, path, p, deps, now)
 		if err == nil {
 			err = s.checkRotations(ctx, path, p, deps)
 		}
+	} else if it.Action == review.Update || p.Active && (p.Reconcile > 0 || p.Timeline.RecheckChildren) {
+		// Children may have changed since their individual checks, including
+		// while a run was paused. Check the full inventory before routing.
+		err = s.checkRotations(ctx, path, p, deps)
+		if err == nil {
+			_, err = s.checkAliases(ctx, path, p, deps)
+		}
+		p.Timeline.transition = p.Reconcile > 0
 	}
 	var verified verifiedTimelines
 	if err == nil {
@@ -310,6 +326,10 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 	if len(p.Timeline.Timing) > 0 {
 		match += " with the reviewed time changes"
 	}
+	if p.Reconcile > 0 {
+		code = "schedule_activation_recovered"
+		match = fmt.Sprintf("Reconciled activation from plan v%d. Review earlier history separately. Plan again for dependent policies. ", p.Reconcile) + match
+	}
 	out := run.Outcome{JSM: it.JSM, Messages: []messages.Message{{Class: messages.Information, Code: code, Text: match + " from " + stamp(verified.Start) + " to " + stamp(verified.End) + " (end exclusive)."}}}
 	for _, o := range p.Timeline.Pending {
 		at, ok := p.Timeline.writtenAt[o.Key]
@@ -320,7 +340,7 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 			Text: "Verified JSM override " + deps[o.Key].JSM.ID + ". " + o.describe("Confirmed JSM start", at)})
 	}
 	for _, r := range p.Timeline.Rotations {
-		if code == "schedule_timelines_match" && r.Masked != nil && r.Masked.SuppressUntil.After(verified.Start) {
+		if code != "schedule_timelines_projected" && r.Masked != nil && r.Masked.SuppressUntil.After(verified.Start) {
 			out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: "schedule_base_suppression", Text: "The base comparison accounted for journaled no-one overrides before their rotations become effective. Final coverage was checked as returned by JSM."})
 			break
 		}

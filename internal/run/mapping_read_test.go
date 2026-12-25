@@ -4,12 +4,19 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 )
 
 func TestObservedUpdateAfterCrashIsEvidenceOnly(t *testing.T) {
+	for _, mode := range []string{"mismatch", "unconfirmed again", "not applied"} {
+		t.Run(mode, func(t *testing.T) { testObservedUpdate(t, mode) })
+	}
+}
+
+func testObservedUpdate(t *testing.T, mode string) {
 	w := newWorkspace(t)
 	s := newStep("teams", &remote{objects: map[string]int{}})
 	const key = "teams/T1/update"
@@ -28,7 +35,23 @@ func TestObservedUpdateAfterCrashIsEvidenceOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.reopen()
-	s.found[key] = run.Lookup{Outcome: run.LookupMismatch, UpdateObserved: true, Note: "Update observed with conflicting evidence."}
+	want := parent
+	if mode == "mismatch" {
+		s.found[key] = run.Lookup{Outcome: run.LookupMismatch, UpdateObserved: true, Note: "Update observed with conflicting evidence."}
+	} else {
+		s.found[key] = run.Lookup{Outcome: run.LookupUnconfirmed, UpdateObserved: true, Note: "Update observed, child verification pending."}
+		early := w.resume(w.engine(s))
+		if early.Info.State != review.Interrupted || states(early.Record)[key] != review.Unknown {
+			t.Fatalf("settled too early: %+v", early.Record)
+		}
+		w.reopen()
+		w.wait(10 * time.Minute)
+		s.found[key] = run.Lookup{Outcome: run.LookupUnconfirmed, Note: "Cannot read the target."}
+		if mode == "not applied" {
+			s.found[key] = run.Lookup{Outcome: run.LookupNotApplied, Note: "The target is unchanged."}
+			want = review.Ref{}
+		}
+	}
 	e = w.engine(s)
 	res := w.resume(e)
 	got := states(res.Record)
@@ -39,8 +62,8 @@ func TestObservedUpdateAfterCrashIsEvidenceOnly(t *testing.T) {
 	w.reopen()
 	s.plan = func(in run.PlanInput) (run.Planned, error) {
 		a := in.Mappings.LatestAttempt("teams/T1/other", key)
-		if a.State != review.Failed || a.JSM != parent || a.PlanVersion != v.Version || a.RunID != res.Info.ID || a.JSMRead != res.Info.JSMRead {
-			t.Fatalf("lost observation: %+v", a)
+		if a.State != review.Failed || a.JSM != want || a.PlanVersion != v.Version || a.RunID != res.Info.ID || a.JSMRead != res.Info.JSMRead {
+			t.Fatalf("wrong observation: %+v, want target %+v", a, want)
 		}
 		if _, ok := in.Mappings.Find(*pdRef("T1"), parent.Type); ok {
 			t.Fatal("failed update created a mapping")
