@@ -19,6 +19,27 @@ const (
 	maxGraphQLFirst     = 100
 )
 
+// graphQLCreates are the root fields of the mutations that create a
+// resource, and the kind each one must name. Every other operation must
+// name none: a mutation that sets an owner or deletes creates nothing.
+var graphQLCreates = map[string]string{"createDevOpsService": "service"}
+
+// graphQLCreate is the kind of resource the operation in body creates, or
+// empty when it creates none or cannot be read.
+func graphQLCreate(body []byte) string {
+	var b struct {
+		Query string `json:"query"`
+	}
+	if json.Unmarshal(body, &b) != nil {
+		return ""
+	}
+	op, err := parseOperation(b.Query)
+	if err != nil || !op.mutation {
+		return ""
+	}
+	return graphQLCreates[op.field]
+}
+
 // GraphQLRequest is one operation the GraphQL API received.
 type GraphQLRequest struct {
 	// Name is the operation's name, or empty when the document gave none.

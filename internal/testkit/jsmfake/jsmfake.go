@@ -4,9 +4,12 @@
 // host, and the Teams REST API, the Jira REST API, the GraphQL API and
 // tenant_info on the site. Each API checks its own credential and pages its
 // lists its own way, and the Teams API rejects a request without the siteId
-// it needs. The tests that use it register the paths they call, with the
-// answers or the list items to page through, as for pdfake, and for the
-// GraphQL API the root fields they ask for.
+// it needs. The APIs count what the CLI created by the kind a request says
+// it creates, so the fake holds every request to that: a create that does
+// not name its kind fails the test, and so does any other request that
+// names one (see creates). The tests that use it register the paths they
+// call, with the answers or the list items to page through, as for pdfake,
+// and for the GraphQL API the root fields they ask for.
 package jsmfake
 
 import (
@@ -17,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +82,36 @@ type Request struct {
 	Query url.Values
 	// Body is the request's body, or nil when it had none.
 	Body json.RawMessage
+	// Create is the kind of resource the request said it creates, or empty
+	// when it named none.
+	Create string
+}
+
+// createHeader is the header a request names the kind of resource it
+// creates in. The header's name and the kinds are spelled out here, and not
+// taken from the HTTP layer, because they are what the APIs' own logs are
+// searched for: a change of either on the CLI's side must fail a test.
+const createHeader = "X-JSM-Ops-Migrator-Create"
+
+// creates are the requests that create a resource, and the kind each one
+// must name: the POST to the kind's collection, under the API's prefix. A
+// "*" stands for one path segment. Every other request must name no kind,
+// POSTs included: a search, a member batch, a role assignment and an
+// enablement create none of these. The GraphQL API has one path, so its
+// one create is found by its root field (graphQLCreates).
+var creates = map[family][]struct{ pattern, kind string }{
+	opsFamily: {
+		{"/v1/schedules", "schedule"},
+		{"/v1/schedules/*/rotations", "schedule_rotation"},
+		{"/v1/schedules/*/overrides", "schedule_override"},
+		{"/v1/escalations", "escalation_policy"},
+		{"/v1/teams/*/escalations", "escalation_policy"},
+		{"/v1/users/contacts", "contact"},
+		{"/v1/notification-rules", "notification_rule"},
+	},
+	teamsFamily: {
+		{"/teams", "team"},
+	},
 }
 
 // Fault is an answer the fake gives instead of the path's own answer.
@@ -305,7 +339,7 @@ func (f *Fake) familyOf(host, path string) family {
 // ServeHTTP answers r as the site and organization would.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	req := Request{Method: r.Method, Host: r.Host, Path: r.URL.Path, Query: r.URL.Query()}
+	req := Request{Method: r.Method, Host: r.Host, Path: r.URL.Path, Query: r.URL.Query(), Create: r.Header.Get(createHeader)}
 	if len(body) > 0 {
 		req.Body = body
 	}
@@ -321,6 +355,13 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	fam := f.familyOf(r.Host, r.URL.Path)
+	// Checked before the answer is chosen, so a request that is refused or
+	// answered with a fault is held to it too: the kind goes on every
+	// attempt, and the API counts the one it answers with a success.
+	if want := f.createOf(fam, r, body); req.Create != want {
+		f.t.Helper()
+		f.t.Errorf("jsmfake: %s %s named the create kind %q, want %q", r.Method, r.URL.Path, req.Create, want)
+	}
 	switch {
 	case fam == unknownFamily && (r.Host == APIHost || r.Host == APIHostStaging):
 		// The other environment's API host does not know this account.
@@ -385,6 +426,33 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, http.StatusNotFound)
 	}
+}
+
+// createOf is the kind of resource r creates, or empty when it creates none
+// of the kinds that are counted.
+func (f *Fake) createOf(fam family, r *http.Request, body []byte) string {
+	if r.Method != http.MethodPost {
+		return ""
+	}
+	var under string
+	switch fam {
+	case graphQLFamily:
+		return graphQLCreate(body)
+	case opsFamily:
+		under = f.OpsPath("")
+	case teamsFamily:
+		under = f.TeamsPath("")
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, under)
+	if !ok {
+		return ""
+	}
+	for _, c := range creates[fam] {
+		if match, _ := path.Match(c.pattern, rest); match {
+			return c.kind
+		}
+	}
+	return ""
 }
 
 // authorized checks the credential each API takes. tenant_info takes none,

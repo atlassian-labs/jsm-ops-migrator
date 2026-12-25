@@ -105,7 +105,7 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 			return declined("The schedule name is now in use. Refresh JSM and resolve the collision."), nil
 		}
 		var made scheduleBody
-		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: schedulesPath, Body: body}, &made)
+		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: schedulesPath, Body: body, Create: ops.CreateSchedule}, &made)
 		return receipt(res, staged, made.ID, made.matches(body, p.Window)), err
 	}
 	path, err := s.parent(ctx, p, deps)
@@ -118,7 +118,7 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 	if p.Rotation != nil {
 		body := p.Rotation.body(deps)
 		var made rotationBody
-		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: path + "/rotations", Body: body}, &made)
+		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: path + "/rotations", Body: body, Create: ops.CreateScheduleRotation}, &made)
 		return receipt(res, rotationKind, made.ID, made.matches(body)), err
 	}
 	return s.createOverride(ctx, path, *p.Override, deps, p.Active)
@@ -168,7 +168,7 @@ func (s Step) createOverride(ctx context.Context, path string, o assignment, dep
 		}
 	}
 	var made overrideBody
-	res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: path + "/overrides", Body: body}, &made)
+	res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: path + "/overrides", Body: body, Create: ops.CreateScheduleOverride}, &made)
 	// JSM can stamp a running override at its own processing time. Only
 	// accept a shift within the request, never move a future boundary.
 	received := s.clock()

@@ -593,3 +593,133 @@ func TestListNeverTakesAPartOfAListForAllOfIt(t *testing.T) {
 		t.Errorf("a second page that fails: read %d teams with %v", len(got), err)
 	}
 }
+
+// serviceMutation is the one mutation the API counts as a create.
+const serviceMutation = `mutation CreateService($input: CreateDevOpsServiceInput!) {
+	createDevOpsService(input: $input) { success errors { message extensions { statusCode errorType } } service { id } }
+}`
+
+type createdService struct {
+	Create struct {
+		graphql.Payload
+		Service *struct {
+			ID string `json:"id"`
+		} `json:"service"`
+	} `json:"createDevOpsService"`
+}
+
+// TestOnlyACreateNamesItsKind: every operation is a POST to one path, so
+// the request is all that tells a create from the rest. The fake fails the
+// test for a create without its kind and for a kind on anything else.
+func TestOnlyACreateNamesItsKind(t *testing.T) {
+	f, c := fake(t)
+	ctx := context.Background()
+	f.GraphQL("devOpsServiceTiers", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: []any{}}
+	})
+	made := func(what string) func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+			return jsmfake.GraphQLAnswer{Data: map[string]any{"success": true, what: map[string]string{"id": what + "-1"}}}
+		}
+	}
+	f.GraphQL("createThing", made("thing"))
+	f.GraphQL("createDevOpsService", made("service"))
+
+	if err := c.Query(ctx, tiersQuery, map[string]any{"cloudId": "cloud-1"}, new(tiers)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Mutate(ctx, createMutation, nil, new(created)); err != nil {
+		t.Fatal(err)
+	}
+	var got createdService
+	res, err := c.Create(ctx, graphql.CreateService, serviceMutation, nil, &got)
+	if err != nil || got.Create.Err() != nil || got.Create.Service == nil || got.Create.Service.ID != "service-1" || res.Status != http.StatusOK {
+		t.Fatalf("the create: %+v, %+v, %v", got, res, err)
+	}
+	var named []string
+	for _, r := range graphQLRequests(f) {
+		named = append(named, r.Create)
+	}
+	if fmt.Sprint(named) != "[  service]" {
+		t.Errorf("the query, the mutation and the create named %q, want only the create to name service", named)
+	}
+}
+
+// TestACreateTheAPIDidNotMakeStillNamedItsKind: the kind is on the request
+// before the API has said anything, and the API answers 200 to a create it
+// refused. So the 200 around a marked request is no create: only a payload
+// that says so is, and the caller is told that this one was not made.
+func TestACreateTheAPIDidNotMakeStillNamedItsKind(t *testing.T) {
+	ctx := context.Background()
+
+	// Refused in the payload.
+	f, c := fake(t)
+	f.GraphQL("createDevOpsService", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Data: map[string]any{"success": false, "service": nil,
+			"errors": []any{map[string]any{"message": "The name is taken.", "extensions": map[string]any{"statusCode": 409}}}}}
+	})
+	var got createdService
+	res, err := c.Create(ctx, graphql.CreateService, serviceMutation, nil, &got)
+	if err != nil || res.Status != http.StatusOK {
+		t.Fatalf("an answered create: %+v, %v", res, err)
+	}
+	if err := got.Create.Err(); !errors.Is(err, httperr.ErrConflict) || got.Create.Service != nil {
+		t.Errorf("the payload of a refused create: %+v, %v", got, err)
+	}
+	if rs := graphQLRequests(f); len(rs) != 1 || rs[0].Create != "service" {
+		t.Errorf("the refused create: %+v", rs)
+	}
+
+	// Refused among the answer's errors, before the mutation ran.
+	f, c = fake(t)
+	f.GraphQL("createDevOpsService", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		return jsmfake.GraphQLAnswer{Errors: []any{jsmfake.GraphQLError("not allowed", http.StatusForbidden, "Forbidden")}}
+	})
+	if _, err := c.Create(ctx, graphql.CreateService, serviceMutation, nil, new(createdService)); !errors.Is(err, httperr.ErrForbidden) {
+		t.Errorf("a create refused among the errors: %v", err)
+	}
+	if rs := graphQLRequests(f); len(rs) != 1 || rs[0].Create != "service" {
+		t.Errorf("the create refused among the errors: %+v", rs)
+	}
+
+	// Rate limited, then made: both attempts name the kind, one is made.
+	f, c = fake(t)
+	creates := 0
+	f.GraphQL("createDevOpsService", func(jsmfake.GraphQLRequest) jsmfake.GraphQLAnswer {
+		creates++
+		return jsmfake.GraphQLAnswer{Data: map[string]any{"success": true, "service": map[string]string{"id": "service-1"}}}
+	})
+	f.Fail(http.MethodPost, jsmfake.GraphQLPath, jsmfake.Fault{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"0"}}})
+	if _, err := c.Create(ctx, graphql.CreateService, serviceMutation, nil, new(createdService)); err != nil {
+		t.Fatalf("a create after a 429: %v", err)
+	}
+	if rs := graphQLRequests(f); len(rs) != 2 || rs[0].Create != "service" || rs[1].Create != "service" || creates != 1 {
+		t.Errorf("after the 429 there are %d creates from %+v, want 1 from two requests that name service", creates, rs)
+	}
+}
+
+// TestACreateThatIsNotOneIsNeverSent: Create is for the mutation that
+// creates a service, and names no kind of another API.
+func TestACreateThatIsNotOneIsNeverSent(t *testing.T) {
+	f, c := fake(t)
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		kind     graphql.CreateKind
+		document string
+	}{
+		{"no kind", "", serviceMutation},
+		{"a kind of another API on the same site", "team", serviceMutation},
+		{"a kind of JSM Operations", "schedule", serviceMutation},
+		{"a kind nobody knows", "anything", serviceMutation},
+		{"a query", graphql.CreateService, tiersQuery},
+	}
+	for _, tc := range cases {
+		if _, err := c.Create(ctx, tc.kind, tc.document, nil, nil); !errors.Is(err, httperr.ErrRefused) {
+			t.Errorf("%s: got %v, want ErrRefused", tc.name, err)
+		}
+	}
+	if n := len(f.Requests()); n != 0 {
+		t.Fatalf("%d requests sent", n)
+	}
+}

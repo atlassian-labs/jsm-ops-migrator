@@ -108,6 +108,9 @@ func TestApplyCreatesAGlobalEscalation(t *testing.T) {
 	if len(sent) != 1 || sent[0].Method != http.MethodPost || sent[0].Path != w.escalationsPath("") {
 		t.Fatalf("the requests: %v", sent)
 	}
+	if sent[0].Create != "escalation_policy" {
+		t.Errorf("the create of a global escalation named the kind %q, want escalation_policy", sent[0].Create)
+	}
 	want := `{"name":"Primary","description":"Pages the platform team","rules":[` +
 		`{"condition":"if-not-acked","notifyType":"default","delay":0,"recipient":{"type":"user","id":"account-U1"}},` +
 		`{"condition":"if-not-acked","notifyType":"default","delay":0,"recipient":{"type":"user","id":"account-U2"}},` +
@@ -148,6 +151,9 @@ func TestApplyCreatesInTheTeam(t *testing.T) {
 	sent := w.site.Requests()[before:]
 	if len(sent) != 1 || sent[0].Method != http.MethodPost || sent[0].Path != w.escalationsPath("team-1") {
 		t.Fatalf("the requests: %v", sent)
+	}
+	if sent[0].Create != "escalation_policy" {
+		t.Errorf("the create of a team's escalation named the kind %q, want escalation_policy", sent[0].Create)
 	}
 	want := `{"name":"Primary","rules":[{"condition":"if-not-acked","notifyType":"default","delay":0,"recipient":{"type":"user","id":"account-U1"}}],"enabled":true}`
 	if got := string(bytes.TrimSpace(sent[0].Body)); got != want {

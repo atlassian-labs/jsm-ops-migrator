@@ -459,6 +459,64 @@ func TestARollbackLooksAtTheServiceBeforeItDeletesIt(t *testing.T) {
 	}
 }
 
+// The site counts the services the CLI created by the kind a request names.
+// Every operation is a POST to one path, so only the create may name one:
+// the owner's mutation and the rollback's delete create nothing. A create
+// the API refuses names its kind too, in a 200, and is no create: the
+// payload says so, and the run records no receipt for it.
+func TestOnlyTheCreateOfAServiceNamesItsKind(t *testing.T) {
+	named := func(m *migration, from int) map[string][]string {
+		out := map[string][]string{}
+		for _, r := range m.f.site.Requests()[from:] {
+			var body struct {
+				OperationName string `json:"operationName"`
+			}
+			if r.Path != jsmfake.GraphQLPath || json.Unmarshal(r.Body, &body) != nil {
+				t.Fatalf("a request that is no GraphQL operation: %+v", r)
+			}
+			out[body.OperationName] = append(out[body.OperationName], r.Create)
+		}
+		return out
+	}
+
+	// A create, its owner refused, and the rollback that deletes it.
+	m := newMigration(t)
+	m.pagerDuty(checkout)
+	m.site.refuseOwner = "The Opsgenie team must exist on the same site as the service."
+	v := m.plan()
+	from := len(m.f.site.Requests())
+	if owner := entry(t, m.apply(v), "services/owner/PSVC1"); owner.State != review.Failed || len(m.site.services) != 0 {
+		t.Fatalf("the owner was not refused and rolled back: %+v, site %+v", owner, m.site.services)
+	}
+	got := named(m, from)
+	if !slices.Equal(got["CreateService"], []string{"service"}) {
+		t.Errorf("the create named %q, want service once", got["CreateService"])
+	}
+	for _, op := range []string{"SetServiceOwner", "DeleteService"} {
+		if !slices.Equal(got[op], []string{""}) {
+			t.Errorf("%s named %q, want one request that names no kind", op, got[op])
+		}
+	}
+	for op, kinds := range got {
+		if op != "CreateService" && slices.ContainsFunc(kinds, func(k string) bool { return k != "" }) {
+			t.Errorf("%s named %q, and creates nothing", op, kinds)
+		}
+	}
+
+	// A create the API answers 200 and refuses.
+	m = newMigration(t)
+	m.pagerDuty(checkout)
+	m.site.refuseCreate = "Name - Text attribute value must be less than 255 characters long"
+	v = m.plan()
+	from = len(m.f.site.Requests())
+	if create := entry(t, m.apply(v), "services/PSVC1"); create.State != review.Failed || create.Status != 0 || create.JSM != nil {
+		t.Fatalf("the refused create: %+v", create)
+	}
+	if got := named(m, from); !slices.Equal(got["CreateService"], []string{"service"}) || len(m.site.services) != 0 {
+		t.Errorf("the refused create named %q and the site has %d services, want service once and none", got["CreateService"], len(m.site.services))
+	}
+}
+
 // The API answers 200 to a create it refused. Taken for a receipt, the 200
 // would leave the item waiting for an object that was never made.
 func TestACreateTheAPIRefusesIsAFailureAndItsOwnerIsNotSet(t *testing.T) {

@@ -188,6 +188,20 @@ func TestTeamScheduleLifecycle(t *testing.T) {
 			if len(writes) != n || !strings.Contains(string(writes[0].Body), `"teamId":"JT"`) || writes[n-1].Path != ovs || !strings.Contains(string(writes[n-1].Body), `"rotationIds":null`) {
 				t.Fatalf("unexpected writes: %+v", writes)
 			}
+			// Each create names its own kind: the schedule, then its
+			// rotations, then its overrides.
+			for i, w := range writes {
+				want := "schedule_rotation"
+				switch {
+				case i == 0:
+					want = "schedule"
+				case w.Path == ovs:
+					want = "schedule_override"
+				}
+				if w.Create != want {
+					t.Fatalf("POST %s named the kind %q, want %q", w.Path, w.Create, want)
+				}
+			}
 			if n == 5 && (writes[3].Path != ovs || !strings.Contains(string(writes[3].Body), "account-C")) {
 				t.Fatalf("expected earlier assignment first: %s", writes[3].Body)
 			}

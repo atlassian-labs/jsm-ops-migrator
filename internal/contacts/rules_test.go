@@ -67,6 +67,9 @@ func TestStagePaidRulesAndReconcile(t *testing.T) {
 		if r.Enabled == nil || *r.Enabled || r.Criteria.Type != "match-all" || len(r.Steps) == 0 || r.Steps[0].Contact.To != "primary@example.org" {
 			t.Fatalf("bad rule: %+v", r)
 		}
+		if got := requests[len(requests)-1].Create; got != "notification_rule" {
+			t.Fatalf("%s: the create named the kind %q, want notification_rule", it.Key, got)
+		}
 		if i < 2 {
 			var fields struct{ Order *int }
 			if err := json.Unmarshal(requests[len(requests)-1].Body, &fields); err != nil || fields.Order == nil || *fields.Order != i {

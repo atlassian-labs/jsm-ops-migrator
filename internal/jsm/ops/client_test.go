@@ -183,7 +183,7 @@ func TestWriteSendsTheBodyAndReportsTheAnswer(t *testing.T) {
 	c := ops.New(f.Client(), "cloud-1")
 
 	var got schedule
-	res, err := c.Write(context.Background(), ops.Write{Method: ops.MethodPost, Path: "/v1/schedules", Body: schedule{Name: "New"}}, &got)
+	res, err := c.Write(context.Background(), ops.Write{Method: ops.MethodPost, Path: "/v1/schedules", Body: schedule{Name: "New"}, Create: ops.CreateSchedule}, &got)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,8 +237,70 @@ func TestAWriteAnsweredWithoutAReadableBodyIsAnUnknownOutcome(t *testing.T) {
 	f.Fail(http.MethodPost, f.OpsPath("/v1/schedules"), jsmfake.Fault{Status: http.StatusCreated, Raw: []byte("not json")})
 	c := ops.New(f.Client(), "cloud-1")
 
-	res, err := c.Write(context.Background(), ops.Write{Method: ops.MethodPost, Path: "/v1/schedules", Body: schedule{Name: "x"}}, new(schedule))
+	res, err := c.Write(context.Background(), ops.Write{Method: ops.MethodPost, Path: "/v1/schedules", Body: schedule{Name: "x"}, Create: ops.CreateSchedule}, new(schedule))
 	if !errors.Is(err, httperr.ErrUnknownOutcome) || res.Status != http.StatusCreated {
 		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+// TestAWriteNamesTheKindItCreates: the POST to a kind's collection names the
+// kind, so JSM Operations can count what the CLI created. The fake fails the
+// test for a create without its kind and for a kind on any other request, so
+// what is checked here is that each kind reaches the API under its own name.
+func TestAWriteNamesTheKindItCreates(t *testing.T) {
+	f := jsmfake.New(t, account())
+	c := ops.New(f.Client(), "cloud-1")
+	creates := []struct {
+		kind ops.CreateKind
+		path string
+		want string
+	}{
+		{ops.CreateSchedule, "/v1/schedules", "schedule"},
+		{ops.CreateScheduleRotation, "/v1/schedules/s1/rotations", "schedule_rotation"},
+		{ops.CreateScheduleOverride, "/v1/schedules/s1/overrides", "schedule_override"},
+		{ops.CreateEscalationPolicy, "/v1/escalations", "escalation_policy"},
+		{ops.CreateEscalationPolicy, "/v1/teams/t1/escalations", "escalation_policy"},
+		{ops.CreateContact, "/v1/users/contacts", "contact"},
+		{ops.CreateNotificationRule, "/v1/notification-rules", "notification_rule"},
+	}
+	for _, cr := range creates {
+		f.Answer(http.MethodPost, f.OpsPath(cr.path), http.StatusCreated, map[string]string{"id": "new"})
+		res, err := c.Write(context.Background(), ops.Write{Method: ops.MethodPost, Path: cr.path, Body: map[string]string{"name": "x"}, Create: cr.kind}, nil)
+		if err != nil || res.Status != http.StatusCreated {
+			t.Fatalf("%s: got %+v, %v", cr.path, res, err)
+		}
+	}
+	got := f.Requests()
+	if len(got) != len(creates) {
+		t.Fatalf("%d requests, want %d", len(got), len(creates))
+	}
+	for i, cr := range creates {
+		if got[i].Create != cr.want {
+			t.Errorf("POST %s named %q, want %q", cr.path, got[i].Create, cr.want)
+		}
+	}
+}
+
+// TestAKindOnAWriteThatCreatesNothingIsRefused: only the create itself may
+// name a kind. An update, an enablement that is sent again and a kind of
+// another API are refused before anything is sent.
+func TestAKindOnAWriteThatCreatesNothingIsRefused(t *testing.T) {
+	f := jsmfake.New(t, account())
+	c := ops.New(f.Client(), "cloud-1")
+	for _, w := range []ops.Write{
+		{Method: ops.MethodPatch, Path: "/v1/schedules/s1", Body: map[string]bool{"enabled": true}, Create: ops.CreateSchedule},
+		{Method: ops.MethodPut, Path: "/v1/schedules/s1", Idempotent: true, Create: ops.CreateSchedule},
+		{Method: ops.MethodDelete, Path: "/v1/schedules/s1", Create: ops.CreateSchedule},
+		{Method: ops.MethodPost, Path: "/v1/schedules", Idempotent: true, Create: ops.CreateSchedule},
+		{Method: ops.MethodPost, Path: "/v1/schedules", Create: "team"},
+		{Method: ops.MethodPost, Path: "/v1/schedules", Create: "service"},
+		{Method: ops.MethodPost, Path: "/v1/schedules", Create: "anything"},
+	} {
+		if _, err := c.Write(context.Background(), w, nil); !errors.Is(err, httperr.ErrRefused) {
+			t.Errorf("%s %s as %q: got %v, want ErrRefused", w.Method, w.Path, w.Create, err)
+		}
+	}
+	if n := len(f.Requests()); n != 0 {
+		t.Fatalf("%d requests sent", n)
 	}
 }

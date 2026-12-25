@@ -197,7 +197,7 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 	var answer struct {
 		ID string `json:"id"`
 	}
-	res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: escalationsPath(team), Body: body}, &answer)
+	res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: escalationsPath(team), Body: body, Create: ops.CreateEscalationPolicy}, &answer)
 	out := run.Outcome{Status: res.Status, RequestID: res.RequestID}
 	if err != nil {
 		out.Messages = explain(err, p, team)
