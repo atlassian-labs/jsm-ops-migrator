@@ -250,6 +250,9 @@ func (c *Client) target(req Request) (*url.URL, error) {
 	if !validPath(req.Path) {
 		return nil, refuse("path %q must start with / and hold no host, query, fragment or dot segment", req.Path)
 	}
+	if err := req.checkCreate(); err != nil {
+		return nil, refuse("%w", err)
+	}
 	for _, k := range needs[req.Family] {
 		if !c.cfg.Credentials.Has(k) {
 			return nil, refuse("no %s", k.Label())
@@ -282,6 +285,10 @@ func (c *Client) log(ctx context.Context, req Request, n int, res result, took t
 	}
 	if res.status != 0 {
 		attrs = append(attrs, slog.Int("status", res.status))
+	}
+	if req.Create != "" {
+		// With the request id, this finds the create in the API's own count.
+		attrs = append(attrs, slog.String("create", string(req.Create)))
 	}
 	if id := requestID(res.header); id != "" {
 		attrs = append(attrs, slog.String("request_id", id))

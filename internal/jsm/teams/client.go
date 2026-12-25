@@ -49,7 +49,7 @@ func New(h *httpx.Client, site, orgID, cloudID string) *Client {
 	}
 	return &Client{
 		c: rest.Client{H: h, Family: httpx.Site, Site: site, Prefix: prefix,
-			ReadQuery: url.Values{siteID: {cloudID}}, Err: err},
+			ReadQuery: url.Values{siteID: {cloudID}}, Creates: []rest.CreateKind{rest.CreateTeam}, Err: err},
 		cloudID: cloudID,
 	}
 }
@@ -63,18 +63,23 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values, v any) 
 // Write sends w and, when v is not nil, decodes the answer into it. The API
 // documents no siteId on its other writes (update, delete, adding and
 // removing members), so none is added, and a w whose query sets siteId is
-// refused, because the client owns it. A write that may have taken effect
-// without an answer that says so is httperr.ErrUnknownOutcome; it is never
-// sent again here.
+// refused, because the client owns it. So is a w that names a kind it
+// creates: the API's one create is CreateTeam, which names its own. A write
+// that may have taken effect without an answer that says so is
+// httperr.ErrUnknownOutcome; it is never sent again here.
 func (c *Client) Write(ctx context.Context, w Write, v any) (Result, error) {
+	if w.Create != "" {
+		return Result{}, fmt.Errorf("teams: %w: only CreateTeam creates a team", httperr.ErrRefused)
+	}
 	return c.c.Do(ctx, w, v)
 }
 
 // CreateTeam creates a team (POST /teams) from body, which must encode as a
 // JSON object, and decodes the answer into v when it is not nil. siteId goes
-// in the body, where the API takes it on this call. The API allows two teams
-// with one name, so after httperr.ErrUnknownOutcome a lookup by name can find
-// several.
+// in the body, where the API takes it on this call. The call says that it
+// creates a team (Write.Create), so the API can count the teams the CLI
+// created. The API allows two teams with one name, so after
+// httperr.ErrUnknownOutcome a lookup by name can find several.
 func (c *Client) CreateTeam(ctx context.Context, body any, v any) (Result, error) {
 	if c.c.Err != nil {
 		return Result{}, c.c.Err
@@ -95,7 +100,7 @@ func (c *Client) CreateTeam(ctx context.Context, body any, v any) (Result, error
 		return Result{}, err
 	}
 	fields[siteID] = site
-	return c.c.Do(ctx, Write{Method: MethodPost, Path: "/teams", Body: fields}, v)
+	return c.c.Do(ctx, Write{Method: MethodPost, Path: "/teams", Body: fields, Create: rest.CreateTeam}, v)
 }
 
 // ListRequest is a list paged by cursor, such as the organization's teams.

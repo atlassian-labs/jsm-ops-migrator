@@ -358,7 +358,7 @@ func (s *Step) applyRule(ctx context.Context, it review.Item, deps run.Results) 
 		return run.Outcome{}, err
 	}
 	var answer struct{ ID string }
-	res, err := s.ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: "/v1/notification-rules", Query: url.Values{"targetAccountId": {u.target}}, Body: body}, &answer)
+	res, err := s.ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: "/v1/notification-rules", Query: url.Values{"targetAccountId": {u.target}}, Body: body, Create: ops.CreateNotificationRule}, &answer)
 	out := run.Outcome{Status: res.Status, RequestID: res.RequestID}
 	if err == nil && safeSegment(answer.ID) {
 		out.JSM = &review.Ref{Type: notificationRuleType, ID: answer.ID}

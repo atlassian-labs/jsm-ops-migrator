@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -249,5 +250,41 @@ func TestErrorBodyIsCut(t *testing.T) {
 	got := c.errorBody([]byte(strings.Repeat("é", 2000)))
 	if len(got) > maxErrorBody+len("…") || !strings.HasSuffix(got, "…") || !strings.HasPrefix(got, "éé") {
 		t.Errorf("a long body is %d bytes: %q…", len(got), got[:10])
+	}
+}
+
+// TestAnAttemptNamesOnlyACreateKindThatBelongs: Do refuses a kind that does
+// not belong before anything is sent. The attempt holds to the same rule on
+// its own, so the header is one of the known kinds on its own create,
+// whatever handed it the request.
+func TestAnAttemptNamesOnlyACreateKindThatBelongs(t *testing.T) {
+	var got []string
+	c, err := New(Config{
+		Credentials: testCredentials,
+		Limits:      map[Family]Limit{},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			got = append(got, strings.Join(r.Header.Values(CreateHeader), ","))
+			return answer(r, 201, `{}`), nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &url.URL{Scheme: "https", Host: atlassianAPIHost, Path: "/x"}
+	for _, req := range []Request{
+		{Family: JSMOps, Method: MethodPost, Create: CreateSchedule},
+		{Family: JSMOps, Method: MethodPost, Create: "unknown"},
+		{Family: JSMOps, Method: MethodPost, Create: CreateService},
+		{Family: JSMOps, Method: MethodPost, Create: CreateSchedule, Idempotent: true},
+		{Family: JSMOps, Method: MethodPatch, Create: CreateSchedule},
+		{Family: JSMOps, Create: CreateSchedule},
+		{Family: JSMOps, Method: MethodPost},
+	} {
+		if res := c.attempt(context.Background(), req, u, nil); res.err != nil {
+			t.Fatal(res.err)
+		}
+	}
+	if want := []string{"schedule", "", "", "", "", "", ""}; !slices.Equal(got, want) {
+		t.Errorf("the attempts named %q, want %q", got, want)
 	}
 }

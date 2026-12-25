@@ -19,13 +19,19 @@ import (
 // Result is how a mutation that was answered was answered.
 type Result = rest.Result
 
+// CreateKind is the kind of resource a mutation creates.
+type CreateKind = rest.CreateKind
+
+// CreateService is the kind of the mutation that creates a service.
+const CreateService = rest.CreateService
+
 // Client calls the GraphQL API of one site. It is safe for concurrent use.
 type Client struct{ c rest.Client }
 
 // New returns a Client that calls the GraphQL API on site, such as
 // acme.atlassian.net, through h.
 func New(h *httpx.Client, site string) *Client {
-	return &Client{c: rest.Client{H: h, Family: httpx.Site, Site: site, Prefix: "/gateway/api"}}
+	return &Client{c: rest.Client{H: h, Family: httpx.Site, Site: site, Prefix: "/gateway/api", Creates: []CreateKind{CreateService}}}
 }
 
 // head is how a document must start: the kind of its operation and the
@@ -39,7 +45,7 @@ var head = regexp.MustCompile(`^\s*(query|mutation)\s+([_A-Za-z][_0-9A-Za-z]*)`)
 // reports an error is an error, even when it holds data too: data with a
 // part missing must never pass for all of it.
 func (c *Client) Query(ctx context.Context, document string, variables map[string]any, data any) error {
-	_, err := c.do(ctx, "query", document, variables, data)
+	_, err := c.do(ctx, "query", "", document, variables, data)
 	return err
 }
 
@@ -54,7 +60,20 @@ func (c *Client) Query(ctx context.Context, document string, variables map[strin
 // is an unknown outcome without its 2xx status: with no payload to read,
 // the status is no receipt of the mutation. The request ID stays.
 func (c *Client) Mutate(ctx context.Context, document string, variables map[string]any, data any) (Result, error) {
-	return c.do(ctx, "mutation", document, variables, data)
+	return c.do(ctx, "mutation", "", document, variables, data)
+}
+
+// Create is Mutate for the mutation that creates one resource of kind. The
+// request says which kind it creates, so the API can count what the CLI
+// created. Every operation is a POST to one path, so nothing but the caller
+// can tell a create from a mutation that links, updates or deletes: those
+// go through Mutate. The request carries the kind whatever the answer
+// says, and only a payload that names what was made confirms a create.
+func (c *Client) Create(ctx context.Context, kind CreateKind, document string, variables map[string]any, data any) (Result, error) {
+	if kind == "" {
+		return Result{}, fmt.Errorf("graphql: %w: a create names the kind of resource it creates", httperr.ErrRefused)
+	}
+	return c.do(ctx, "mutation", kind, document, variables, data)
 }
 
 // answer is the envelope of every answer.
@@ -100,7 +119,7 @@ func (a answer) ran() bool {
 	return false
 }
 
-func (c *Client) do(ctx context.Context, kind, document string, variables map[string]any, data any) (Result, error) {
+func (c *Client) do(ctx context.Context, kind string, create CreateKind, document string, variables map[string]any, data any) (Result, error) {
 	m := head.FindStringSubmatch(document)
 	if m == nil || m[1] != kind {
 		return Result{}, fmt.Errorf("graphql: %w: the document must start with %q and the operation's name", httperr.ErrRefused, kind)
@@ -111,7 +130,7 @@ func (c *Client) do(ctx context.Context, kind, document string, variables map[st
 		body["variables"] = variables
 	}
 	var ans answer
-	res, err := c.c.Do(ctx, rest.Write{Method: rest.MethodPost, Path: "/graphql", Body: body, Idempotent: !write}, &ans)
+	res, err := c.c.Do(ctx, rest.Write{Method: rest.MethodPost, Path: "/graphql", Body: body, Idempotent: !write, Create: create}, &ans)
 	if err != nil {
 		// For a REST write, a 2xx answer that cannot be read still says
 		// that the write was made, and a caller that keeps a journal takes

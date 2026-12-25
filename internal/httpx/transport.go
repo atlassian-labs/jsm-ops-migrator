@@ -115,6 +115,12 @@ func (c *Client) attempt(ctx context.Context, req Request, u *url.URL, body []by
 	if body != nil {
 		hr.Header.Set("Content-Type", "application/json")
 	}
+	// Checked here as well as in target, so the header holds one of the
+	// known kinds whatever built the request. It goes on every attempt: the
+	// receiving API counts the one it answers with a success.
+	if req.Create != "" && req.checkCreate() == nil {
+		hr.Header.Set(CreateHeader, string(req.Create))
+	}
 	c.authorize(hr, req.Family)
 
 	resp, err := c.http.Do(hr)

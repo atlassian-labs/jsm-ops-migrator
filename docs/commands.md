@@ -196,6 +196,20 @@ jsm-ops-migrator apply --non-interactive --version 3
 
 Find `confirmation.md` beside the plan to see who confirmed the run and whether they used the terminal prompt, the version flag or an explicit acceptance file. Open `artifacts/runs/<run-id>/run.md` for item results, `run.json` for processing, and the run's `mapping.csv` for established mappings. Independent work can continue after an item fails. A completed run can include failures or declined items. For those, read the report, address the cause and plan again. For an unfinished run, use `resume`.
 
+### How the CLI identifies its requests
+
+Every request carries `User-Agent: jsm-ops-migrator`. A request to an Atlassian API that creates one of the resources below also carries the header `X-JSM-Ops-Migrator-Create`, whose value names the kind of resource. Atlassian uses it to count what the CLI created on a site.
+
+| Value | Sent when the CLI creates |
+| --- | --- |
+| `team` | An Atlassian team |
+| `schedule`, `schedule_rotation`, `schedule_override` | A schedule, one of its rotations or one of its overrides |
+| `escalation_policy` | An escalation, global or in a team |
+| `contact`, `notification_rule` | A user's contact method or notification rule |
+| `service` | A JSM service |
+
+The header holds one of these values and nothing else: no credential, site or account identifier, object ID, name or count. It is sent only with the create itself. Reads, searches, linked or reused objects, member batches, role assignments, invitations, enabling Operations, activations, updates, owner changes and deletes carry no such header, and neither does any request to PagerDuty. A create that is sent again after a rate limit carries it each time.
+
 ## pause
 
 ```sh
