@@ -11,11 +11,12 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run; runs on main and the
-# nightly run never cancel each other.
+# Only first attempts on the same PR may replace each other. Isolate reruns
+# so a late retry cannot cancel a new push. Give each main and nightly run
+# its own group because a shared group can drop pending runs.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 defaults:
   run:
@@ -121,6 +122,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test macOS retry decisions
+        run: python3 -B -m unittest discover -s .github/scripts
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
