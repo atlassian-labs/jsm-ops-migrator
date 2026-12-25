@@ -2,11 +2,53 @@ package run_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 )
+
+func TestObservedUpdateAfterCrashIsEvidenceOnly(t *testing.T) {
+	w := newWorkspace(t)
+	s := newStep("teams", &remote{objects: map[string]int{}})
+	const key = "teams/T1/update"
+	parent := review.Ref{Type: "team", ID: "J1"}
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{
+			{Key: key, Action: review.Update, PagerDuty: pdRef("T1"), JSM: &parent},
+			{Key: "teams/depends", Action: review.Create, DependsOn: []string{key}},
+			{Key: "teams/independent", Action: review.Create},
+		}}, nil
+	}
+	e := w.engine(s)
+	v := w.plan(e).Version
+	e.CrashAt(func(point run.CrashPoint, k string) bool { return k == key && point == run.CrashPoints[2] })
+	if _, err := e.Apply(t.Context(), v, confirmation(v)); !errors.Is(err, run.ErrCrashed) {
+		t.Fatal(err)
+	}
+	w.reopen()
+	s.found[key] = run.Lookup{Outcome: run.LookupMismatch, UpdateObserved: true, Note: "Update observed with conflicting evidence."}
+	e = w.engine(s)
+	res := w.resume(e)
+	got := states(res.Record)
+	if got[key] != review.Failed || got["teams/depends"] != review.Declined || s.deps["teams/depends"][key].JSM != nil {
+		t.Fatalf("partial result authorized a dependent: %v", got)
+	}
+	once(t, s.remote, key, "teams/independent")
+	w.reopen()
+	s.plan = func(in run.PlanInput) (run.Planned, error) {
+		a := in.Mappings.LatestAttempt("teams/T1/other", key)
+		if a.State != review.Failed || a.JSM != parent || a.PlanVersion != v.Version || a.RunID != res.Info.ID || a.JSMRead != res.Info.JSMRead {
+			t.Fatalf("lost observation: %+v", a)
+		}
+		if _, ok := in.Mappings.Find(*pdRef("T1"), parent.Type); ok {
+			t.Fatal("failed update created a mapping")
+		}
+		return run.Planned{}, nil
+	}
+	w.plan(w.engine(s))
+}
 
 // A plan can be built from a JSM read that is older than a link: plan
 // --only pagerduty takes the latest JSM read there is, and after a run that

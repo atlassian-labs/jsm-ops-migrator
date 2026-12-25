@@ -78,6 +78,16 @@ The comparison starts when the first JSM timeline page is received and covers at
 
 At cutover, use the same command with `--schedules activate`, inspect every proposed enable, approve the new plan, and apply it. Apply repeats the live check immediately before enabling each eligible schedule. It checks that the current PagerDuty teams still permit the approved owner and that the comparison covers each live rotation cycle. If a source edit extends the required window, refresh both sides and plan again. For a shift-based schedule with only finite events and custom shifts, apply checks the clock again immediately before enabling. If the last verified shift has ended, activation is blocked. Incomplete staging, unavailable evidence, and unexplained differences block that schedule. For a difference, the report identifies the affected layer, interval and responders. Resolve it and generate a fresh plan. Other schedules in the run are handled independently.
 
+### Confirm activation
+
+Apply reads the schedule back after every enable request, including a rejected request or a lost response. JSM can enable a schedule even when the request reports an error. Check the HTTP status, request ID when available, and separate before and after results in the run report.
+
+Activation requires at least one staged rotation. Apply checks the rotation definitions and individual override records before comparing the timelines, then checks the override list again immediately before enabling. For an ordinary activation the live comparison starts when the workstation receives the enable response. If the first period starts late, check the workstation clock and the reported interval. Even a subsecond gap blocks activation.
+
+Keep routing on PagerDuty until the enabled schedule, owner, rotations, overrides and both live timelines pass verification. The CLI compares each staged override with both the list and its individual record because the list can still show the original end after JSM shortens an override. A confirmed match can recover a failed response. An unexplained change blocks activation and dependent policies. Inspect the reported discrepancy in JSM before planning again. The CLI does not disable the schedule or rewrite conflicting overrides.
+
+If an activation fails with the schedule enabled, a fresh plan skips it. Follow the [manual rollback steps](#roll-back-manually) before retrying. Confirm no policy relies on the schedule, disable it in JSM, resolve the reported difference, refresh both sides and plan again with `--schedules activate`.
+
 ### When an override is already in progress
 
 **Keep PagerDuty responsible for alerts.** Enabling a disabled schedule under a running JSM override can shorten the override. If an earlier run already staged an alias that has since started, apply stops before enabling. Leave the reported alias in place. Wait until its displayed end, refresh both sides and generate a fresh plan. Deleting or replacing it would break the recorded mapping.
@@ -90,9 +100,9 @@ Review the separate enable, override and live verification entries in the run re
 
 If all deferred intervals have ended before apply can write them, verification starts when the first timeline page arrives. For a confirmed write, the verifier allows up to one second of clock skew in JSM’s historical label. It still checks every interval. Check your workstation clock if the history extends further.
 
-Use `resume` after a temporary read failure or uncertain enable. The CLI will not repeat the enable for this handoff. If the schedule still reads as disabled after the waiting period, the attempt fails and you can refresh both sides and plan again.
+Use `resume` after a temporary read failure or uncertain enable, even if the request was rejected. The CLI checks the result without sending another enable request. A later recovery of an ordinary activation verifies remaining coverage from the recovery check. Review earlier history separately. If a check at least ten minutes after the attempt still shows a disabled schedule or cannot establish the result, the attempt fails. Check the actual state in JSM before retrying.
 
-**Keep routing on PagerDuty even after a live match on this path.** A handoff involving an ongoing override or a generated exclusion does not issue the activation receipt required by dependent escalation policies. If you need that receipt, wait until the deferred intervals end before activating, then refresh both sides and review a new plan.
+For handoffs with ongoing overrides or generated exclusions, the enable entry alone cannot authorize routing. Both the enable and the successful live handoff check must belong to the same run. A later plan can then verify the active schedule for its dependent policies.
 
 ## Use an active schedule in a policy
 

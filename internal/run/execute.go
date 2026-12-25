@@ -529,6 +529,14 @@ func (x *executor) take(ctx, db context.Context, it review.Item, again *resend) 
 	}
 	acknowledged := false
 	switch {
+	case callErr == nil && out.Pending && it.Action == review.Update:
+		// Readback was inconclusive. Keep the attempt and its HTTP evidence.
+		row.state, row.jsm = review.Unknown, nil
+	case callErr == nil && out.UpdateMismatch && it.Action == review.Update:
+		row.state, row.jsm = review.Failed, nil
+		if out.UpdateObserved {
+			row.jsm = it.JSM
+		}
 	case callErr == nil && out.Expired && it.Action == review.Create:
 		row.state, row.jsm, row.attempt = review.Done, nil, 0
 	case callErr == nil && out.Declined:
@@ -658,6 +666,7 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		return x.take(ctx, db, it, &resend{prev: row, unread: unreadable})
 	}
 	before := row.state
+	previous := row.msgs
 	row.finished = now
 	stop := false
 	switch {
@@ -667,13 +676,30 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		row.state, row.jsm = review.Done, found.JSM
 		row.msgs = []messages.Message{{Class: messages.Information, Code: "outcome_found",
 			Text: fmt.Sprintf("A lookup when the run was resumed identified the JSM object for the %s call.", it.Action)}}
-	case err == nil && found.Outcome == LookupNotApplied && it.Action == review.Update:
-		row.state, row.jsm = review.Failed, nil
-		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "update_not_applied", Text: found.Note}}
-		if now.Before(believed) {
-			row.state, stop = review.Unknown, true
-			row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "lookup_too_soon", Text: "The update is not visible yet. Resume after " + messageTime(believed) + " to check again. The update will not be sent again."}}
+		if found.Note != "" && it.Action == review.Update {
+			row.msgs = append(row.msgs, messages.Message{Class: messages.Information, Code: "update_verified", Text: found.Note})
 		}
+	case err == nil && found.Outcome == LookupMismatch && it.Action == review.Update:
+		row.state, row.jsm = review.Failed, nil
+		if found.UpdateObserved {
+			row.jsm = it.JSM
+		}
+		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "update_mismatch", Text: found.Note}}
+	case err == nil && (found.Outcome == LookupNotApplied || found.Outcome == LookupUnconfirmed) && it.Action == review.Update:
+		row.state, row.jsm = review.Failed, nil
+		code, note := "update_not_applied", found.Note
+		if found.Outcome == LookupUnconfirmed {
+			code = "update_unconfirmed"
+			if found.UpdateObserved {
+				row.jsm = it.JSM
+			}
+		}
+		if now.Before(believed) {
+			row.state, row.jsm, stop = review.Unknown, nil, true
+			code = "lookup_too_soon"
+			note += " Resume after " + messageTime(believed) + " to check again. The update will not be sent again."
+		}
+		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: code, Text: note}}
 	case notFound && skipRequested:
 		row.state, row.jsm = review.Failed, nil
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "create_skipped",
@@ -754,6 +780,15 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 				"tell whether the create made one of them."
 		}
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "outcome_unknown", Text: text}}
+	}
+	if it.Action == review.Update && err == nil && (found.Outcome == LookupMismatch || found.Outcome == LookupNotApplied ||
+		found.Outcome == LookupUnconfirmed || foundObject && found.Note != "") {
+		// Retain the original check and HTTP evidence, replacing obsolete
+		// resume instructions instead of accumulating them on every lookup.
+		evidence := slices.DeleteFunc(slices.Clone(previous), func(m messages.Message) bool {
+			return m.Class == messages.ManualTask
+		})
+		row.msgs = append(evidence, row.msgs...)
 	}
 	x.checkAnswer(it, &row)
 	row.preserveCreateEvidence(acknowledged, canSkip)

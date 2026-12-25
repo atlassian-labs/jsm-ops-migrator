@@ -87,16 +87,16 @@ func (s Step) sourceTimelines(ctx context.Context, p proposal, w period, loc *ti
 		// Discovery extends the plan through crossing overrides. A new tail
 		// beyond the requested whole second has no verified JSM handoff.
 		if crossing := lastCrossingOverride(w, records); crossing.End.After(until) {
-			return out, &timelineDifference{fmt.Sprintf("The PagerDuty override for %s ends at %s, beyond the verification window.%s", crossing.User.ID, stamp(crossing.End), retry)}
+			return out, inconclusive(fmt.Sprintf("The PagerDuty override for %s ends at %s, beyond the verification window.%s", crossing.User.ID, stamp(crossing.End), retry))
 		}
 		src.Overrides.trimOverrideLookahead(w.End)
 		overrides, err := src.Overrides.reconcileOverrides(w, records)
 		if err != nil {
-			return out, &timelineDifference{"PagerDuty override layer: " + err.Error() + "." + retry}
+			return out, inconclusive("PagerDuty override layer: " + err.Error() + "." + retry)
 		}
 		base := combine(w, lanes, false)
 		if diff := difference("PagerDuty layer replay", w, final, combine(w, []timeline{overrides, base}, false)); diff != "" {
-			return out, &timelineDifference{diff + retry}
+			return out, inconclusive(diff + retry)
 		}
 		if len(changes) != 0 {
 			base, err = changes.layerBase(src.Layers, w, loc)
@@ -246,6 +246,16 @@ type timelineDifference struct{ reason string }
 
 func (d *timelineDifference) Error() string { return d.reason }
 
+// An inconsistent source read or incomplete page still blocks a new write.
+// After a write it calls for a fresh read, not a finding of responder drift.
+type inconclusiveTimeline struct{ *timelineDifference }
+
+func (d *inconclusiveTimeline) Unwrap() error { return d.timelineDifference }
+
+func inconclusive(reason string) error {
+	return &inconclusiveTimeline{&timelineDifference{reason}}
+}
+
 const maxVerificationDuration = 730 * 24 * time.Hour
 
 func ceilSecond(t time.Time) time.Time {
@@ -298,7 +308,7 @@ func (s Step) readTimelinePage(ctx context.Context, path string, start time.Time
 		return page, fmt.Errorf("cannot verify staged timelines: %w", err)
 	}
 	if !page.Start.Equal(start) || !page.End.Equal(start.AddDate(0, months, 0)) {
-		return page, &timelineDifference{"JSM returned an incomplete or misaligned timeline window."}
+		return page, inconclusive("JSM returned an incomplete or misaligned timeline window.")
 	}
 	return page, nil
 }
@@ -322,9 +332,9 @@ func (s Step) verifyTimelines(ctx context.Context, path string, p proposal, acco
 	}
 	start := s.clock()
 	if start.Before(now) || !start.Before(page.End) {
-		return verifiedTimelines{}, &timelineDifference{"The verification clock moved outside the requested timeline. Check the clock and retry."}
+		return verifiedTimelines{}, inconclusive("The verification clock moved outside the requested timeline. Check the clock and retry.")
 	}
-	if p.Active && len(p.Timeline.writtenAt) > 0 {
+	if p.Active && (p.Timeline.transition || len(p.Timeline.writtenAt) > 0) {
 		// JSM marks the time between the confirmed write and this read as
 		// historical. It must still account for every responder, including
 		// unaffected rotations. Allow subsecond skew in the service clock's
@@ -402,6 +412,9 @@ func (page timelinePage) compare(p proposal, accounts map[string]string, want co
 				label += " for " + key
 			}
 			if diff := difference(label, window, expected, actual[key]); diff != "" {
+				if p.Timeline.transition && !layer.data.historyThrough.IsZero() && expected.at(window.Start) != "" && actual[key].at(window.Start) == "" {
+					diff += " Check the workstation clock and the first JSM period. Coverage must match from the start of the check."
+				}
 				return &timelineDifference{diff}
 			}
 		}
@@ -444,7 +457,7 @@ func (layer timelineLayer) lanes(p proposal, accounts map[string]string, w perio
 			case "base", "override", "forwarding":
 			case "historical":
 				if v.End.After(layer.historyThrough) {
-					return nil, &timelineDifference{"JSM returned historical coverage beyond the timeline read. Check the local clock."}
+					return nil, inconclusive("JSM returned historical coverage beyond the timeline read. Check the local clock.")
 				}
 			default:
 				return nil, &timelineDifference{"JSM returned an unknown period type."}

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
-	"github.com/atlassian-labs/jsm-ops-migrator/internal/jsm/ops"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/messages"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
@@ -19,28 +17,31 @@ import (
 
 const timelineKind = "schedule_timeline"
 
-// Earlier plans could enable a schedule under a running override.
-const timelineCheckVersion = 5
+// Older plans do not bind the child definitions needed after enable.
+const timelineCheckVersion = 6
 
 // The approved plan identifies which staged rotations belong to each source.
 // Live responder intervals are read again on every verification or activation.
 type timelineCheck struct {
-	Version      int
-	Coverage     []period      `json:",omitempty"`
-	Timing       timingChanges `json:",omitempty"`
-	OwnerChoice  string        `json:",omitempty"`
-	Rotations    map[string]checkedRotation
-	Expires      map[string]time.Time
-	StagedStarts map[string]time.Time `json:",omitempty"` // Alias to reviewed start before enable.
+	Version         int
+	Coverage        []period      `json:",omitempty"`
+	Timing          timingChanges `json:",omitempty"`
+	OwnerChoice     string        `json:",omitempty"`
+	Rotations       map[string]checkedRotation
+	Expires         map[string]time.Time
+	StagedOverrides map[string]assignment `json:",omitempty"`
 	// Preserve write order, including multiple v2 winners after a mask.
 	Pending []remainder `json:",omitempty"`
 	Until   time.Time
 	// Populated only by live alias readback, never by the approved plan.
-	writtenAt map[string]time.Time
+	writtenAt  map[string]time.Time
+	transition bool
 }
 
 type checkedRotation struct {
-	MemberSource string `json:",omitempty"` // Receipt of a single all-members rotation copy.
+	Reviewed     *rotation  `json:",omitempty"`
+	Retained     *time.Time `json:",omitempty"`
+	MemberSource string     `json:",omitempty"` // Receipt of a single all-members rotation copy.
 	Source       string
 	Begins       time.Time
 	End          *time.Time `json:",omitempty"`
@@ -105,7 +106,7 @@ func (c checkedRotation) cycleEnd(start time.Time, loc *time.Location) time.Time
 
 func (d destination) planTimeline(group []review.Item, mode string, parent review.Ref, ownerChoice string, p preview, pending ...review.Item) ([]review.Item, string, error) {
 	check := timelineCheck{Version: timelineCheckVersion, Timing: p.Timing, OwnerChoice: ownerChoice, Rotations: map[string]checkedRotation{}, Expires: map[string]time.Time{}, Until: d.Window.End}
-	if d.Active {
+	if d.Active || mode == "activate" {
 		check.Coverage = p.Coverage
 	}
 	deps := map[string]bool{}
@@ -130,21 +131,28 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 		}
 		switch {
 		case part.Rotation != nil:
-			check.Rotations[child.JSM.ID] = checkRotation(part.Rotation, loc)
+			r := checkRotation(part.Rotation, loc)
+			if mode == "activate" {
+				r.Reviewed = part.Rotation
+			}
+			check.Rotations[child.JSM.ID] = r
 		case part.Finished != nil:
-			check.Rotations[child.JSM.ID] = checkedRotation{}
+			check.Rotations[child.JSM.ID] = checkedRotation{Retained: part.Finished}
 		case part.Override != nil:
-			if !d.Active {
-				if check.StagedStarts == nil {
-					check.StagedStarts = map[string]time.Time{}
+			if mode == "activate" {
+				if check.StagedOverrides == nil {
+					check.StagedOverrides = map[string]assignment{}
 				}
-				check.StagedStarts[child.JSM.ID] = part.Override.Start
+				check.StagedOverrides[child.JSM.ID] = *part.Override
 			}
 			check.Expires[child.Key] = part.Override.End
 			if part.Override.End.After(check.Until) {
 				check.Until = part.Override.End
 			}
 		}
+	}
+	if mode == "activate" && len(check.Rotations) == 0 {
+		return nil, "A schedule needs at least one staged rotation before activation.", nil
 	}
 	if len(pending) > 0 {
 		if reason, err := check.prepareHandoff(group, pending, deps); err != nil || reason != "" {
@@ -158,7 +166,7 @@ func (d destination) planTimeline(group []review.Item, mode string, parent revie
 		summary = "Verify the live base and final timelines of enabled schedule " + d.Name + " before policy creation"
 	case "activate":
 		action = review.Update
-		summary = "Enable " + d.Name + " only if its live base and final timelines match PagerDuty"
+		summary = "Check both timelines, enable " + d.Name + " and verify the live result against PagerDuty"
 	}
 	if len(pending) > 0 {
 		summary = "Compare " + d.Name + " with the reviewed ongoing overrides projected onto the staged timeline"
@@ -248,6 +256,9 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 	if p.Timeline.Version != timelineCheckVersion {
 		return declined("The saved plan uses an older timeline check. Refresh both sides and plan again."), nil
 	}
+	if it.Action == review.Update && len(p.Timeline.Rotations) == 0 {
+		return declined("Cannot enable a schedule without staged rotations. Refresh both sides and plan again."), nil
+	}
 	blocked := "Cutover blocked: "
 	if p.Active {
 		blocked = "Active schedule check blocked: "
@@ -268,8 +279,16 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 	if err != nil {
 		return declined(blocked + "unknown schedule time zone."), nil
 	}
-	if p.Active && len(p.Timeline.Pending) > 0 {
+	if it.Action == review.Update {
+		err = s.checkRotations(ctx, path, p, deps)
+		if err == nil {
+			_, err = s.checkAliases(ctx, path, p, deps)
+		}
+	} else if p.Active && len(p.Timeline.Pending) > 0 {
 		now, err = s.handoffStart(ctx, path, p, deps, now)
+		if err == nil {
+			err = s.checkRotations(ctx, path, p, deps)
+		}
 	}
 	var verified verifiedTimelines
 	if err == nil {
@@ -315,7 +334,9 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 			return declined(parentChanged), nil
 		}
 		if !p.Active {
-			if _, err := s.checkAliases(ctx, path, p, deps); err != nil {
+			// A staged alias may have started during the comparison.
+			// Keep this last inventory read next to the enable request.
+			if _, err := s.listAliases(ctx, path, p, deps); err != nil {
 				return cutoverReadError(it, err)
 			}
 		}
@@ -326,13 +347,7 @@ func (s Step) checkStagedTimeline(ctx context.Context, it review.Item, p proposa
 			out.LastCoverageEnd = verified.lastCoverageEnd
 			return out, nil
 		}
-		var updated scheduleBody
-		res, err := s.Ops.Write(ctx, ops.Write{Method: ops.MethodPatch, Path: path, Body: map[string]bool{"enabled": true}}, &updated)
-		if err == nil && (updated.ID != it.JSM.ID || updated.Enabled == nil || !*updated.Enabled) {
-			err = fmt.Errorf("JSM did not confirm enabling the staged schedule: %w", httperr.ErrUnknownOutcome)
-		}
-		out.Status, out.RequestID = res.Status, res.RequestID
-		return out, err
+		return s.enable(ctx, it, p, deps, path, out)
 	}
 	return out, nil
 }
@@ -344,29 +359,4 @@ func cutoverReadError(it review.Item, err error) (run.Outcome, error) {
 		return declined(fmt.Sprintf("Cutover blocked for %s: %v. No enable request was sent. Refresh both sides and plan again.", it.Key, err)), nil
 	}
 	return run.Outcome{}, err
-}
-
-func (s Step) lookupActivation(ctx context.Context, it review.Item, p proposal, deps run.Results) (run.Lookup, error) {
-	if _, reason := p.checkInputs(it, deps, s.clock()); reason != "" {
-		return run.Lookup{Note: reason}, nil
-	}
-	var got scheduleBody
-	if err := s.Ops.Get(ctx, schedulesPath+"/"+it.JSM.ID, nil, &got); err != nil {
-		return run.Lookup{}, err
-	}
-	if got.Enabled == nil {
-		return ambiguous(), nil
-	}
-	enabled := *got.Enabled
-	got.Enabled = new(bool)
-	if got.ID != it.JSM.ID || !got.matches(p.body(deps), p.Window) {
-		return ambiguous(), nil
-	}
-	if enabled {
-		return run.Lookup{Outcome: run.LookupFound, JSM: it.JSM}, nil
-	}
-	if len(p.Timeline.Pending) > 0 {
-		return run.Lookup{Outcome: run.LookupNotApplied, Note: "JSM still shows the reviewed schedule disabled. Keep PagerDuty responsible. Refresh both sides and plan again before enabling."}, nil
-	}
-	return run.Lookup{Outcome: run.LookupNotFound}, nil
 }

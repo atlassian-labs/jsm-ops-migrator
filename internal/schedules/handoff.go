@@ -46,7 +46,7 @@ func deferOngoing(group []review.Item, asOf time.Time) ([]review.Item, []review.
 				} else {
 					child.Summary = "Ongoing override. " + o.describe("Estimated JSM start after enable", asOf)
 				}
-				child.Summary += " Keep routing on PagerDuty. This handoff cannot authorize dependent policies."
+				child.Summary += " Keep routing on PagerDuty. Dependent policies require a verified handoff and a fresh plan."
 				pending = append(pending, child)
 				deferred[child.Key] = true
 				continue
@@ -195,13 +195,13 @@ func (d destination) planHandoff(group, pending []review.Item, check timelineChe
 	}
 	item := review.Item{
 		Key: key, Action: review.Verify, DependsOn: slices.Sorted(maps.Keys(deps)),
-		Summary:   "Compare live base and final coverage after writing the overrides for " + d.Name + ". Keep routing on PagerDuty.",
+		Summary:   "Compare live base and final coverage after writing the overrides for " + d.Name + ". Keep routing on PagerDuty until verification succeeds.",
 		PagerDuty: sourceRef(key, timelineKind), JSM: &parent, Payload: body,
 	}
 	return append(group, item), "", nil
 }
 
-func (s Step) checkAliases(ctx context.Context, path string, p proposal, deps run.Results) (map[string]overrideBody, error) {
+func (s Step) listAliases(ctx context.Context, path string, p proposal, deps run.Results) (map[string]overrideBody, error) {
 	list, err := ops.List[overrideBody](ctx, s.Ops, ops.ListRequest{Path: path + "/overrides"})
 	if err != nil {
 		return nil, fmt.Errorf("cannot check JSM overrides: %w", err)
@@ -225,7 +225,8 @@ func (s Step) checkAliases(ctx context.Context, path string, p proposal, deps ru
 		if !now.Before(o.End) {
 			continue
 		}
-		start, reviewed := p.Timeline.StagedStarts[o.Alias]
+		stagedOverride, reviewed := p.Timeline.StagedOverrides[o.Alias]
+		start := stagedOverride.Start
 		if !p.Active && (!now.Before(o.Start) || reviewed && !now.Before(start)) {
 			return nil, &timelineDifference{fmt.Sprintf("JSM override %s is already running. Leave it in place. Wait until %s, then refresh both sides and plan again", o.Alias, stamp(o.End))}
 		}
@@ -235,7 +236,33 @@ func (s Step) checkAliases(ctx context.Context, path string, p proposal, deps ru
 		delete(expected, o.Alias)
 	}
 	if len(expected) > 0 {
-		return nil, &timelineDifference{fmt.Sprintf("missing staged JSM overrides %v. Refresh JSM and plan again", slices.Sorted(maps.Keys(expected)))}
+		return nil, &timelineDifference{fmt.Sprintf("Missing staged JSM overrides %v. Check the recorded aliases in JSM.", slices.Sorted(maps.Keys(expected)))}
+	}
+	return aliases, nil
+}
+
+func (s Step) checkAliases(ctx context.Context, path string, p proposal, deps run.Results) (map[string]overrideBody, error) {
+	aliases, err := s.listAliases(ctx, path, p, deps)
+	if err != nil {
+		return nil, err
+	}
+	now := s.clock()
+	for _, alias := range slices.Sorted(maps.Keys(p.Timeline.StagedOverrides)) {
+		o := p.Timeline.StagedOverrides[alias]
+		if !now.Before(o.End) {
+			continue
+		}
+		var detail overrideBody
+		if err := s.Ops.Get(ctx, path+"/overrides/"+alias, nil, &detail); err != nil {
+			return nil, fmt.Errorf("cannot read staged override %s: %w", alias, err)
+		}
+		want := o.body(deps, o.Start)
+		if detail.Alias != alias || !detail.Start.Equal(o.Start) || !detail.End.Equal(o.End) {
+			return nil, &timelineDifference{fmt.Sprintf("JSM override %s expected from %s to %s, got %s from %s to %s.", alias, stamp(o.Start), stamp(o.End), detail.Alias, stamp(detail.Start), stamp(detail.End))}
+		}
+		if !detail.matches(want, now) || !aliases[alias].matches(want, now) {
+			return nil, &timelineDifference{fmt.Sprintf("JSM override %s differs from the reviewed responder, scope or interval.", alias)}
+		}
 	}
 	return aliases, nil
 }

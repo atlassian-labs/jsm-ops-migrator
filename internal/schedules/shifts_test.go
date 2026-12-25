@@ -3,6 +3,7 @@ package schedules
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -195,17 +196,25 @@ func TestStageConcurrentShiftsThroughJournal(t *testing.T) {
 		state  review.EntryState
 	}{
 		{"enabled", 200, map[string]any{"id": "S1", "enabled": true}, review.Done},
-		{"rejected", 400, nil, review.Failed},
+		{"rejected", 422, nil, review.Unknown},
+		{"disabled throughout", 200, map[string]any{"id": "S1", "enabled": false}, review.Unknown},
+		{"missing on resume", 504, nil, review.Unknown},
+		{"denied on resume", 504, nil, review.Unknown},
+		{"enabled with drift", 200, map[string]any{"id": "S1", "enabled": true}, review.Failed},
+		{"enabled despite rejection", 422, map[string]any{"error": "rejected"}, review.Done},
 		{"response lost", 504, nil, review.Unknown},
+		{"timeout but enabled", 504, nil, review.Done},
+		{"read failed", 200, map[string]any{"id": "S1", "enabled": true}, review.Unknown},
+		{"drift on resume", 504, nil, review.Unknown},
 		{"still disabled", 200, map[string]any{"id": "S1", "enabled": false}, review.Unknown},
-		{"wrong schedule", 200, map[string]any{"id": "other", "enabled": true}, review.Unknown},
+		{"wrong schedule", 200, map[string]any{"id": "other", "enabled": true}, review.Failed},
 		{"missing state", 200, map[string]any{"id": "S1"}, review.Unknown},
 	} {
-		t.Run(tc.name, func(t *testing.T) { stageConcurrentShifts(t, tc.status, tc.body, tc.state) })
+		t.Run(tc.name, func(t *testing.T) { stageConcurrentShifts(t, tc.name, tc.status, tc.body, tc.state) })
 	}
 }
 
-func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryState) {
+func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want review.EntryState) {
 	t.Helper()
 	ctx := t.Context()
 	src, site := pdfake.New(t, "test-key"), newSite(t)
@@ -404,7 +413,26 @@ func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryS
 		}
 	}
 	timelines()
-	site.Answer("PATCH", path+"/S1", status, ack)
+	if mode == "enabled with drift" {
+		site.AnswerWith("PATCH", path+"/S1", func(url.Values) (int, any) {
+			*parent.Enabled = true
+			reopened := saved[2].(rotationBody)
+			reopened.End = nil
+			site.Answer("GET", rotations+"/J3", 200, reopened)
+			return status, ack
+		})
+	} else if mode == "read failed" {
+		site.AnswerWith("PATCH", path+"/S1", func(url.Values) (int, any) {
+			*parent.Enabled = true
+			site.Answer("GET", path+"/S1", 403, nil)
+			return status, ack
+		})
+	} else if want == review.Done {
+		timelines()
+		site.AnswerWith("PATCH", path+"/S1", func(url.Values) (int, any) { *parent.Enabled = true; return status, ack })
+	} else {
+		site.Fail("PATCH", path+"/S1", jsmfake.Fault{Status: status, Body: ack, Header: map[string][]string{"X-Request-Id": {"activation-id"}}})
+	}
 	result, err = engine.Apply(ctx, v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
 	if err != nil {
 		t.Fatal(err)
@@ -414,31 +442,103 @@ func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryS
 		t.Fatal("missing activation in run record")
 	}
 	entry := result.Record.Entries[index]
-	if entry.State != want {
+	if entry.State != want || entry.Status != status || entry.Attempts != 1 || (want != review.Done && mode != "read failed" && mode != "enabled with drift" && entry.RequestID != "activation-id") {
 		t.Fatalf("activation: %+v", entry)
 	}
 	if want == review.Failed {
+		if !slices.ContainsFunc(entry.Messages, func(m messages.Message) bool { return m.Class == messages.ManualTask && m.Code == "update_mismatch" }) {
+			t.Errorf("missing manual mismatch: %+v", entry)
+		}
+		if mode == "enabled with drift" {
+			site.Answer("GET", rotations+"/J3", 200, saved[2])
+			site.List("GET", path, "values", []any{parent})
+			if got := refresh().Plan.Items[4]; got.Action != review.Skip || !strings.Contains(got.Summary, "disable") || !strings.Contains(got.Summary, "--schedules activate") {
+				t.Errorf("missing recovery guidance: %+v", got)
+			}
+			*parent.Enabled = false
+			site.List("GET", path, "values", []any{parent})
+			if got := refresh(); !slices.ContainsFunc(got.Plan.Items, func(it review.Item) bool { return it.Key == entry.Key && it.Action == review.Update }) {
+				t.Errorf("no activation after rollback: %+v", got.Plan.Items[4:])
+			}
+		}
 		return
 	}
 	if want == review.Unknown {
 		if result.Info.State != review.Interrupted {
 			t.Fatal(result.Info)
 		}
-		// The receipt was inconclusive. The next read confirms the original update.
+		t.Cleanup(func() {
+			var patches int
+			for _, req := range site.Requests() {
+				if req.Method == "PATCH" {
+					patches++
+				}
+			}
+			if patches != 1 {
+				t.Errorf("activation sent %d times", patches)
+			}
+		})
+		if mode == "missing on resume" || mode == "denied on resume" || mode == "disabled throughout" {
+			code := "update_unconfirmed"
+			switch mode {
+			case "missing on resume":
+				site.Answer("GET", path+"/S1", 404, nil)
+			case "denied on resume":
+				site.Answer("GET", path+"/S1", 403, nil)
+			default:
+				code = "update_not_applied"
+			}
+			now = now.Add(time.Minute)
+			early, err := engine.Resume(ctx)
+			if err != nil || early.Record.Entries[index].State != review.Unknown {
+				t.Fatal(early, err)
+			}
+			now = now.Add(10 * time.Minute)
+			last, err := engine.Resume(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := last.Record.Entries[index]
+			if last.Info.State != review.Completed || failed.State != review.Failed || failed.Attempts != 1 || !slices.ContainsFunc(failed.Messages, func(m messages.Message) bool {
+				return m.Code == code && m.Class == messages.ManualTask && strings.Contains(m.Text, "PagerDuty")
+			}) {
+				t.Fatalf("unsettled: %+v", failed)
+			}
+			site.Answer("GET", path+"/S1", 200, parent)
+			refresh()
+			return
+		}
+		// The receipt was inconclusive. The next read must check both timelines again.
+		timelines()
 		*parent.Enabled = true
 		site.Answer("GET", path+"/S1", 200, parent)
-		result, err = engine.Resume(ctx)
-		if err != nil || result.Info.State != review.Completed || result.Record.Counts().Done != len(v.Plan.Items) {
-			t.Fatalf("resume: %v %+v", err, result.Record)
+		if mode == "drift on resume" {
+			now = now.Add(time.Hour)
+			reopened := saved[2].(rotationBody)
+			reopened.End = nil
+			site.Answer("GET", rotations+"/J3", 200, reopened)
 		}
-		var patches int
-		for _, req := range site.Requests() {
-			if req.Method == "PATCH" {
-				patches++
+		result, err = engine.Resume(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovered := result.Record.Entries[index]
+		if recovered.Attempts != 1 || recovered.Status != entry.Status || recovered.RequestID != entry.RequestID {
+			t.Fatalf("lost attempt: %+v", recovered)
+		}
+		for _, evidence := range entry.Messages {
+			if (evidence.Code == "enable_response" || evidence.Code == "schedule_timelines_match") && !slices.ContainsFunc(recovered.Messages, func(m messages.Message) bool { return m.Code == evidence.Code && m.Text == evidence.Text }) {
+				t.Errorf("lost %s on resume", evidence.Code)
 			}
 		}
-		if patches != 1 {
-			t.Fatalf("activation sent %d times", patches)
+		if mode == "drift on resume" {
+			if recovered.State != review.Failed || !slices.ContainsFunc(recovered.Messages, func(m messages.Message) bool {
+				return m.Code == "update_mismatch" && strings.Contains(m.Text, "rotation J3")
+			}) {
+				t.Fatalf("reopened rotation accepted: %+v", recovered)
+			}
+		} else if result.Info.State != review.Completed || result.Record.Counts().Done != len(v.Plan.Items) || !slices.ContainsFunc(recovered.Messages, func(m messages.Message) bool { return strings.Contains(m.Text, "remaining coverage") }) {
+			t.Fatalf("resume: %v %+v", err, result.Record)
 		}
 		return
 	}
@@ -447,7 +547,7 @@ func stageConcurrentShifts(t *testing.T, status int, ack any, want review.EntryS
 	}
 	requests := site.Requests()
 	last := requests[len(requests)-1]
-	if last.Method != "PATCH" || last.Path != path+"/S1" {
+	if last.Method != "GET" || last.Path != path+"/S1" {
 		t.Fatal(last)
 	}
 	*parent.Enabled = true

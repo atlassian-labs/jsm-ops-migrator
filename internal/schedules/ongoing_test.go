@@ -1,8 +1,10 @@
 package schedules
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,7 +20,7 @@ import (
 // override. Exercise both plans through the journal, including the actual
 // request order and the live timeline after the handoff.
 func TestCheckoutOngoingOverride(t *testing.T) {
-	for _, mode := range []string{"success", "delayed start", "read interrupted", "historical split", "historical gap", "expired at enable", "missing final", "truncated detail", "stale list", "lost reply", "rejected enable", "uncertain enable", "rejected override", "unrelated drift"} {
+	for _, mode := range []string{"success", "enabled despite rejection", "delayed start", "read interrupted", "historical split", "historical gap", "expired at enable", "missing final", "truncated detail", "stale list", "lost reply", "rejected enable", "uncertain enable", "rejected override", "unrelated drift"} {
 		t.Run(mode, func(t *testing.T) { testCheckoutHandoff(t, mode) })
 	}
 }
@@ -37,11 +39,11 @@ func TestStagedOverrideBeganDuringVerification(t *testing.T) {
 	step := Step{Ops: ops.New(site.Client(), "cloud"), now: func() time.Time { return now }}
 	alias := overrideBody{Alias: "cover", Start: start, End: end}
 	path := schedulesPath + "/J"
-	check := &timelineCheck{Expires: map[string]time.Time{"key": end}, StagedStarts: map[string]time.Time{"cover": start}}
+	check := &timelineCheck{Expires: map[string]time.Time{"key": end}, StagedOverrides: map[string]assignment{"cover": {Start: start, End: end}}}
 	deps := run.Results{"key": {State: review.Done, JSM: &review.Ref{Type: overrideKind, ID: "cover"}}}
 	verify := func() error {
 		site.List("GET", site.OpsPath(path+"/overrides"), "values", []any{alias})
-		_, err := step.checkAliases(t.Context(), path, proposal{Timeline: check}, deps)
+		_, err := step.listAliases(t.Context(), path, proposal{Timeline: check}, deps)
 		return err
 	}
 	if err := verify(); err != nil {
@@ -196,6 +198,9 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 			made.End = now
 			return 422, map[string]any{"message": "cannot split running override"}
 		}
+		if mode == "enabled despite rejection" {
+			return 422, nil
+		}
 		return 200, parent
 	})
 	checked := false
@@ -270,7 +275,8 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		t.Fatalf("unexpected handoff plan: %v", cut.Plan.Messages)
 	}
 	result := apply(cut)
-	if mode == "uncertain enable" {
+	disabled := mode == "uncertain enable" || mode == "rejected enable"
+	if disabled {
 		resumed, err := engine.Resume(ctx)
 		if err != nil || resumed.Record.State != review.Interrupted {
 			t.Fatalf("settled before the read delay: %v %v", resumed.Record.State, err)
@@ -299,7 +305,7 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		}
 		site.Answer("GET", ovs+"/cover", 200, detail)
 	}
-	if mode == "uncertain enable" || interruptRead || mode == "lost reply" && result.State == review.Interrupted {
+	if disabled || interruptRead || mode == "lost reply" && result.State == review.Interrupted {
 		recovered, err := engine.Resume(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -314,7 +320,7 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 	}
 	switch mode {
 	case "unrelated drift", "rejected enable", "uncertain enable":
-		if mode == "uncertain enable" && (result.State == review.Interrupted || result.Entries[7].State != review.Failed || result.Entries[7].Attempts != 1) {
+		if disabled && (result.State == review.Interrupted || result.Entries[7].State != review.Failed || result.Entries[7].Attempts != 1) {
 			t.Fatalf("disabled parent still blocks planning: %+v", result.Entries[7])
 		}
 		want := 2
@@ -351,6 +357,10 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		if !*parent.Enabled || len(writes) != 4 || result.Entries[9].State != review.Declined {
 			t.Fatalf("unverified handoff: %v %+v", writes, result.Entries[7:])
 		}
+		step.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) { return map[string]bool{"S": true}, nil }
+		if after := plan(); slices.ContainsFunc(after.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) {
+			t.Fatal("unverified handoff authorized routing")
+		}
 		return
 	}
 	if !*parent.Enabled || result.Counts().Done != len(cut.Plan.Items) || !checked {
@@ -380,10 +390,11 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		if len(final) < 2 || final[0].Code != "schedule_timelines_match" || !strings.Contains(final[1].Text, stamp(made.Start)) {
 			t.Fatalf("missing live evidence: %v", final)
 		}
-		// A handoff is not an activation receipt for policies.
+		// Policies still require a fresh live check in a separate plan.
+		step.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) { return map[string]bool{"S": true}, nil }
 		after := plan()
-		if after.Plan.Items[5].Action != review.Skip || !strings.Contains(after.Plan.Items[5].Summary, "Keep routing on PagerDuty") {
-			t.Fatalf("proposed routing with no activation receipt: %+v", after.Plan.Items[5])
+		if !slices.ContainsFunc(after.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) {
+			t.Fatalf("missing active check after handoff: %+v", after.Plan.Messages)
 		}
 	}
 	if len(writes) != 4 || writes[2] != "PATCH "+target || writes[3] != "POST "+ovs {

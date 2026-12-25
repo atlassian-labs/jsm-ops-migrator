@@ -24,13 +24,17 @@ func HasActivation(links run.Mappings, source string) bool {
 }
 
 func activated(links run.Mappings, source string, parent review.Ref) bool {
-	key := scheduleKey(source) + "/activate"
-	for link := range links.All() {
-		if link.Item == key && link.Called && link.PagerDuty == *sourceRef(key, timelineKind) && link.JSM == parent {
-			return true
-		}
+	root := scheduleKey(source) + "/"
+	a := links.LatestAttempt(root+"activate", root+"enable")
+	if a.RunID == "" || a.JSM != parent || a.State != review.Done {
+		return false
 	}
-	return false
+	receipt := func(key string, called bool) bool {
+		link, ok := links.Link(*sourceRef(key, timelineKind), staged)
+		return ok && link.JSM == parent && link.Item == key && link.Called == called && link.RunID == a.RunID
+	}
+	// A previous verification cannot authorize a later, incomplete handoff.
+	return receipt(a.Item, true) && (a.Item == root+"activate" || receipt(root+"verify-handoff", false))
 }
 
 // A schedule name or a staging receipt alone does not establish that the

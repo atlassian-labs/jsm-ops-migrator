@@ -594,7 +594,7 @@ func (e *Engine) mappings(ctx context.Context) (Mappings, error) {
 	// making its object again, so one whose run the table does not have is
 	// still a link, with no read known.
 	rows, err := e.Store.DB().QueryContext(ctx,
-		`SELECT m.pagerduty_type, m.pagerduty_id, m.jsm_type, m.jsm_id, m.item_key, c.item_key IS NOT NULL,
+		`SELECT m.pagerduty_type, m.pagerduty_id, m.jsm_type, m.jsm_id, m.run_id, m.item_key, c.item_key IS NOT NULL,
 			COALESCE(r.jsm_read, 0)
 		FROM mappings m LEFT JOIN (
 			SELECT DISTINCT item_key, jsm_type, jsm_id FROM journal WHERE state = ? AND attempt > 0
@@ -607,12 +607,33 @@ func (e *Engine) mappings(ctx context.Context) (Mappings, error) {
 	m := Mappings{byPD: map[mappingKey]Mapping{}}
 	for rows.Next() {
 		var l Mapping
-		if err := rows.Scan(&l.PagerDuty.Type, &l.PagerDuty.ID, &l.JSM.Type, &l.JSM.ID, &l.Item, &l.Called, &l.NewerThanJSMRead); err != nil {
+		if err := rows.Scan(&l.PagerDuty.Type, &l.PagerDuty.ID, &l.JSM.Type, &l.JSM.ID, &l.RunID, &l.Item, &l.Called, &l.NewerThanJSMRead); err != nil {
 			return Mappings{}, err
 		}
 		m.byPD[mappingKey{l.PagerDuty.Type, l.PagerDuty.ID, l.JSM.Type}] = l
 	}
-	return m, rows.Err()
+	if err := rows.Err(); err != nil {
+		return Mappings{}, err
+	}
+	// A mapping only describes successes. A newer attempt can supersede
+	// one without producing a link, including after a partial update.
+	attempts, err := e.Store.DB().QueryContext(ctx, `SELECT j.item_key, j.run_id, r.plan_version, r.jsm_read,
+			j.state, COALESCE(j.jsm_type, ''), COALESCE(j.jsm_id, '')
+		FROM journal j JOIN runs r ON r.id = j.run_id
+		WHERE j.attempt > 0 ORDER BY r.plan_version, j.seq`)
+	if err != nil {
+		return Mappings{}, err
+	}
+	defer func() { _ = attempts.Close() }()
+	m.attempts = make(map[string]Attempt)
+	for attempts.Next() {
+		var a Attempt
+		if err := attempts.Scan(&a.Item, &a.RunID, &a.PlanVersion, &a.JSMRead, &a.State, &a.JSM.Type, &a.JSM.ID); err != nil {
+			return Mappings{}, err
+		}
+		m.attempts[a.Item] = a
+	}
+	return m, attempts.Err()
 }
 
 // leftBesideObjects are the keys of the creates that ended by the operator's

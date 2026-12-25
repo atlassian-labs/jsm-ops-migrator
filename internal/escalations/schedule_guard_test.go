@@ -31,7 +31,7 @@ func timelineItem(t *testing.T, id, owner, model string, rotations map[string]an
 	data, err := json.Marshal(map[string]any{
 		"Active": true, "Name": "On call", "Zone": "Etc/UTC", "Source": id, "Model": model, "OwnerKey": owner,
 		"Window":   map[string]string{"Start": "2027-01-01T00:00:00Z", "End": "2028-01-01T00:00:00Z"},
-		"Timeline": map[string]any{"Version": 5, "Rotations": rotations, "Until": "2028-01-01T00:00:00Z", "Coverage": spans},
+		"Timeline": map[string]any{"Version": 6, "Rotations": rotations, "Until": "2028-01-01T00:00:00Z", "Coverage": spans},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -266,6 +266,41 @@ func TestScheduleTargetsIgnoreUnsupportedLevels(t *testing.T) {
 	p := w.plan()
 	if got := p.text("P2", "target_not_migrated"); !strings.Contains(got, "unsupported assignment strategy") || strings.Contains(got, "activate") {
 		t.Fatal(got)
+	}
+}
+
+type activationHistory struct {
+	*checkedSchedule
+	mode   string
+	active bool
+}
+
+func (s *activationHistory) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
+	p, err := s.checkedSchedule.Plan(ctx, in)
+	if err != nil {
+		return p, err
+	}
+	s.active = schedules.HasActivation(in.Mappings, "1")
+	child := &p.Items[1]
+	child.Key, child.Action = "schedules/1/"+s.mode, review.Update
+	child.PagerDuty = &review.Ref{Type: "schedule_timeline", ID: "1/" + s.mode}
+	return p, nil
+}
+
+func TestNewEnableInvalidatesOldActivation(t *testing.T) {
+	w := newWorld(t)
+	w.known("U1")
+	s := &activationHistory{checkedSchedule: stubSchedule(t), mode: "activate"}
+	e := w.engine(w.users, s)
+	applyWith(t, e)
+	s.mode = "enable"
+	applyWith(t, e)
+	if !s.active {
+		t.Fatal("missing initial activation")
+	}
+	planWith(t, e)
+	if s.active {
+		t.Fatal("an older activation authorized a handoff without verification")
 	}
 }
 
