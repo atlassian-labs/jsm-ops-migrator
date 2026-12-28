@@ -53,7 +53,7 @@ jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owner
 - An enabled schedule whose activation did not finish gets the recheck that `--schedules verify` proposes after fresh reads of both sides. It changes nothing in JSM.
 - A schedule that needs a decision, such as an owner or a widening, or that cannot be converted, is left for manual review with the reason. The other schedules advance independently.
 
-An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Without a user provisioning policy, `auto` only previews schedules, and the plan is saved as a review. Planning the same state again creates no new version and no duplicate objects.
+An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Without a user provisioning policy, `auto` only previews schedules, and the plan is saved as a review. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. A plan made from a fresh read of PagerDuty is a new version that needs its own review, even when nothing changed on either side, because each schedule's reviewed window starts at the time of that read.
 
 To enable a verified schedule, follow [Verify and activate staged schedules](#verify-and-activate-staged-schedules). Keep routing on PagerDuty until the enabled schedule passes its live verification. Policies that use it are proposed by a fresh plan afterwards.
 
