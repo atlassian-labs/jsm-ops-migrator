@@ -58,7 +58,7 @@ An automatic plan enables no schedule by itself. Each schedule item ends with a 
 Schedule discovery stays read-only in two cases:
 
 - Without a user provisioning policy, the plan only previews schedules and says so. Choose the policy, in the review's plan form or with `--user-provisioning`, and plan again to stage them.
-- With `--schedules review`, or `schedules: review` in `config.yaml`, the plan previews schedules whatever else it migrates.
+- With `--schedules review`, or `schedules: review` in `config.yaml`, the plan previews schedules whatever else it migrates. A blank `schedules:` in `config.yaml` is refused, because it reads like a missing one, which is `auto`: write `review` or remove the line.
 
 A plan made by an earlier version of the tool, before schedules advanced by default, stays a preview when you repeat it from its review. Run `plan` itself to use the default. The explicit modes `stage`, `verify` and `activate` below keep their scope: each does its one pass for every eligible schedule.
 

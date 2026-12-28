@@ -254,6 +254,15 @@ func LoadConfigFile(ws *store.Workspace) (Config, error) {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("%s: %w", ws.ConfigPath(), err)
 	}
+	// A blank mode decodes like a missing one, which now means auto: a file
+	// that asks for no schedule mode would have its schedules staged. Only
+	// the operator knows which of the two was meant.
+	var given map[string]any
+	if err := yaml.Unmarshal(data, &given); err == nil {
+		if mode, ok := given["schedules"]; ok && (mode == nil || mode == "") {
+			return Config{}, fmt.Errorf("%s: schedules is blank: write \"schedules: review\" to only preview schedules, or remove the line for the default, auto", ws.ConfigPath())
+		}
+	}
 	if c.CloudID == "" {
 		c.Site = ""
 	}

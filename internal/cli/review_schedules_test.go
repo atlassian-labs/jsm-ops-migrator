@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,6 +81,47 @@ func TestSchedulesAdvanceByDefault(t *testing.T) {
 		if got := session.scheduleChoices(); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s repeats as %+v", tc.name, got)
 		}
+	}
+}
+
+// A blank mode in config.yaml reads like a missing one, which is auto and
+// stages schedules. So the file must say which it means, while the blank
+// flag, which a repeated old plan passes, stays a preview.
+func TestABlankScheduleModeInTheFileIsRefused(t *testing.T) {
+	withoutSettingsAround(t)
+	t.Setenv(envPrefix+"_SCHEDULES", "")
+	s := loggedIn(t, &teamStep{})
+	ws, err := store.OpenWorkspace(s.dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(ws.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := func(line string, args ...string) result {
+		t.Helper()
+		if err := os.WriteFile(ws.ConfigPath(), append(slices.Clone(saved), "user_provisioning: scim\n"+line...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return s.run(append([]string{"plan", "--jsm-plan", "premium"}, args...)...)
+	}
+	for _, tc := range []struct{ line, want string }{
+		{"", "auto"},
+		{"schedules: review\n", "review"},
+		{"schedules: auto\n", "auto"},
+	} {
+		if r := plan(tc.line); r.code != ExitOK || s.env.Config.Schedules != tc.want {
+			t.Fatalf("%q in the file: exit %d, mode %q\n%s", tc.line, r.code, s.env.Config.Schedules, r.stderr)
+		}
+	}
+	for _, blank := range []string{"schedules: \"\"\n", "schedules:\n", "schedules: ''\n"} {
+		if r := plan(blank); r.code == ExitOK || !strings.Contains(r.stderr, "schedules is blank") || !strings.Contains(r.stderr, "schedules: review") {
+			t.Fatalf("%q in the file: exit %d, %s", blank, r.code, r.stderr)
+		}
+	}
+	if r := plan("", "--schedules="); r.code != ExitOK || s.env.Config.Schedules != "" {
+		t.Fatalf("the blank flag: exit %d, mode %q\n%s", r.code, s.env.Config.Schedules, r.stderr)
 	}
 }
 
