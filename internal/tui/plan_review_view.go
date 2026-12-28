@@ -144,13 +144,19 @@ func (m planModel) sectionKeys() string {
 	return fmt.Sprintf("1-%d section", len(m.sections()))
 }
 
+// frameHead is what every screen of the review starts with: the title, its
+// rule, the tabs and a free line.
+func (m planModel) frameHead(width int) []string {
+	head := strings.Split(strings.TrimSuffix(titled(m.theme, m.plan.Title, "", width), "\n"), "\n")
+	return append(head, m.tabs(width), "")
+}
+
 // framed is a section's lines as a screen: under the title and the
 // sections, and above the notice and the keys. pin is the line of lines
 // the cursor is on, or -1.
 func (m planModel) framed(lines []string, pin int, notice, keys string) frame {
 	width, _ := m.size()
-	head := strings.Split(strings.TrimSuffix(titled(m.theme, m.plan.Title, "", width), "\n"), "\n")
-	head = append(head, m.tabs(width), "")
+	head := m.frameHead(width)
 	if pin >= 0 {
 		pin += len(head)
 	}

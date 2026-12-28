@@ -206,6 +206,11 @@ func (s Step) readOverrideEnds(ctx context.Context, scheduleID string) (map[stri
 
 func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	plan := run.Planned{SchedulePreviews: []review.SchedulePreview{}}
+	// A list of schedules to enable is a narrower request than the mode
+	// that enables every matching one, which would not honour it.
+	if len(s.Enable) != 0 && s.Cutover == "activate" {
+		return plan, errors.New("schedules to enable were named in a plan that activates every matching schedule")
+	}
 	sources, targets := map[string]inventory{}, map[string]inventory{}
 	for _, snap := range []*discover.Snapshot{in.PagerDuty, in.JSM} {
 		rows, err := snap.List(ctx, s.Name(), "schedule")

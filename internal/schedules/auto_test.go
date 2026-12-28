@@ -276,6 +276,20 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 	if v := plan().Version; enables(v) || !slices.ContainsFunc(v.Plan.Messages, func(m messages.Message) bool { return m.Code == "unused_schedule_activation" }) {
 		t.Fatalf("a stage plan took the choice: %+v", v.Plan.Messages)
 	}
+	// Beside the mode that enables every matching schedule the choice is
+	// refused: S2 is named and not ready, and S, not named, would be enabled.
+	step.Cutover, step.Enable = "activate", map[string]bool{"S2": true}
+	pd, err := engine.Read(ctx, review.PagerDuty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsm, err := engine.Read(ctx, review.JSM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := engine.Plan(ctx, pd, jsm); err == nil {
+		t.Fatalf("a narrower choice was planned as a bulk activation: %+v", got.Version.Plan.Items)
+	}
 
 	for _, r := range site.Requests()[writes:] {
 		if r.Method != "GET" {

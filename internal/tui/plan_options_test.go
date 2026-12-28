@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -342,5 +343,46 @@ func TestTheFormOffersStagedSchedulesToEnable(t *testing.T) {
 		!strings.Contains(out.String(), "Schedule Support (PS1). Destination: JSM schedule J1. Ongoing override.") ||
 		!strings.Contains(out.String(), "Enable it if its live timelines match PagerDuty.") {
 		t.Errorf("by number, chosen: %+v, %v\n%s", got, err, out.String())
+	}
+}
+
+// A terminal with fewer lines than schedules still shows the one under the
+// cursor and what enabling it touches: that is what space decides on.
+func TestTheEnableListFollowsTheCursor(t *testing.T) {
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "non-scim"}
+	for i := 1; i <= 30; i++ {
+		r.Enables = append(r.Enables, ScheduleEnable{ID: fmt.Sprintf("PS%d", i), Name: fmt.Sprintf("Team %d", i),
+			Details: []string{fmt.Sprintf("Destination: JSM schedule J%d.", i), "Owner from teams/T."}})
+	}
+	shows := func(m planModel, id int, marks ...string) {
+		t.Helper()
+		got := planScreen(m)
+		want := []string{fmt.Sprintf("Team %d (PS%d) ›\n", id, id), fmt.Sprintf("\nDestination: JSM schedule J%d.\nOwner from teams/T.\n", id), "space choose"}
+		for _, w := range append(want, marks...) {
+			if !strings.Contains(got, w) {
+				t.Fatalf("schedule %d of 30 lacks %q:\n%s", id, w, got)
+			}
+		}
+		if n := strings.Count(got, "\n") + 1; n > 23 {
+			t.Fatalf("schedule %d of 30 takes %d lines of 23", id, n)
+		}
+	}
+	on, _ := planning(t, planSized(r, 80, 24), "r↓↓↓↓↓")
+	shows(on, 1, "  ↓ ")
+	if strings.Contains(planScreen(on), "  ↑ ") {
+		t.Fatalf("the first schedule has some above it:\n%s", planScreen(on))
+	}
+	// Left from the first wraps to the last, which space then chooses.
+	last, _ := planning(t, on, "← ")
+	shows(last, 30, "‹ [x] Team 30 (PS30) ›", "  ↑ ")
+	if last.options.Enable != "PS30" || strings.Contains(planScreen(last), "  ↓ ") {
+		t.Fatalf("the last schedule: %q\n%s", last.options.Enable, planScreen(last))
+	}
+	middle, _ := planning(t, on, "→→→→→→→→→→→→→→")
+	shows(middle, 15, "  ↑ ", "  ↓ ")
+	// A terminal with room for all of them counts none.
+	if all, _ := planning(t, planSized(r, 80, 60), "r↓↓↓↓↓"); strings.Contains(planScreen(all), " more") || !strings.Contains(planScreen(all), "Team 30 (PS30)") {
+		t.Fatalf("a tall terminal:\n%s", planScreen(all))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	engine "github.com/atlassian-labs/jsm-ops-migrator/internal/run"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/tui"
 )
 
@@ -156,5 +158,59 @@ func TestEnableChoiceHoldsForOnePlan(t *testing.T) {
 	}
 	if choose(""); len(shown) == 0 || shown[0].Enables != nil {
 		t.Fatalf("a verify plan offers %+v", shown)
+	}
+}
+
+// The choice is a flag of plan alone. Given to the menu or to a review it
+// would go with every plan they start, the second as well as the first.
+func TestOnlyPlanTakesTheEnableChoice(t *testing.T) {
+	withoutSettingsAround(t)
+	s := loggedIn(t, &teamStep{})
+	s.steps = append(s.steps, stagedSchedule{})
+	s.terminal = true
+	for _, args := range [][]string{
+		{"--activate-schedules", "S1"},
+		{"review", "--activate-schedules", "S1"},
+		{"apply", "--activate-schedules", "S1"},
+	} {
+		if r := s.run(args...); r.code == ExitOK || !strings.Contains(r.stderr, "unknown flag: --activate-schedules") {
+			t.Fatalf("%v: exit %d, %s", args, r.code, r.stderr)
+		}
+	}
+}
+
+// The activate mode enables every schedule that matches, so a list beside
+// it is refused wherever the mode comes from: honoured, it would enable
+// schedules the operator did not name.
+func TestEnableChoiceIsRefusedWithBulkActivation(t *testing.T) {
+	withoutSettingsAround(t)
+	s := loggedIn(t, &teamStep{})
+	s.steps = append(s.steps, stagedSchedule{})
+	refused := func(from string, args ...string) {
+		t.Helper()
+		args = append([]string{"plan", "--jsm-plan", "premium", "--user-provisioning", "non-scim", "--activate-schedules", "S1"}, args...)
+		if r := s.run(args...); r.code == ExitOK || !strings.Contains(r.stderr, "enables every matching schedule") {
+			t.Fatalf("activate from %s: exit %d, %s", from, r.code, r.stderr)
+		}
+	}
+	refused("the flag", "--schedules", "activate")
+	t.Setenv(envPrefix+"_SCHEDULES", "activate")
+	refused("the environment")
+	t.Setenv(envPrefix+"_SCHEDULES", "")
+	ws, err := store.OpenWorkspace(s.dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(ws.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ws.ConfigPath(), append(saved, "schedules: activate\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("config.yaml")
+	// The mode that takes the choice still does, over the saved one.
+	if r := s.run("plan", "--jsm-plan", "premium", "--user-provisioning", "non-scim", "--schedules", "auto", "--activate-schedules", "S1"); r.code != ExitOK || s.env.Config.ActivateSchedules != "S1" {
+		t.Fatalf("auto over a saved activate: exit %d, %+v\n%s", r.code, s.env.Config, r.stderr)
 	}
 }

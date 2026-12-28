@@ -69,7 +69,8 @@ jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owner
 - The choice makes a new plan version with its own hash, which you review, confirm and apply like any other. Apply never adds an enable to a plan that was made without it.
 - For a chosen schedule, apply runs the same live check and handoff as `--schedules activate`: it enables the schedule only if both timelines match PagerDuty, writes any ongoing overrides, and verifies the result. The other schedules are only verified.
 - A chosen schedule that is not fully staged is not enabled. The plan warns with `schedule_not_enabled` and names its next step.
-- The choice holds for that one plan. It is not saved, a plan repeated from the review starts with nothing chosen, and `--activate-schedules` is refused in `config.yaml` and in the environment.
+- The choice holds for that one plan. It is not saved, a plan repeated from the review starts with nothing chosen, and `--activate-schedules` is refused in `config.yaml` and in the environment. It is a flag of `plan` alone, so the menu cannot pass it to each plan it starts.
+- The choice is refused where the schedule mode is `activate`, whether from a flag, the environment or `config.yaml`: that mode enables every matching schedule, not only the ones you name.
 
 Keep routing on PagerDuty until the enabled schedule passes its live verification. Policies that use it are proposed by a fresh plan afterwards.
 
