@@ -322,6 +322,12 @@ func TestTheFormOffersStagedSchedulesToEnable(t *testing.T) {
 	if none, _ := planning(t, second, " "); none.options.Enable != "" {
 		t.Errorf("taken back: %q", none.options.Enable)
 	}
+	// Another kind of plan holds no schedules: the choice goes with the
+	// switch, and the field with it.
+	other, _ := planning(t, second, "↑→↓")
+	if got := planScreen(other); other.options.Kind != KindContacts || other.options.Enable != "" || other.field != contactsField || strings.Contains(got, "Schedules to enable") {
+		t.Errorf("switched to contacts: %+v, field %d\n%s", other.options, other.field, got)
+	}
 	away, _ := planning(t, second, "↑")
 	if got := planScreen(away); !strings.Contains(got, "\n  Schedules to enable      PS2\n") {
 		t.Errorf("away from the field:\n%s", got)
