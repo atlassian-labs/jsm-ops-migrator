@@ -228,6 +228,12 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 	if again := plan(); !again.Unchanged || again.Version.Hash != second.Hash {
 		t.Fatalf("replanning unchanged state made another plan: %+v", again.Version.Plan.Items)
 	}
+	// The reviewed window opens at the read, so a read at a later time is
+	// another plan with a review of its own, even with both sides as they were.
+	now = now.Add(time.Second)
+	if moved := plan(); moved.Unchanged || moved.Version.Version != second.Version+1 {
+		t.Fatalf("a later read kept the reviewed window: unchanged=%v, v%d after v%d", moved.Unchanged, moved.Version.Version, second.Version)
+	}
 	// What the operator decides by is on the comparison item.
 	facts := strings.Join(check.Details, " ")
 	for _, want := range []string{"Destination: JSM schedule J.", "Owner from teams/T.", "escalation policies that wait for this schedule: P", "--activate-schedules S"} {
