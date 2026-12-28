@@ -464,9 +464,9 @@ func (p *planner) rules(pol policy, c *choice) spread {
 	if len(left) > 0 {
 		next := byHand
 		if len(unavailable)+len(rechecks)+len(blocked) > 0 {
-			next = "Resolve the listed schedule items and run a fresh plan with --schedules activate. Resolve any other missing targets or create the escalation by hand."
+			next = "Resolve the listed schedule items and run a fresh plan in the default schedule mode or with --schedules activate. Resolve any other missing targets or create the escalation by hand."
 			if len(unavailable) > 0 {
-				next = "Activate only schedules that are still disabled. " + next
+				next = "Enable only schedules that are still disabled: choose them in the review's plan form or plan with --activate-schedules, then apply. " + next
 			}
 			if len(rechecks) > 0 {
 				next = "Keep routing on PagerDuty until the listed read-only rechecks pass. " + next

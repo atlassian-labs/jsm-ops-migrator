@@ -215,12 +215,16 @@ func TestStageConcurrentShiftsThroughJournal(t *testing.T) {
 		{"missing state", 200, map[string]any{"id": "S1"}, review.Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) { stageConcurrentShifts(t, tc.name, tc.status, tc.body, tc.state) })
+		// The default mode reaches the same enable of the concurrent lanes
+		// by the operator's choice, and settles each outcome the same way.
+		t.Run("auto "+tc.name, func(t *testing.T) { stageConcurrentShifts(t, "auto "+tc.name, tc.status, tc.body, tc.state) })
 	}
 }
 
 func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want review.EntryState) {
 	t.Helper()
 	ctx := t.Context()
+	mode, auto := strings.CutPrefix(mode, "auto ")
 	src, site := pdfake.New(t, "test-key"), newSite(t)
 	src.List("/schedules", "schedules", nil)
 	src.List("/v3/schedules", "schedules", []any{reference{"P1"}})
@@ -275,7 +279,11 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 			t.Fatalf("missing %q in %s", want, lines)
 		}
 	}
-	s.Stage = true
+	if auto {
+		s.Auto, s.UsersVerified = true, true
+	} else {
+		s.Stage = true
+	}
 	planned, err := engine.Plan(ctx, pd, jsm)
 	if err != nil {
 		t.Fatal(err)
@@ -365,6 +373,19 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 		r := raw.(rotationBody)
 		site.Answer("GET", rotations+"/"+r.ID, 200, r)
 	}
+	timelines := func() {
+		start := at("2027-01-01T00:00:00Z")
+		for i, n := range []int{6, 6, 1} {
+			end := start.AddDate(0, n, 0)
+			var periods []map[string]any
+			if i == 0 {
+				periods = []map[string]any{{"startDate": "2027-01-06T09:00:00Z", "endDate": "2027-01-06T17:00:00Z", "type": "base", "responder": responder{"user", "account-B"}}}
+			}
+			layer := map[string]any{"rotations": []any{map[string]any{"id": "J1", "periods": periods}, reference{"J2"}, reference{"J3"}}}
+			site.Fail("GET", path+"/S1/timeline", jsmfake.Fault{Status: 200, Body: map[string]any{"startDate": start, "endDate": end, "baseTimeline": layer, "finalTimeline": layer}})
+			start = end
+		}
+	}
 	refresh := func() *run.PlanVersion { return refreshShiftPlan(t, engine) }
 	v = refresh()
 	finished := map[string]time.Time{}
@@ -389,32 +410,27 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 	if _, err := engine.SaveMappingApproval(ctx, v, "admin", decisions); err != nil {
 		t.Fatal(err)
 	}
+	if auto {
+		// This pass already compares the staged lanes with PagerDuty.
+		timelines()
+	}
 	result, err = engine.Apply(ctx, v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
 	if err != nil || result.Record.Counts().Done != len(v.Plan.Items) {
 		t.Fatalf("verify ended rotations: %v %+v", err, result.Record)
 	}
 	// Exercise cutover through the same plan approval and run journal as staging.
-	s.Cutover = "activate"
-	s.Stage = false
+	if auto {
+		s.Enable = map[string]bool{"P1": true}
+	} else {
+		s.Cutover = "activate"
+		s.Stage = false
+	}
 	v = refresh()
 	if !slices.ContainsFunc(v.Plan.Items, func(it review.Item) bool { return it.Key == "schedules/P1/activate" && it.Action == review.Update }) {
 		t.Fatalf("missing activation: %+v", v.Plan.Items)
 	}
 	if _, err := engine.SaveMappingApproval(ctx, v, "admin", decisions); err != nil {
 		t.Fatal(err)
-	}
-	timelines := func() {
-		start := at("2027-01-01T00:00:00Z")
-		for i, n := range []int{6, 6, 1} {
-			end := start.AddDate(0, n, 0)
-			var periods []map[string]any
-			if i == 0 {
-				periods = []map[string]any{{"startDate": "2027-01-06T09:00:00Z", "endDate": "2027-01-06T17:00:00Z", "type": "base", "responder": responder{"user", "account-B"}}}
-			}
-			layer := map[string]any{"rotations": []any{map[string]any{"id": "J1", "periods": periods}, reference{"J2"}, reference{"J3"}}}
-			site.Fail("GET", path+"/S1/timeline", jsmfake.Fault{Status: 200, Body: map[string]any{"startDate": start, "endDate": end, "baseTimeline": layer, "finalTimeline": layer}})
-			start = end
-		}
 	}
 	timelines()
 	var wantRequestID string
@@ -453,6 +469,8 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The choice was consent to that one plan.
+	s.Enable = nil
 	index := slices.IndexFunc(result.Record.Entries, func(e review.Entry) bool { return e.Key == "schedules/P1/activate" })
 	if index < 0 {
 		t.Fatal("missing activation in run record")
@@ -472,12 +490,14 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 		switch mode {
 		case "enabled with drift":
 			requireFreshReads(t, planReadingOnly(t, engine, review.JSM), "P1")
-			s.Stage, s.Cutover = true, ""
-			stagePlan := refresh()
-			if item := stagePlan.Plan.Items[4]; item.Action != review.Skip || !strings.Contains(item.Summary, "--schedules verify") {
-				t.Fatalf("missing recheck guidance during staging: %s", item.Summary)
+			if !auto {
+				s.Stage, s.Cutover = true, ""
+				stagePlan := refresh()
+				if item := stagePlan.Plan.Items[4]; item.Action != review.Skip || !strings.Contains(item.Summary, "--schedules verify") {
+					t.Fatalf("missing recheck guidance during staging: %s", item.Summary)
+				}
+				s.Stage, s.Cutover = false, "activate"
 			}
-			s.Stage, s.Cutover = false, "activate"
 		case "observed before resume":
 			requireFreshReads(t, planReadingOnly(t, engine, review.PagerDuty), "P1")
 		}
@@ -506,6 +526,9 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 			// of the earlier attempt, even under the same wall clock.
 			*parent.Enabled = false
 			site.List("GET", path, "values", []any{parent})
+			if auto {
+				s.Enable = map[string]bool{"P1": true}
+			}
 			retry := refresh()
 			if _, err := engine.SaveMappingApproval(ctx, retry, "admin", decisions); err != nil {
 				t.Fatal(err)
@@ -716,6 +739,10 @@ func stageConcurrentShifts(t *testing.T, mode string, status int, ack any, want 
 		if req.Method != "GET" {
 			t.Fatalf("active schedule changed: %v", req)
 		}
+	}
+	if auto {
+		// What follows is how the explicit passes read an enabled schedule.
+		return
 	}
 	s.Cutover = "verify"
 	if cut := refresh(); cut.Plan.Items[4].Action != review.Skip || !strings.Contains(strings.Join(cut.Plan.Items[4].Details, " "), "before activation") {

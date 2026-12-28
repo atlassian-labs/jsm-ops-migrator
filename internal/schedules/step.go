@@ -240,7 +240,7 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 						if s.writes() && s.Widen[row.ID] {
 							lines = append(lines, "Widening the listed windows is selected for this plan.")
 						} else if !s.writes() {
-							lines = append(lines, "To select the displayed widening, use --schedules stage --widen-schedule-windows "+row.ID+".")
+							lines = append(lines, "To select the displayed widening, plan with a user provisioning policy and without --schedules review, adding --widen-schedule-windows "+row.ID+".")
 						} else {
 							lines = append(lines, widenChoice(row.ID))
 						}
@@ -264,11 +264,11 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	}
 	if len(s.Enable) != 0 && !s.advances() {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_activation",
-			Text: "The --activate-schedules setting applies only to a plan made with --schedules auto and a user provisioning policy. This plan enables no schedule because of it."})
+			Text: "The --activate-schedules setting applies only to a plan made in the default schedule mode, auto, with a user provisioning policy. This plan enables no schedule because of it."})
 	}
-	if s.Auto && !s.UsersVerified {
+	if s.Auto && !s.UsersVerified && len(sources) > 0 {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Information, Code: "schedules_auto_needs_provisioning",
-			Text: "Automatic schedule progression needs verified users. Schedules are previewed only. Choose --user-provisioning and plan again to stage them."})
+			Text: "Schedules are previewed only: staging them needs verified users. Choose --user-provisioning and plan again to stage them."})
 	}
 	if s.writes() {
 		if (s.Cutover == "activate" || s.advances()) && s.PolicyTargets != nil {
@@ -283,11 +283,11 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 		}
 	} else if len(s.Owners) != 0 {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_owners",
-			Text: "The --schedule-owners setting has no effect in review mode. Use --schedules stage to apply these choices."})
+			Text: "The --schedule-owners setting has no effect in a plan that only previews schedules. Plan with a user provisioning policy and without --schedules review to apply these choices."})
 	}
 	if !s.writes() && len(s.Widen) != 0 {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_widening",
-			Text: "The --widen-schedule-windows setting has no effect in review mode. Use --schedules stage to apply these choices."})
+			Text: "The --widen-schedule-windows setting has no effect in a plan that only previews schedules. Plan with a user provisioning policy and without --schedules review to apply these choices."})
 	}
 	unavailable, err := in.PagerDuty.List(ctx, s.Name(), "unavailable")
 	if err != nil {

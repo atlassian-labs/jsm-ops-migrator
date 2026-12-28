@@ -67,16 +67,6 @@ type Config struct {
 	CreateServices  string `mapstructure:"create_services" yaml:"create_services,omitempty"`
 }
 
-// ScheduleMode is the mode a plan runs and records. Automatic progression
-// stages nothing without verified users, so such a plan is a review: a plan
-// repeated from it must stay read-only whatever the workspace says by then.
-func (c Config) ScheduleMode() string {
-	if c.Schedules == "auto" && c.UserProvisioning == "" {
-		return "review"
-	}
-	return c.Schedules
-}
-
 const activateSchedulesKey = "activate_schedules"
 
 type configKey struct{ key, flag, usage string }
@@ -87,9 +77,9 @@ var configKeys = []configKey{
 	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: users and teams are for review only)"},
 	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
 	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
-	{"schedules", "schedules", "review, auto to stage and then verify each schedule as far as it is ready, stage disabled, verify staged timelines, or activate matching schedules (default review)"},
+	{"schedules", "schedules", "auto to stage and then verify each schedule as far as it is ready, review to only preview, stage disabled, verify staged timelines, or activate matching schedules (default: auto, which only previews without a user provisioning policy)"},
 	{"widen_schedule_windows", "widen-schedule-windows", "comma-separated PagerDuty schedule IDs whose listed same-hour windows may widen to the full hour"},
-	{activateSchedulesKey, "activate-schedules", "with --schedules auto: comma-separated PagerDuty schedule IDs to enable in this plan if their live timelines match (a flag only; never saved)"},
+	{activateSchedulesKey, "activate-schedules", "in the default schedule mode: comma-separated PagerDuty schedule IDs to enable in this plan if their live timelines match (a flag only; never saved)"},
 	{"schedule_owners", "schedule-owners", "comma-separated SCHEDULE=TEAM pairs of PagerDuty IDs for shared or teamless schedules"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
 	{"cloud_id", "cloud-id", "cloudId of the site (overrides the workspace config)"},
@@ -153,7 +143,13 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	switch c.Schedules {
 	case "", "review", "auto", "stage", "verify", "activate":
 	default:
-		return Config{}, errors.New("schedules must be review, auto, stage, verify or activate")
+		return Config{}, errors.New("schedules must be auto, review, stage, verify or activate")
+	}
+	// Only a setting nobody gave is the default. A blank one is what a plan
+	// made before schedules advanced on their own recorded, and a plan
+	// repeated from it passes that on as a flag: it stays a review.
+	if !v.IsSet("schedules") {
+		c.Schedules = "auto"
 	}
 	// The environment and config.yaml outlive the plan the operator
 	// reviewed, and would enable the same schedules in every later one.

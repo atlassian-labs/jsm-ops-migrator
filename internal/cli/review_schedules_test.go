@@ -30,30 +30,54 @@ func TestRepeatScheduleChoices(t *testing.T) {
 	}
 }
 
-// A plan records the mode it ran, so automatic progression that could
-// stage nothing repeats as the review it was.
-func TestAutoScheduleModeIsRecordedAsItRan(t *testing.T) {
-	for _, tc := range []struct{ mode, provisioning, want string }{
-		{"auto", "", "review"}, {"auto", "non-scim", "auto"}, {"auto", "scim", "auto"},
-		{"", "scim", ""}, {"", "", ""}, {"stage", "", "stage"}, {"review", "scim", "review"},
-	} {
-		if got := (Config{Schedules: tc.mode, UserProvisioning: tc.provisioning}).ScheduleMode(); got != tc.want {
-			t.Errorf("%+v: %q", tc, got)
-		}
-	}
+// A plan nobody gave a schedule mode advances schedules, and so does its
+// repeat once the form chooses who grants access. A plan that was made
+// read-only, or before plans recorded a mode, repeats read-only.
+func TestSchedulesAdvanceByDefault(t *testing.T) {
 	withoutSettingsAround(t)
+	t.Setenv(envPrefix+"_SCHEDULES", "")
 	s := loggedIn(t, &teamStep{})
-	if r := s.run("plan", "--jsm-plan", "premium", "--user-provisioning", "non-scim", "--schedules", "auto"); r.code != ExitOK {
+	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitOK {
 		t.Fatal(r.stderr)
 	}
 	first := repeated(t, s)
-	if s.env.Config.Schedules != "auto" || !strings.Contains(first.OptionsNote, "It enables none") {
-		t.Fatalf("repeat: %+v %s", s.env.Config, first.OptionsNote)
+	if s.env.Config.Schedules != "auto" || first.OptionsNote != "" {
+		t.Fatalf("a preview does not repeat as the default: %+v %s", s.env.Config, first.OptionsNote)
 	}
-	repeated(t, s, "--user-provisioning=", "--schedules", "auto")
-	held := repeated(t, s)
-	if s.env.Config.Schedules != "review" || strings.Contains(held.OptionsNote, "stage eligible") {
-		t.Fatalf("a preview repeated as a staging plan: %+v %s", s.env.Config, held.OptionsNote)
+	for _, blank := range []string{"--schedules=", "--schedules=review"} {
+		if r := s.run("plan", "--jsm-plan", "premium", "--user-provisioning", "non-scim", blank); r.code != ExitOK {
+			t.Fatal(r.stderr)
+		}
+		want := strings.TrimPrefix(blank, "--schedules=")
+		if held := repeated(t, s); s.env.Config.Schedules != want || strings.Contains(held.OptionsNote, "stage eligible") {
+			t.Fatalf("%s repeated as %q: %s", blank, s.env.Config.Schedules, held.OptionsNote)
+		}
+	}
+	saved, err := LoadConfigFile(s.env.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Schedules = "review"
+	if err := SaveConfig(s.env.Workspace, saved); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.run("plan", "--jsm-plan", "premium"); r.code != ExitOK || s.env.Config.Schedules != "review" {
+		t.Fatalf("config.yaml ignored: %+v %s", s.env.Config, r.stderr)
+	}
+	for _, tc := range []struct {
+		name string
+		made *engine.PlanSettings
+		want *engine.ScheduleChoices
+	}{
+		{"no settings recorded", nil, &engine.ScheduleChoices{Mode: "review"}},
+		{"no mode recorded", &engine.PlanSettings{UserProvisioning: "scim"}, &engine.ScheduleChoices{Mode: "review"}},
+		{"blank mode", &engine.PlanSettings{Schedules: &engine.ScheduleChoices{Owners: "S1=T1"}}, &engine.ScheduleChoices{Owners: "S1=T1"}},
+		{"contact plan", &engine.PlanSettings{Kind: tui.KindContacts}, nil},
+	} {
+		session := reviewSession{env: &Env{Config: Config{Schedules: "auto"}}, v: &engine.PlanVersion{MadeWith: tc.made}}
+		if got := session.scheduleChoices(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s repeats as %+v", tc.name, got)
+		}
 	}
 }
 

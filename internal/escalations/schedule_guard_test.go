@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -448,5 +449,86 @@ func resumeWithSharedSchedule(t *testing.T) {
 	}
 	if writes != 1 {
 		t.Fatalf("sent %d creates", writes)
+	}
+}
+
+// Two policies that list one schedule, one beside a user, wait for the
+// same check, so apply reads the schedule once and then creates both. A
+// policy whose schedule was never enabled says how to enable it.
+func TestPoliciesShareOneScheduleCheck(t *testing.T) {
+	w := newWorld(t)
+	w.known("U1")
+	w.policies(
+		policyOf("P1", "Mixed", 0, rule(5, schedule("1"), user("U1"))),
+		policyOf("P2", "Schedule only", 0, rule(5, schedule("1"))),
+		policyOf("P3", "Waiting", 0, rule(5, schedule("9"))),
+	)
+	s := stubSchedule(t)
+	s.item = activeItem(t, "1", "", [2]string{"2027-01-01T00:00:00Z", "2028-01-01T00:00:00Z"})
+	e := w.engine(w.users, s)
+	v := versionWith(t, e)
+	for _, id := range []string{"P1", "P2"} {
+		if it := itemOf(t, v.Plan, id); it.Action != review.Create || !slices.Contains(it.DependsOn, s.item.Key) {
+			t.Fatalf("%s does not wait for the shared check: %+v", id, it)
+		}
+	}
+	waiting := planned{t: t, Planned: run.Planned{Items: v.Plan.Items, Messages: v.Plan.Messages}}
+	if got := waiting.text("P3", "target_not_migrated"); !strings.Contains(got, "--activate-schedules") || !strings.Contains(got, "default schedule mode") {
+		t.Fatal(got)
+	}
+	w.site.Answer("GET", w.site.OpsPath(activeSchedulePath), 200, scheduleMetadata(""))
+	w.site.Answer("POST", w.escalationsPath(""), 201, map[string]string{"id": "EP1"})
+	result, err := e.Apply(t.Context(), v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, Via: review.ViaFile, AccountID: "operator", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	creates := 0
+	for _, req := range w.site.Requests() {
+		if req.Method == "POST" {
+			creates++
+		}
+	}
+	if s.reads != 1 || creates != 2 || entryOf(t, result.Record, "P1").State != review.Done || entryOf(t, result.Record, "P2").State != review.Done {
+		t.Fatalf("checks=%d creates=%d %+v", s.reads, creates, result.Record.Entries)
+	}
+}
+
+// Two policies of one team that list the same schedule, one beside a user,
+// both go to that team and wait for the one check of the schedule.
+func TestPoliciesOfOneTeamShareOneScheduleCheck(t *testing.T) {
+	w := newWorld(t)
+	w.known("U1")
+	w.site.Answer("GET", w.site.OpsPath("/v1/teams"), 200, []any{map[string]any{"teamId": "team-1"}})
+	w.escalations("team-1")
+	owned := func(id, name string, targets ...map[string]any) map[string]any {
+		p := policyOf(id, name, 0, rule(5, targets...))
+		p["teams"] = []any{map[string]any{"id": "T1", "type": "team_reference"}}
+		return p
+	}
+	w.policies(owned("P1", "Mixed", schedule("1"), user("U1")), owned("P2", "Schedule only", schedule("1")))
+	s := stubSchedule(t)
+	s.item = activeItem(t, "1", "", [2]string{"2027-01-01T00:00:00Z", "2028-01-01T00:00:00Z"})
+	e := w.engine(w.users, linked{name: "teams", kind: "team", to: map[string]string{"T1": "team-1"}}, s)
+	// The first run records the team's link, which the next plan finds.
+	applyWith(t, e)
+	v := versionWith(t, e)
+	for _, id := range []string{"P1", "P2"} {
+		it := itemOf(t, v.Plan, id)
+		got, err := payloadOf(it)
+		if err != nil || it.Action != review.Create || got.Team != "team-1" || !slices.Contains(it.DependsOn, s.item.Key) {
+			t.Fatalf("%s: %s in %q after %v, %v", id, it.Action, got.Team, it.DependsOn, err)
+		}
+	}
+	w.site.Answer("GET", w.site.OpsPath(activeSchedulePath), 200, scheduleMetadata(""))
+	w.site.Answer("POST", w.escalationsPath("team-1"), 201, map[string]string{"id": "EP1"})
+	checks, before := s.reads, len(w.site.Requests())
+	result, err := e.Apply(t.Context(), v, review.Confirmation{PlanVersion: v.Version, PlanHash: v.Hash, Via: review.ViaFile, AccountID: "operator", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := w.writes(before)
+	if s.reads-checks != 1 || len(sent) != 2 || sent[0].Path != w.escalationsPath("team-1") || sent[1].Path != sent[0].Path ||
+		entryOf(t, result.Record, "P1").State != review.Done || entryOf(t, result.Record, "P2").State != review.Done {
+		t.Fatalf("checks=%d sent=%v %+v", s.reads-checks, sent, result.Record.Entries)
 	}
 }

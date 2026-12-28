@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -163,10 +164,40 @@ func healthyAPIs() httpx.Config {
 			"teamId": "uuid-platform", "description": "Staged by jsm-ops-migrator from PagerDuty schedule PS1"}
 		site.Answer(http.MethodPost, site.OpsPath("/v1/schedules"), http.StatusCreated, parent)
 		site.Answer(http.MethodGet, site.OpsPath("/v1/schedules/staged-primary"), http.StatusOK, parent)
-		site.Answer(http.MethodPost, site.OpsPath("/v1/schedules/staged-primary/rotations"), http.StatusCreated, map[string]any{
+		rotation := map[string]any{
 			"id": "rotation-primary", "name": "Rotation 1 (L1)", "type": "daily", "length": 1,
 			"startDate": "2000-01-01T00:00:00Z", "participants": []any{map[string]string{"type": "user", "id": "invited-user"}},
-		})
+		}
+		site.Answer(http.MethodPost, site.OpsPath("/v1/schedules/staged-primary/rotations"), http.StatusCreated, rotation)
+		// Each command is a process of its own, so what an earlier apply
+		// left on the site is said here: the schedule as staged, or as
+		// enabled by a later apply.
+		if state := os.Getenv("TEST_SCHEDULE_STATE"); state != "" {
+			parent["enabled"] = state == "enabled"
+			parent["rotations"] = []any{map[string]string{"id": "rotation-primary"}}
+			existingSchedules = append(existingSchedules, parent)
+			staged := site.OpsPath("/v1/schedules/staged-primary")
+			site.List(http.MethodGet, staged+"/rotations", "values", []any{rotation})
+			site.Answer(http.MethodGet, staged+"/rotations/rotation-primary", http.StatusOK, rotation)
+			site.List(http.MethodGet, staged+"/overrides", "values", nil)
+			site.AnswerWith(http.MethodPatch, staged, func(url.Values) (int, any) {
+				parent["enabled"] = true
+				return http.StatusOK, parent
+			})
+			// The one participant is on call throughout, as in PagerDuty.
+			site.AnswerWith(http.MethodGet, staged+"/timeline", func(q url.Values) (int, any) {
+				from, err := time.Parse(time.RFC3339, q.Get("date"))
+				months, convErr := strconv.Atoi(q.Get("interval"))
+				if err != nil || convErr != nil {
+					return http.StatusBadRequest, nil
+				}
+				until := from.AddDate(0, months, 0)
+				layer := map[string]any{"rotations": []any{map[string]any{"id": "rotation-primary", "periods": []any{map[string]any{
+					"startDate": from, "endDate": until, "type": "base", "responder": map[string]string{"type": "user", "id": "invited-user"},
+				}}}}}
+				return http.StatusOK, map[string]any{"startDate": from, "endDate": until, "baseTimeline": layer, "finalTimeline": layer}
+			})
+		}
 	}
 	account.List("/schedules", "schedules", schedules)
 	account.List("/v3/schedules", "schedules", nil)
@@ -201,6 +232,11 @@ func healthyAPIs() httpx.Config {
 		map[string]any{"accountId": "amb1", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}},
 		map[string]any{"accountId": "amb2", "email": "ambiguous@example.com", "accountStatus": "active", "membershipStatus": "active"},
 		map[string]any{"accountId": otherSiteID, "email": "other-site@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-2"}}},
+	}
+	if os.Getenv("TEST_SCHEDULE_STATE") != "" {
+		// The run that staged the schedule invited its participant, who
+		// has accepted since.
+		directory = append(directory, map[string]any{"accountId": "invited-user", "email": "missing@example.com", "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}})
 	}
 	for _, u := range everyRole() {
 		directory = append(directory, map[string]any{"accountId": u.account, "email": u.email, "accountStatus": "active", "membershipStatus": "active", "productAccess": []any{map[string]string{"id": "ari:cloud:jira-servicedesk::site/cloud-1"}}})
@@ -360,6 +396,14 @@ func TestScripts(t *testing.T) {
 	testscript.Run(t, testscript.Params{
 		Dir: "testdata/script",
 		Cmds: map[string]func(*testscript.TestScript, bool, []string){
+			// A plan's schedule window opens at the next whole second, and a
+			// script's apply can follow its plan within that second.
+			"next-second": func(ts *testscript.TestScript, neg bool, args []string) {
+				if neg || len(args) != 0 {
+					ts.Fatalf("usage: next-second")
+				}
+				time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+			},
 			"same-mapping-proposals": func(ts *testscript.TestScript, neg bool, args []string) {
 				if neg || len(args) != 2 {
 					ts.Fatalf("usage: same-mapping-proposals export1 export2")

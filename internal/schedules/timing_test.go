@@ -66,7 +66,7 @@ func TestWideningNeedsExplicitScheduleChoice(t *testing.T) {
 		unused = unused || msg.Code == "unused_schedule_widening"
 		unmatched = unmatched || msg.Code == "invalid_schedule_widening" && strings.Contains(msg.Text, "OTHER")
 	}
-	if !unused || !unmatched || !strings.Contains(strings.Join(pl.SchedulePreviews[0].Details, " "), "--schedules stage") {
+	if !unused || !unmatched || !strings.Contains(strings.Join(pl.SchedulePreviews[0].Details, " "), "--widen-schedule-windows S.") {
 		t.Fatal(pl)
 	}
 	s.Stage = true

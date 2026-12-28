@@ -21,14 +21,21 @@ import (
 // override. Exercise both plans through the journal, including the actual
 // request order and the live timeline after the handoff.
 func TestCheckoutOngoingOverride(t *testing.T) {
-	for _, mode := range []string{"success", "enabled despite rejection", "delayed start", "read interrupted", "historical split", "historical gap", "expired at enable", "missing final", "truncated detail", "stale list", "lost reply", "rejected enable", "uncertain enable", "rejected override", "unrelated drift"} {
+	modes := []string{"success", "enabled despite rejection", "delayed start", "read interrupted", "historical split", "historical gap", "expired at enable", "missing final", "truncated detail", "stale list", "lost reply", "rejected enable", "uncertain enable", "rejected override", "unrelated drift"}
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) { testCheckoutHandoff(t, mode) })
+	}
+	// The default mode sends the same reviewed items to apply, so every
+	// outcome of the enable must block, recover or pass as it does there.
+	for _, mode := range modes {
+		t.Run("auto "+mode, func(t *testing.T) { testCheckoutHandoff(t, "auto "+mode) })
 	}
 }
 
 func TestResumeExpiredOverride(t *testing.T) {
 	for _, mode := range []string{"resume at end", "resume after end", "resume with history gap", "resume with changed detail", "resume with conflicting list"} {
 		t.Run(mode, func(t *testing.T) { testCheckoutHandoff(t, mode) })
+		t.Run("auto "+mode, func(t *testing.T) { testCheckoutHandoff(t, "auto "+mode) })
 	}
 }
 
@@ -93,6 +100,9 @@ func TestOngoingWholeOverrideFollowsGeneratedExclusion(t *testing.T) {
 
 func testCheckoutHandoff(t *testing.T, mode string) {
 	ctx := t.Context()
+	// The default mode reaches the same handoff with no mode per pass: the
+	// operator's choice of the schedule is all that asks for the enable.
+	mode, auto := strings.CutPrefix(mode, "auto ")
 	expiredOnResume := strings.HasPrefix(mode, "resume ")
 	interruptRead := mode == "read interrupted" || expiredOnResume
 	now := at("2027-01-04T10:59:20Z")
@@ -117,6 +127,9 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 	path := site.OpsPath(schedulesPath)
 	target := path + "/J"
 	step := Step{PD: src.Client(), Ops: ops.New(site.Client(), "cloud"), Stage: true, now: clock}
+	if auto {
+		step.Stage, step.Auto, step.UsersVerified = false, true, true
+	}
 	engine := journalEngine(t, clock, verifiedUsers{}, mappedTeam{}, &step)
 	plan := func() *run.PlanVersion { return refreshShiftPlan(t, engine) }
 	apply := func(v *run.PlanVersion) review.Run {
@@ -258,7 +271,9 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 	if len(v.Plan.Items) != 8 || v.Plan.Items[7].Action != review.Skip || !strings.Contains(v.Plan.Items[7].Summary, stamp(start)) || !strings.Contains(v.Plan.Items[7].Summary, "Estimated JSM start after enable "+stamp(now)) {
 		t.Fatalf("missing source and estimated start: %v", v.Plan.Messages)
 	}
-	step.Stage, step.Cutover = false, "verify"
+	if !auto {
+		step.Stage, step.Cutover = false, "verify"
+	}
 	site.List("GET", path, "values", []any{parent})
 	if mode == "success" || mode == "missing final" {
 		verify := apply(plan())
@@ -267,7 +282,17 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 			t.Fatalf("read-only projection: %+v", row)
 		}
 	}
-	step.Cutover = "activate"
+	// An explicit plan names its pass. The default mode takes none: the
+	// recorded state chooses the recheck, and only the choice enables.
+	cutover := func(pass string) {
+		if !auto {
+			step.Cutover = pass
+		}
+	}
+	cutover("activate")
+	if auto {
+		step.Enable = map[string]bool{"S": true}
+	}
 	var cut *run.PlanVersion
 	if mode == "missing final" {
 		cut = planReadingOnly(t, engine, review.PagerDuty)
@@ -284,6 +309,8 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		t.Fatalf("unexpected handoff plan: %v", cut.Plan.Messages)
 	}
 	result := apply(cut)
+	// The choice was consent to that one plan.
+	step.Enable = nil
 	disabled := mode == "uncertain enable" || mode == "rejected enable"
 	if disabled {
 		resumed, err := engine.Resume(ctx)
@@ -369,9 +396,9 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		step.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) { return map[string]bool{"S": true}, nil }
 		site.List("GET", path, "values", []any{parent})
 		if mode == "missing final" {
-			step.Cutover = "verify"
+			cutover("verify")
 			requireFreshReads(t, planReadingOnly(t, engine, review.JSM), "S")
-			step.Cutover = "activate"
+			cutover("activate")
 		}
 		after := plan()
 		switch mode {
@@ -433,14 +460,14 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 			site.Answer("GET", ovs+"/cover", 200, made)
 		}
 		now = now.Add(3 * time.Second)
-		step.Cutover = "verify"
+		cutover("verify")
 		check := recoveryEntry(t, apply(recoveryPlan(t, plan(), "S")), "S")
 		if check.State != review.Done || check.Attempts != 0 || !slices.ContainsFunc(check.Messages, func(m messages.Message) bool {
 			return m.Code == "schedule_activation_recovered" && strings.Contains(m.Text, stamp(now))
 		}) {
 			t.Fatalf("repair not verified: %+v", check)
 		}
-		step.Cutover = "activate"
+		cutover("activate")
 		next := plan()
 		if !slices.ContainsFunc(next.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) {
 			t.Fatalf("fresh policy check unavailable: %v", next.Plan.Messages)
@@ -495,7 +522,8 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 			t.Fatalf("missing live evidence: %v", final)
 		}
 		// Policies still require a fresh live check in a separate plan.
-		step.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) { return map[string]bool{"S": true}, nil }
+		needed := map[string]bool{"S": true}
+		step.PolicyTargets = func(context.Context, run.PlanInput) (map[string]bool, error) { return needed, nil }
 		if mode == "success" {
 			requireFreshReads(t, planReadingOnly(t, engine, review.JSM), "S")
 		} else {
@@ -505,6 +533,30 @@ func testCheckoutHandoff(t *testing.T, mode string) {
 		after := plan()
 		if !slices.ContainsFunc(after.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) {
 			t.Fatalf("missing active check after handoff: %+v", after.Plan.Messages)
+		}
+		if auto {
+			// One read-only check serves every policy that lists the
+			// schedule, and none is planned once no policy needs it.
+			checks := 0
+			for _, it := range after.Plan.Items {
+				if it.Key == RecipientKey("S") {
+					checks++
+				}
+				if it.Action == review.Update || it.Action == review.Create {
+					t.Fatalf("a later default plan writes %s", it.Key)
+				}
+			}
+			if recheck := apply(after); checks != 1 || recheck.Counts().Done != len(after.Plan.Items) {
+				t.Fatalf("%d checks: %+v", checks, recheck.Entries)
+			}
+			needed = nil
+			idle := plan()
+			if slices.ContainsFunc(idle.Plan.Items, func(it review.Item) bool { return it.Key == RecipientKey("S") }) ||
+				!slices.ContainsFunc(idle.Plan.Items, func(it review.Item) bool {
+					return it.Key == "schedules/S" && it.Action == review.Skip && strings.Contains(it.Summary, "already active")
+				}) {
+				t.Fatalf("a check no policy needs: %+v", idle.Plan.Items)
+			}
 		}
 	}
 	if len(writes) != 4 || writes[2] != "PATCH "+target || writes[3] != "POST "+ovs {

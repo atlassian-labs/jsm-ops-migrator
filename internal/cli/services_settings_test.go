@@ -25,7 +25,7 @@ func TestTheServiceChoicesAreSettings(t *testing.T) {
 	if r := run(t, b, Options{}, "plan"); r.code != ExitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	if want := (Config{ServiceOwners: "PSVC5=PT2", ExcludeServices: "PSVC1", DeferServices: "PSVC2", CreateServices: "PSVC3"}); got != want {
+	if want := (Config{ServiceOwners: "PSVC5=PT2", ExcludeServices: "PSVC1", DeferServices: "PSVC2", CreateServices: "PSVC3", Schedules: "auto"}); got != want {
 		t.Errorf("from the file: %+v, want %+v", got, want)
 	}
 
@@ -36,7 +36,7 @@ func TestTheServiceChoicesAreSettings(t *testing.T) {
 	if r := run(t, b, Options{}, "plan", "--defer-services", "PSVC9", "--create-services", "PSVC10"); r.code != ExitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	if want := (Config{ServiceOwners: "PSVC5=PT1", ExcludeServices: "PSVC6", DeferServices: "PSVC9", CreateServices: "PSVC10"}); got != want {
+	if want := (Config{ServiceOwners: "PSVC5=PT1", ExcludeServices: "PSVC6", DeferServices: "PSVC9", CreateServices: "PSVC10", Schedules: "auto"}); got != want {
 		t.Errorf("from the environment and the flags: %+v, want %+v", got, want)
 	}
 }

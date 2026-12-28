@@ -72,8 +72,8 @@ func (s Step) lookupActivation(ctx context.Context, it review.Item, p proposal, 
 	return result, err
 }
 
-const activationRecovery = "Keep routing on PagerDuty. If enabled, confirm no policy relies on the schedule before you disable it in JSM. Resolve the difference, refresh both sides and plan again with --schedules activate."
-const recheckActivation = "Keep routing on PagerDuty. Resolve the difference in place and refresh both sides with --schedules verify to check remaining coverage without changing this schedule."
+const activationRecovery = "Keep routing on PagerDuty. If enabled, confirm no policy relies on the schedule before you disable it in JSM. Resolve the difference, refresh both sides and plan again, choosing the schedule to enable or with --schedules activate."
+const recheckActivation = "Keep routing on PagerDuty. Resolve the difference in place and refresh both sides with a fresh plan, in the default schedule mode or with --schedules verify, to check remaining coverage without changing this schedule."
 
 func activationMismatch(reason string) run.Lookup {
 	return run.Lookup{Outcome: run.LookupMismatch, Note: "Activation unverified. " + strings.TrimSuffix(reason, ".") + ". " + activationRecovery}
