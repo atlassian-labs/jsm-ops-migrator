@@ -93,6 +93,14 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 		if !slices.ContainsFunc(v.Plan.Messages, func(m messages.Message) bool { return m.Code == "schedules_auto_needs_provisioning" }) {
 			t.Fatalf("no explanation: %+v", v.Plan.Messages)
 		}
+		// No item of a preview holds the window, so a later read of the
+		// same schedules is the same plan.
+		start := now
+		now = now.Add(time.Second)
+		defer func() { now = start }()
+		if again := plan(); !again.Unchanged || again.Version.Version != v.Version {
+			t.Fatalf("a later read of a preview: unchanged=%v, v%d after v%d", again.Unchanged, again.Version.Version, v.Version)
+		}
 	})
 
 	first := plan().Version
