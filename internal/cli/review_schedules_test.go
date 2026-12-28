@@ -243,6 +243,12 @@ func TestOnlyPlanTakesTheEnableChoice(t *testing.T) {
 			t.Fatalf("%v: exit %d, %s", args, r.code, r.stderr)
 		}
 	}
+	// A plan without a schedules step would take the choice and say nothing.
+	for _, kind := range []string{"--contacts", "--notification-rules"} {
+		if r := s.run("plan", "--jsm-plan", "premium", kind, "--activate-schedules", "S1"); r.code == ExitOK || !strings.Contains(r.stderr, "applies to a plan of the migration") {
+			t.Fatalf("plan %s: exit %d, %s", kind, r.code, r.stderr)
+		}
+	}
 }
 
 // The activate mode enables every schedule that matches, so a list beside
