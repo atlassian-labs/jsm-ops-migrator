@@ -124,6 +124,11 @@ func (r *runner) newRootCommand() *cobra.Command {
 	pf.StringVar(&r.global.logLevel, "log-level", "warn", "log level: debug, info, warn or error")
 	pf.BoolVar(&r.global.noColor, "no-color", false, "disable colored output (also off when NO_COLOR is set)")
 	for _, k := range configKeys {
+		// Consent to one plan is a flag of plan alone. A flag of the root
+		// would be given again to every command the menu or a review runs.
+		if k.key == activateSchedulesKey {
+			continue
+		}
 		pf.String(k.flag, "", k.usage)
 	}
 
@@ -184,6 +189,11 @@ func (r *runner) newRootCommand() *cobra.Command {
 	}
 	plan.Flags().BoolVar(&r.plan.Contacts, "contacts", false, "plan contact creation and preview notification rules for users with verified mappings")
 	plan.Flags().StringVar(&r.plan.Only, "only", "", "re-read just one side: pagerduty or jsm")
+	for _, k := range configKeys {
+		if k.key == activateSchedulesKey {
+			plan.Flags().String(k.flag, "", k.usage)
+		}
+	}
 
 	plan.Flags().BoolVar(&r.plan.NotificationRules, "notification-rules", false, "plan disabled notification rules for previously mapped contacts")
 	plan.Flags().BoolVar(&r.plan.ActivateRules, "activate-notification-rules", false, "review activation of previously staged notification rules")

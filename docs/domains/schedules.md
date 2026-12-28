@@ -53,7 +53,7 @@ jsm-ops-migrator plan --user-provisioning scim --schedule-owners PS1=PT2
 - An enabled schedule whose activation did not finish gets the recheck that `--schedules verify` proposes after fresh reads of both sides. It changes nothing in JSM.
 - A schedule that needs a decision, such as an owner or a widening, or that cannot be converted, is left for manual review with the reason. The other schedules advance independently.
 
-An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Planning the same state again creates no new version and no duplicate objects.
+An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. A plan made from a fresh read of PagerDuty is a new version that needs its own review, even when nothing changed on either side, because each schedule's reviewed window starts at the time of that read.
 
 Schedule discovery stays read-only in two cases:
 
@@ -76,7 +76,8 @@ jsm-ops-migrator plan --user-provisioning scim --schedule-owners PS1=PT2 --activ
 - The choice makes a new plan version with its own hash, which you review, confirm and apply like any other. Apply never adds an enable to a plan that was made without it.
 - For a chosen schedule, apply runs the same live check and handoff as `--schedules activate`: it enables the schedule only if both timelines match PagerDuty, writes any ongoing overrides, and verifies the result. The other schedules are only verified.
 - A chosen schedule that is not fully staged is not enabled. The plan warns with `schedule_not_enabled` and names its next step.
-- The choice holds for that one plan. It is not saved, a plan repeated from the review starts with nothing chosen, and `--activate-schedules` is refused in `config.yaml` and in the environment.
+- The choice holds for that one plan. It is not saved, a plan repeated from the review starts with nothing chosen, and `--activate-schedules` is refused in `config.yaml` and in the environment. It is a flag of `plan` alone, so the menu cannot pass it to each plan it starts.
+- The choice is refused where the schedule mode is `activate`, whether from a flag, the environment or `config.yaml`: that mode enables every matching schedule, not only the ones you name.
 
 Keep routing on PagerDuty until the enabled schedule passes its live verification.
 

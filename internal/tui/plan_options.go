@@ -83,6 +83,21 @@ func (o PlanOptions) toggled(id string, offered []ScheduleEnable) PlanOptions {
 	return o
 }
 
+const enableKeys = "↑/↓ move • ←/→ schedule • space choose • enter plan • esc back"
+
+// enableWindow is which of n schedules a list with room for rows lines
+// shows, as a half-open range around the one under the cursor at. A list
+// that leaves some out spends a line on each side to count them, and
+// always shows the one under the cursor.
+func enableWindow(n, at, rows int) (from, to int) {
+	if n <= rows {
+		return 0, n
+	}
+	shown := max(rows-2, 1)
+	from = min(max(at-shown/2, 0), n-shown)
+	return from, from + shown
+}
+
 // lastField is the last field of the form: the schedules to enable are
 // asked for only where the plan on screen has some to offer.
 func (r PlanReview) lastField() int {
@@ -303,7 +318,7 @@ func stakeholderIDs(typed string) string {
 // they are typed.
 func (m planModel) renderOptions() frame {
 	t := m.theme
-	width, _ := m.size()
+	width, height := m.size()
 	labels, widest := 0, 0
 	for field, l := range planLabels[:m.plan.lastField()+1] {
 		labels = max(labels, lipgloss.Width(l))
@@ -338,17 +353,38 @@ func (m planModel) renderOptions() frame {
 		case field == enableField && under:
 			// One schedule a line: each is decided by itself.
 			means = enableMeans
-			for i, e := range m.plan.Enables {
+			if m.enableAt < len(m.plan.Enables) {
+				facts = m.plan.Enables[m.enableAt].Details
+			}
+			// The terminal cuts the end of a screen that is too long for it,
+			// which here is the schedule under the cursor and what enabling
+			// it touches. So the list gives way: it shows the schedules
+			// around the cursor and counts the ones it leaves out.
+			under := 1 + len(strings.Split(wrap(means, width), "\n"))
+			for _, fact := range facts {
+				under += len(strings.Split(wrap(fact, width), "\n"))
+			}
+			foot := len(wrappedLines(t, Muted, enableKeys, width))
+			if m.notice != "" {
+				foot += len(wrappedLines(t, Caution, m.notice, width))
+			}
+			from, to := enableWindow(len(m.plan.Enables), m.enableAt, height-foot-len(m.frameHead(width))-len(lines)-under)
+			if from > 0 {
+				value = append(value, t.Paint(Muted, clip(fmt.Sprintf("  ↑ %d more", from), room)))
+			}
+			for i, e := range m.plan.Enables[from:to] {
 				box := "[ ] "
 				if m.options.enabled(e.ID) {
 					box = "[x] "
 				}
 				line := "  " + clip(box+e.label(), max(room-4, 1))
-				if i == m.enableAt {
+				if from+i == m.enableAt {
 					line = t.Paint(Note, "‹") + " " + t.Strong(clip(box+e.label(), max(room-4, 1))) + " " + t.Paint(Note, "›")
-					facts = e.Details
 				}
 				value = append(value, line)
+			}
+			if rest := len(m.plan.Enables) - to; rest > 0 {
+				value = append(value, t.Paint(Muted, clip(fmt.Sprintf("  ↓ %d more", rest), room)))
 			}
 		case field == enableField && m.options.Enable == "":
 			value = []string{t.Paint(Muted, clip(enableNone, room))}
@@ -397,7 +433,7 @@ func (m planModel) renderOptions() frame {
 	}
 	keys := "↑/↓ move • ←/→ change • enter plan • esc back"
 	if m.field == enableField {
-		keys = "↑/↓ move • ←/→ schedule • space choose • enter plan • esc back"
+		keys = enableKeys
 	}
 	return m.framed(lines, pin, m.notice, keys)
 }

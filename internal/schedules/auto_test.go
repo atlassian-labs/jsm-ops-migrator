@@ -228,6 +228,12 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 	if again := plan(); !again.Unchanged || again.Version.Hash != second.Hash {
 		t.Fatalf("replanning unchanged state made another plan: %+v", again.Version.Plan.Items)
 	}
+	// The reviewed window opens at the read, so a read at a later time is
+	// another plan with a review of its own, even with both sides as they were.
+	now = now.Add(time.Second)
+	if moved := plan(); moved.Unchanged || moved.Version.Version != second.Version+1 {
+		t.Fatalf("a later read kept the reviewed window: unchanged=%v, v%d after v%d", moved.Unchanged, moved.Version.Version, second.Version)
+	}
 	// What the operator decides by is on the comparison item.
 	facts := strings.Join(check.Details, " ")
 	for _, want := range []string{"Destination: JSM schedule J.", "Owner from teams/T.", "escalation policies that wait for this schedule: P", "--activate-schedules S"} {
@@ -290,6 +296,20 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 	step.Auto, step.Stage, step.Enable = false, true, map[string]bool{"S": true}
 	if v := plan().Version; enables(v) || !slices.ContainsFunc(v.Plan.Messages, func(m messages.Message) bool { return m.Code == "unused_schedule_activation" }) {
 		t.Fatalf("a stage plan took the choice: %+v", v.Plan.Messages)
+	}
+	// Beside the mode that enables every matching schedule the choice is
+	// refused: S2 is named and not ready, and S, not named, would be enabled.
+	step.Cutover, step.Enable = "activate", map[string]bool{"S2": true}
+	pd, err := engine.Read(ctx, review.PagerDuty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsm, err := engine.Read(ctx, review.JSM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := engine.Plan(ctx, pd, jsm); err == nil {
+		t.Fatalf("a narrower choice was planned as a bulk activation: %+v", got.Version.Plan.Items)
 	}
 
 	for _, r := range site.Requests()[writes:] {

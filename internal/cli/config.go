@@ -156,6 +156,11 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	if f := flags.Lookup("activate-schedules"); c.ActivateSchedules != "" && (f == nil || !f.Changed) {
 		return Config{}, errors.New("activate-schedules is consent to one plan: give it as a flag of plan, not in config.yaml or the environment")
 	}
+	// The activate mode enables every schedule that matches. A list beside
+	// it reads as a narrower request, which that mode would not honour.
+	if c.ActivateSchedules != "" && c.Schedules == "activate" {
+		return Config{}, errors.New("activate-schedules names the schedules to enable, and schedules is activate, which enables every matching schedule: plan with --schedules auto to enable only the named ones, or without --activate-schedules")
+	}
 	switch c.Teams {
 	case "", "migrate", "review":
 	default:
