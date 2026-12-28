@@ -169,7 +169,7 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 				activation = activationState{}
 			}
 		}
-		active := s.Cutover == "activate" && activation.verified
+		active := s.usesActive() && activation.verified
 		if active && !s.policyTargets[id] {
 			it.Action = review.Skip
 			it.Summary = "JSM schedule " + parent.ID + " is already active. No new policy needs a live check."
@@ -183,13 +183,15 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 		}
 		if reason != "" {
 			it.Summary = "Cannot stage " + i.Name + " disabled in JSM."
-			if !activation.verified && activation.attempt.PlanVersion > 0 && s.Cutover != "" {
+			if !activation.verified && activation.attempt.PlanVersion > 0 && s.checks() {
 				it.Summary = "Cannot reconcile enabled JSM schedule " + parent.ID + " (" + i.Name + ")."
 				reason += " Keep routing on PagerDuty. Review the activation report and refresh both sides after resolving the issue."
 			} else if active {
 				it.Summary = "Cannot verify active schedule " + i.Name + " for escalation policies."
 			} else if s.Cutover != "" {
 				it.Summary = "Cannot " + s.Cutover + " " + i.Name + " in JSM."
+			} else if s.advances() && linked {
+				it.Summary = "Cannot verify the staged schedule " + i.Name + " in JSM."
 			}
 			it.Action = review.Manual
 			if len(i.Policies) > 0 {
@@ -266,12 +268,12 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	}
 	// A manually enabled schedule has no recorded timeline check. Only a
 	// later activation plan can offer an already activated one to policies.
-	d.Active = s.Cutover == "activate" && activation.verified
+	d.Active = s.usesActive() && activation.verified
 	if a := activation.attempt; a.PlanVersion > 0 {
-		if in.JSM.ID() <= a.LastReadAtStart || s.Cutover != "" && in.PagerDuty.ID() <= a.LastReadAtStart {
+		if in.JSM.ID() <= a.LastReadAtStart || s.checks() && in.PagerDuty.ID() <= a.LastReadAtStart {
 			return nil, "Checking this schedule needs fresh PagerDuty and JSM reads after the enable attempt. Run plan without --only.", nil
 		}
-		if s.Cutover != "" && !activation.verified {
+		if s.checks() && !activation.verified {
 			d.Active, d.Reconcile = true, a.PlanVersion
 		}
 	}
@@ -363,20 +365,74 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 			return nil, "", err
 		}
 	}
-	if s.Cutover == "" {
+	mode := s.Cutover
+	switch {
+	case d.Reconcile > 0:
+		mode = recoveryMode(d.Reconcile)
+	case d.Active:
+		mode = activeCheck
+	case s.advances() && stagedWithReceipts(group):
+		// The comparison reads the staged children by their saved IDs, so
+		// it waits for a plan made after every one of them has a receipt.
+		// An ongoing override is no missing object: it is written after
+		// the enable, and the comparison projects it.
+		mode = "verify"
+		group[0].Details = append(group[0].Details, "Next: apply compares the staged timelines with PagerDuty and leaves the schedule disabled. To enable it, plan with --schedules activate.")
+	}
+	if mode == "" {
+		if s.advances() {
+			// A child left to the operator is no object apply can stage, and
+			// the comparison waits for it as it does for a missing one.
+			var manual []string
+			creates := false
+			for _, child := range group[1:] {
+				if child.Action == review.Manual {
+					manual = append(manual, child.Key)
+				}
+				creates = creates || child.Action == review.Create
+			}
+			next := "Next: apply stages the listed objects disabled. A fresh plan then compares the staged timelines with PagerDuty."
+			if linked {
+				next = "Next: apply stages the objects that are still missing. A fresh plan then compares the staged timelines with PagerDuty."
+			}
+			if waits := "the timeline comparison waits until " + strings.Join(manual, ", ") + " is resolved or has ended. Each of these items says what it needs."; len(manual) > 0 && !creates && linked {
+				next = "Next: nothing is left for apply to stage, and " + waits
+			} else if len(manual) > 0 {
+				next = strings.TrimSuffix(next, " A fresh plan then compares the staged timelines with PagerDuty.") + " After that, " + waits
+			}
+			group[0].Details = append(group[0].Details, next)
+		}
 		for _, child := range pending {
 			child.Action = review.Skip
 			group = append(group, child)
 		}
 		return group, "", nil
 	}
-	mode := s.Cutover
-	if d.Reconcile > 0 {
-		mode = recoveryMode(d.Reconcile)
-	} else if d.Active {
-		mode = activeCheck
+	group, reason, err = d.planTimeline(group, mode, parent, s.Owners[id], *p, pending...)
+	if err != nil || reason != "" || !s.advances() || d.Active {
+		return group, reason, err
 	}
-	return d.planTimeline(group, mode, parent, s.Owners[id], *p, pending...)
+	// The operator decides about each schedule from its comparison, so it
+	// carries what an enable would touch. Ongoing overrides follow as planTimeline lists them.
+	facts := []string{"Destination: JSM schedule " + parent.ID + ".", "Owner: global schedule."}
+	if owner != "" {
+		facts[1] = "Owner from " + owner + "."
+	}
+	if len(i.Policies) > 0 {
+		facts = append(facts, "PagerDuty escalation policies that wait for this schedule: "+ids(i.Policies)+". They need a verified activation and a fresh plan.")
+	} else {
+		facts = append(facts, "No PagerDuty escalation policy lists this schedule.")
+	}
+	for j := range group {
+		if group[j].PagerDuty.Type == timelineKind && group[j].Key == scheduleKey(id)+"/verify" {
+			group[j].Details = append(facts, group[j].Details...)
+		}
+	}
+	return group, "", nil
+}
+
+func stagedWithReceipts(group []review.Item) bool {
+	return !slices.ContainsFunc(group, func(it review.Item) bool { return it.Action != review.Verify || it.JSM == nil })
 }
 
 func sameOwner(owners []reference, key string, earlier map[string]review.Item) bool {

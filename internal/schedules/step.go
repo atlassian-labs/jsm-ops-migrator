@@ -26,9 +26,14 @@ type Step struct {
 	Stage bool
 	// Cutover is set by an explicit verify or activate plan. Apply uses the reviewed item.
 	Cutover string
-	Widen   map[string]bool
-	Owners  map[string]string
-	JSMPlan string
+	// Auto resolves the next action per schedule: stage what is missing, then
+	// compare a fully staged schedule. It never enables one.
+	Auto bool
+	// Without verified users nothing can be staged, so Auto only previews.
+	UsersVerified bool
+	Widen         map[string]bool
+	Owners        map[string]string
+	JSMPlan       string
 	// PolicyTargets reads only the current snapshot. The escalation step owns
 	// the interpretation of policy levels and assignment strategies.
 	PolicyTargets func(context.Context, run.PlanInput) (map[string]bool, error)
@@ -38,6 +43,18 @@ type Step struct {
 
 func (Step) Name() string     { return "schedules" }
 func (Step) ReadVersion() int { return 24 }
+
+func (s Step) advances() bool { return s.Auto && s.UsersVerified }
+
+// A review plan only reads. Every other mode proposes writes or live checks.
+func (s Step) writes() bool { return s.Stage || s.Cutover != "" || s.advances() }
+
+// Live checks of an enabled schedule change nothing in JSM, so automatic
+// progression plans them as an explicit verify or activate plan does.
+func (s Step) checks() bool { return s.Cutover != "" || s.advances() }
+
+// Only these modes offer a verified active schedule to a new policy.
+func (s Step) usesActive() bool { return s.Cutover == "activate" || s.advances() }
 
 // A nil owner list means the source omitted ownership. The preview
 // retains the proposed rotations and evidence needed for operator review.
@@ -217,9 +234,9 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 				if schedule.Preview != nil {
 					lines = schedule.Preview.details(schedule.Zone)
 					if schedule.Preview.Problem == "" && schedule.Preview.Timing.needsWidening() {
-						if (s.Stage || s.Cutover != "") && s.Widen[row.ID] {
+						if s.writes() && s.Widen[row.ID] {
 							lines = append(lines, "Widening the listed windows is selected for this plan.")
-						} else if !s.Stage && s.Cutover == "" {
+						} else if !s.writes() {
 							lines = append(lines, "To select the displayed widening, use --schedules stage --widen-schedule-windows "+row.ID+".")
 						} else {
 							lines = append(lines, widenChoice(row.ID))
@@ -237,8 +254,12 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 			plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "invalid_schedule_widening", Text: "No PagerDuty schedule matched --widen-schedule-windows " + id + "."})
 		}
 	}
-	if s.Stage || s.Cutover != "" {
-		if s.Cutover == "activate" && s.PolicyTargets != nil {
+	if s.Auto && !s.UsersVerified {
+		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Information, Code: "schedules_auto_needs_provisioning",
+			Text: "Automatic schedule progression needs verified users. Schedules are previewed only. Choose --user-provisioning and plan again to stage them."})
+	}
+	if s.writes() {
+		if (s.Cutover == "activate" || s.advances()) && s.PolicyTargets != nil {
 			ids, err := s.PolicyTargets(ctx, in)
 			if err != nil {
 				return plan, err
@@ -252,7 +273,7 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_owners",
 			Text: "The --schedule-owners setting has no effect in review mode. Use --schedules stage to apply these choices."})
 	}
-	if !s.Stage && s.Cutover == "" && len(s.Widen) != 0 {
+	if !s.writes() && len(s.Widen) != 0 {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_widening",
 			Text: "The --widen-schedule-windows setting has no effect in review mode. Use --schedules stage to apply these choices."})
 	}

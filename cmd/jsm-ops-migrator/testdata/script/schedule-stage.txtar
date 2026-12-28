@@ -16,7 +16,7 @@ env W=$WORK/home/jsm-ops-migrator/artifacts
 
 exec jsm-ops-migrator login --site acme --org-id org-1
 ! exec jsm-ops-migrator plan --schedules unknown
-stderr 'must be review, stage, verify or activate'
+stderr 'must be review, auto, stage, verify or activate'
 ! exec jsm-ops-migrator plan --schedules stage --widen-schedule-windows PS1,PS1
 stderr 'requires distinct PagerDuty schedule IDs'
 ! exec jsm-ops-migrator plan --schedules stage --schedule-owners PS1=
@@ -39,3 +39,9 @@ stdout '"state": "completed"'
 stdout '"failed": 0'
 stdout '"declined": 0'
 stdout '"pending": 0'
+
+# Automatic progression goes by what is recorded: this site no longer lists
+# the staged schedule, so the plan waits and stages no second copy.
+exec jsm-ops-migrator plan --schedules auto --schedule-owners PS1=T1
+grep 'schedules/PS1. manual: Cannot verify the staged schedule Primary in JSM' $W/plans/v2/plan.md
+! grep 'Create disabled JSM schedule' $W/plans/v2/plan.md
