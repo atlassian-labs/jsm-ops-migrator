@@ -281,6 +281,21 @@ func TestEnableChoiceIsRefusedWithBulkActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("config.yaml")
+	// A script that passes the IDs it found passes an empty list when it
+	// found none. That is not a request to enable every schedule.
+	if r := s.run("plan", "--jsm-plan", "premium", "--user-provisioning", "non-scim", "--activate-schedules="); r.code == ExitOK || !strings.Contains(r.stderr, "enables every matching schedule") {
+		t.Fatalf("an empty list beside activate: exit %d, %s", r.code, r.stderr)
+	}
+	// Without the flag the bulk plan is what was asked for, and it repeats
+	// from its review as such.
+	if r := s.run("plan", "--jsm-plan", "premium", "--user-provisioning", "non-scim"); r.code != ExitOK || s.env.Config.Schedules != "activate" {
+		t.Fatalf("a bulk plan: exit %d, %+v\n%s", r.code, s.env.Config, r.stderr)
+	}
+	s.terminal = true
+	if repeated(t, s); s.env.Command != "plan" || s.env.Config.Schedules != "activate" || s.env.Config.ActivateSchedules != "" {
+		t.Fatalf("a bulk plan repeated from its review: %+v", s.env.Config)
+	}
+	s.terminal = false
 	// The mode that takes the choice still does, over the saved one.
 	if r := s.run("plan", "--jsm-plan", "premium", "--user-provisioning", "non-scim", "--schedules", "auto", "--activate-schedules", "S1"); r.code != ExitOK || s.env.Config.ActivateSchedules != "S1" {
 		t.Fatalf("auto over a saved activate: exit %d, %+v\n%s", r.code, s.env.Config, r.stderr)

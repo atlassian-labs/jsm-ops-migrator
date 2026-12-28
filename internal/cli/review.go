@@ -461,11 +461,11 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 				return fmt.Errorf("%s offers no staged schedule %s to enable", planName(s.v), review.Quote(id))
 			}
 		}
+		// Left out when nothing is chosen. The flag is plan's own, so the
+		// one given to the command that opened this review is not carried
+		// here, and a repeated activate plan refuses even an empty list.
+		args = append(args, "--activate-schedules="+o.Enable)
 	}
-	// Given also when nothing is chosen: a flag of the command that opened
-	// this review is carried into the plan made here, and the choice it
-	// held was consent to that plan alone.
-	args = append(args, "--activate-schedules="+o.Enable)
 	if c := s.escalationChoices(); c != nil {
 		args = append(args, "--escalation-owner-team="+c.OwnerTeam)
 	}

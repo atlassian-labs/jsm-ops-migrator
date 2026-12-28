@@ -53,7 +53,7 @@ jsm-ops-migrator plan --user-provisioning scim --schedule-owners PS1=PT2
 - An enabled schedule whose activation did not finish gets the recheck that `--schedules verify` proposes after fresh reads of both sides. It changes nothing in JSM.
 - A schedule that needs a decision, such as an owner or a widening, or that cannot be converted, is left for manual review with the reason. The other schedules advance independently.
 
-An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. A plan made from a fresh read of PagerDuty is a new version that needs its own review, even when nothing changed on either side, because each schedule's reviewed window starts at the time of that read.
+An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. Each schedule's window starts at the time PagerDuty was read. Where that window is part of a planned item, as for a schedule that is staged or compared, a fresh read makes a new version that needs its own review, even when nothing changed on either side. A plan that only previews schedules keeps its version when the preview window alone moved.
 
 Schedule discovery stays read-only in two cases:
 
