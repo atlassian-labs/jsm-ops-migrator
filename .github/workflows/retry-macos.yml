@@ -1,0 +1,37 @@
+name: Retry unassigned macOS job
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+# Serialize duplicate deliveries for a run. Recheck the attempt before writing.
+concurrency: retry-macos-${{ github.event.workflow_run.id }}
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  retry:
+    if: >-
+      github.run_attempt == '1' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # On workflow_run, github.sha is the trusted default-branch commit.
+      # Never run code or consume artifacts from the triggering PR here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/retry_macos.py
+          sparse-checkout-cone-mode: false
+      - run: python3 -I .github/scripts/retry_macos.py
+        env:
+          GH_TOKEN: ${{ github.token }}
