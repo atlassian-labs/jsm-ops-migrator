@@ -186,8 +186,8 @@ func (r *runner) newRootCommand() *cobra.Command {
 		RunE: r.wrap(specPlan, func(ctx context.Context, env *Env) error {
 			// A plan of the contacts or of the notification rules has no
 			// schedules step, so nothing would say the choice went unused.
-			if env.Config.ActivateSchedules != "" && (r.plan.Contacts || r.plan.NotificationRules) {
-				return errors.New("--activate-schedules applies to a plan of the migration: plan without --contacts and --notification-rules to enable schedules")
+			if kind := r.plan.contactDomainFlag(); env.Config.ActivateSchedules != "" && kind != "" {
+				return fmt.Errorf("--activate-schedules applies to a plan of the migration: plan without %s to enable schedules", kind)
 			}
 			return r.bodies.plan(ctx, env, r.plan)
 		}),

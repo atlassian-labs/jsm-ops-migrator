@@ -244,8 +244,8 @@ func TestOnlyPlanTakesTheEnableChoice(t *testing.T) {
 		}
 	}
 	// A plan without a schedules step would take the choice and say nothing.
-	for _, kind := range []string{"--contacts", "--notification-rules"} {
-		if r := s.run("plan", "--jsm-plan", "premium", kind, "--activate-schedules", "S1"); r.code == ExitOK || !strings.Contains(r.stderr, "applies to a plan of the migration") {
+	for _, kind := range []string{"--contacts", "--notification-rules", "--activate-notification-rules"} {
+		if r := s.run("plan", "--jsm-plan", "premium", kind, "--activate-schedules", "S1"); r.code == ExitOK || !strings.Contains(r.stderr, "plan without "+kind+" to enable schedules") {
 			t.Fatalf("plan %s: exit %d, %s", kind, r.code, r.stderr)
 		}
 	}
