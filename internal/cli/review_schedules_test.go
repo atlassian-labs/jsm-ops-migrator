@@ -227,6 +227,38 @@ func TestEnableChoiceHoldsForOnePlan(t *testing.T) {
 	}
 }
 
+// A form that asks for a plan of another kind with a schedule chosen is
+// refused before anything is saved: plan would refuse it too, but only
+// after the form's other settings were written for a plan never made.
+func TestARefusedEnableChoiceSavesNothing(t *testing.T) {
+	withoutSettingsAround(t)
+	s := loggedIn(t, &teamStep{})
+	s.steps = append(s.steps, stagedSchedule{})
+	if r := s.run("plan", "--jsm-plan", "premium", "--user-provisioning", "scim", "--schedules", "auto"); r.code != ExitOK {
+		t.Fatal(r.stderr)
+	}
+	ws, err := store.OpenWorkspace(s.dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(ws.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.terminal = true
+	s.reviewPlan = func(_ context.Context, _ io.Reader, _ io.Writer, _ bool, r tui.PlanReview) (tui.PlanOutcome, error) {
+		r.Options.Provisioning, r.Options.Kind, r.Options.Enable = "non-scim", tui.KindContacts, "S1"
+		return tui.PlanOutcome{Next: tui.NextPlan, Plan: r.Options}, nil
+	}
+	r := s.run("--jsm-plan", "premium", "review")
+	if r.code == ExitOK || !strings.Contains(r.stderr, "plan of the migration") {
+		t.Fatalf("a schedule chosen for a contacts plan: exit %d, %s", r.code, r.stderr)
+	}
+	if after, err := os.ReadFile(ws.ConfigPath()); err != nil || string(after) != string(before) {
+		t.Fatalf("the refused form was saved: %v\n%s\nwas\n%s", err, after, before)
+	}
+}
+
 // The choice is a flag of plan alone. Given to the menu or to a review it
 // would go with every plan they start, the second as well as the first.
 func TestOnlyPlanTakesTheEnableChoice(t *testing.T) {

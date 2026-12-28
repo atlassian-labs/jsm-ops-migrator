@@ -452,6 +452,11 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 	if c := s.scheduleChoices(); c != nil {
 		args = append(args, "--schedules="+c.Mode, "--schedule-owners="+c.Owners, "--widen-schedule-windows="+c.Widen)
 	}
+	if o.Enable != "" && o.Kind != "" {
+		// Here and not left to plan, which refuses it too: by then the
+		// form's other settings are saved for a plan that is never made.
+		return fmt.Errorf("schedules are enabled in a plan of the migration, not in a %s plan", review.Quote(o.Kind))
+	}
 	if o.Enable != "" {
 		// Only what the form offered: the operator decided by what the
 		// plan on screen says of each of these schedules.

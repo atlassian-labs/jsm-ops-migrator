@@ -111,6 +111,15 @@ func (r PlanReview) lastField() int {
 	return enableField
 }
 
+// lastField is the last field of the form as it stands: schedules are
+// offered only for a plan of the migration, the one kind that holds them.
+func (m planModel) lastField() int {
+	if m.options.Kind != "" {
+		return enableField - 1
+	}
+	return m.plan.lastField()
+}
+
 // The kinds of plan the form names.
 const (
 	KindContacts      = "contacts"
@@ -222,6 +231,11 @@ func (o PlanOptions) choose(field int, value string) PlanOptions {
 		o.Only = value
 	case contactsField:
 		o.Kind = value
+		if value != "" {
+			// A plan of another kind holds no schedules: a choice made
+			// before the switch would go with it unseen.
+			o.Enable = ""
+		}
 	}
 	return o
 }
@@ -261,7 +275,7 @@ func (m planModel) optionsKey(key, text string) planModel {
 	case "up", "shift+tab":
 		m.field = max(m.field-1, 0)
 	case "down", "tab":
-		m.field = min(m.field+1, m.plan.lastField())
+		m.field = min(m.field+1, m.lastField())
 	case "left", "right":
 		step := 1
 		if key == "left" {
@@ -324,7 +338,7 @@ func (m planModel) renderOptions() frame {
 	t := m.theme
 	width, height := m.size()
 	labels, widest := 0, 0
-	for field, l := range planLabels[:m.plan.lastField()+1] {
+	for field, l := range planLabels[:m.lastField()+1] {
 		labels = max(labels, lipgloss.Width(l))
 		if field == enableField {
 			continue
@@ -341,7 +355,7 @@ func (m planModel) renderOptions() frame {
 	lines := []string{t.Strong("Plan again"), ""}
 	pin, means := -1, stakeholdersMeans
 	var facts []string
-	for field, label := range planLabels[:m.plan.lastField()+1] {
+	for field, label := range planLabels[:m.lastField()+1] {
 		under := field == m.field
 		cursor := "  "
 		// A value is one line where it has the room, and goes on under
@@ -532,6 +546,10 @@ func optionsByLine(ctx context.Context, ask lineQuestions, r PlanReview) (PlanOp
 			continue
 		}
 		if field == enableField {
+			if o.Kind != "" {
+				// Not asked for a plan that holds no schedules.
+				continue
+			}
 			for _, e := range r.Enables {
 				selected := "verify"
 				if o.enabled(e.ID) {
