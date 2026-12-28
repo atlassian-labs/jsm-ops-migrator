@@ -37,10 +37,13 @@ type Config struct {
 	Schedules            string `mapstructure:"schedules" yaml:"schedules,omitempty"`
 	WidenScheduleWindows string `mapstructure:"widen_schedule_windows" yaml:"widen_schedule_windows,omitempty"`
 	ScheduleOwners       string `mapstructure:"schedule_owners" yaml:"schedule_owners,omitempty"`
-	Site                 string `mapstructure:"site" yaml:"site,omitempty"`
-	CloudID              string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
-	OrgID                string `mapstructure:"org_id" yaml:"org_id,omitempty"`
-	PagerDutySubdomain   string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
+	// ActivateSchedules are the schedules to enable in the plan being
+	// made. It is consent to one plan, so only a flag of that plan sets it.
+	ActivateSchedules  string `mapstructure:"activate_schedules" yaml:"activate_schedules,omitempty"`
+	Site               string `mapstructure:"site" yaml:"site,omitempty"`
+	CloudID            string `mapstructure:"cloud_id" yaml:"cloud_id,omitempty"`
+	OrgID              string `mapstructure:"org_id" yaml:"org_id,omitempty"`
+	PagerDutySubdomain string `mapstructure:"pagerduty_subdomain" yaml:"pagerduty_subdomain,omitempty"`
 	// PagerDutyRegion is where the PagerDuty account is hosted, us or eu. A
 	// key works only in its account's region; login finds it and saves it
 	// with the key.
@@ -74,6 +77,8 @@ func (c Config) ScheduleMode() string {
 	return c.Schedules
 }
 
+const activateSchedulesKey = "activate_schedules"
+
 type configKey struct{ key, flag, usage string }
 
 // configKeys bind each setting to JSM_OPS_MIGRATOR_<KEY> and to a flag.
@@ -84,6 +89,7 @@ var configKeys = []configKey{
 	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
 	{"schedules", "schedules", "review, auto to stage and then verify each schedule as far as it is ready, stage disabled, verify staged timelines, or activate matching schedules (default review)"},
 	{"widen_schedule_windows", "widen-schedule-windows", "comma-separated PagerDuty schedule IDs whose listed same-hour windows may widen to the full hour"},
+	{activateSchedulesKey, "activate-schedules", "with --schedules auto: comma-separated PagerDuty schedule IDs to enable in this plan if their live timelines match (a flag only; never saved)"},
 	{"schedule_owners", "schedule-owners", "comma-separated SCHEDULE=TEAM pairs of PagerDuty IDs for shared or teamless schedules"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
 	{"cloud_id", "cloud-id", "cloudId of the site (overrides the workspace config)"},
@@ -148,6 +154,11 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	case "", "review", "auto", "stage", "verify", "activate":
 	default:
 		return Config{}, errors.New("schedules must be review, auto, stage, verify or activate")
+	}
+	// The environment and config.yaml outlive the plan the operator
+	// reviewed, and would enable the same schedules in every later one.
+	if f := flags.Lookup("activate-schedules"); c.ActivateSchedules != "" && (f == nil || !f.Changed) {
+		return Config{}, errors.New("activate-schedules is consent to one plan: give it as a flag of plan, not in config.yaml or the environment")
 	}
 	switch c.Teams {
 	case "", "migrate", "review":

@@ -54,6 +54,15 @@ func widenChoice(id string) string {
 }
 
 func ParseWiden(raw string) (map[string]bool, error) {
+	return parseIDs("widen-schedule-windows", raw)
+}
+
+// ParseEnable reads the schedules the operator chose to enable in this plan.
+func ParseEnable(raw string) (map[string]bool, error) {
+	return parseIDs("activate-schedules", raw)
+}
+
+func parseIDs(setting, raw string) (map[string]bool, error) {
 	ids := map[string]bool{}
 	if strings.TrimSpace(raw) == "" {
 		return ids, nil
@@ -61,7 +70,7 @@ func ParseWiden(raw string) (map[string]bool, error) {
 	for _, v := range strings.Split(raw, ",") {
 		id := strings.TrimSpace(v)
 		if !validID(id) || ids[id] {
-			return nil, fmt.Errorf("widen-schedule-windows requires distinct PagerDuty schedule IDs")
+			return nil, fmt.Errorf("%s requires distinct PagerDuty schedule IDs", setting)
 		}
 		ids[id] = true
 	}
@@ -210,6 +219,12 @@ func (s Step) stage(plan *run.Planned, in run.PlanInput, sources, targets map[st
 				}
 				plan.Messages = append(plan.Messages, messages.Message{Class: messages.ManualTask, Item: child.Key, Code: "schedule_not_staged", Text: text})
 			}
+		}
+		// The choice holds for this plan alone, so one that cannot take
+		// effect is said here and is not kept for a later plan.
+		if s.advances() && s.Enable[id] && !activation.verified && !slices.ContainsFunc(group, func(child review.Item) bool { return child.Action == review.Update }) {
+			plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Item: it.Key, Code: "schedule_not_enabled",
+				Text: "Schedule " + id + " was chosen with --activate-schedules but is not ready, so this plan does not enable it. See " + it.Key + " for its next step and choose it again in a later plan."})
 		}
 		plan.Items = append(plan.Items, group...)
 	}
@@ -377,7 +392,12 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		// An ongoing override is no missing object: it is written after
 		// the enable, and the comparison projects it.
 		mode = "verify"
-		group[0].Details = append(group[0].Details, "Next: apply compares the staged timelines with PagerDuty and leaves the schedule disabled. To enable it, plan with --schedules activate.")
+		next := "Next: apply compares the staged timelines with PagerDuty and leaves the schedule disabled. To enable it, choose it in the review's plan form or plan with --activate-schedules " + id + "."
+		if s.Enable[id] {
+			mode = "activate"
+			next = "Chosen to enable in this plan. Apply enables the schedule only if its live timelines match PagerDuty. Keep routing on PagerDuty until that check passes."
+		}
+		group[0].Details = append(group[0].Details, next)
 	}
 	if mode == "" {
 		if s.advances() {
@@ -412,8 +432,8 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 	if err != nil || reason != "" || !s.advances() || d.Active {
 		return group, reason, err
 	}
-	// The operator decides about each schedule from its comparison, so it
-	// carries what an enable would touch. Ongoing overrides follow as planTimeline lists them.
+	// The operator decides per schedule from this item, so it carries what
+	// the enable would touch. Ongoing overrides follow as planTimeline lists them.
 	facts := []string{"Destination: JSM schedule " + parent.ID + ".", "Owner: global schedule."}
 	if owner != "" {
 		facts[1] = "Owner from " + owner + "."
@@ -424,7 +444,7 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 		facts = append(facts, "No PagerDuty escalation policy lists this schedule.")
 	}
 	for j := range group {
-		if group[j].PagerDuty.Type == timelineKind && group[j].Key == scheduleKey(id)+"/verify" {
+		if group[j].PagerDuty.Type == timelineKind && (group[j].Key == scheduleKey(id)+"/verify" || group[j].Action == review.Update) {
 			group[j].Details = append(facts, group[j].Details...)
 		}
 	}

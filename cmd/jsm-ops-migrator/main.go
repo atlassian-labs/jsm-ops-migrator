@@ -163,6 +163,10 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 	if err != nil {
 		return nil, messages.ValidationFailed(err)
 	}
+	enable, err := schedules.ParseEnable(cfg.ActivateSchedules)
+	if err != nil {
+		return nil, messages.ValidationFailed(err)
+	}
 	// Teams follow the users: a plan that verifies users migrates teams too,
 	// unless the operator holds them back. Asked for by name, they are
 	// migrated or the plan says why it cannot.
@@ -201,7 +205,7 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 		schedules.Step{
 			PolicyTargets: escalations.ScheduleTargets,
 			PD:            pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage", Cutover: cutover,
-			Auto: cfg.Schedules == "auto", UsersVerified: usersVerified,
+			Auto: cfg.Schedules == "auto", UsersVerified: usersVerified, Enable: enable,
 			Owners: owners, Widen: widen, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
 		},
 		escalations.Step{

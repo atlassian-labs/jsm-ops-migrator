@@ -280,3 +280,67 @@ func TestTheFormNamesTheServiceChoicesOfTheNewPlan(t *testing.T) {
 		t.Errorf("by number, without a choice: %v\n%s", err, out.String())
 	}
 }
+
+// A plan that only verifies staged schedules has the form offer each of
+// them to enable: none is chosen until the operator chooses it, the facts
+// of the one under the cursor are under the form, and the numbered form
+// asks for each by itself.
+func TestTheFormOffersStagedSchedulesToEnable(t *testing.T) {
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "non-scim"}
+	if m, _ := planning(t, planSized(r, 110, 40), "r↓↓↓↓↓ "); m.field != contactsField || m.options.Enable != "" || strings.Contains(planScreen(m), "Schedules to enable") {
+		t.Errorf("a plan without staged schedules: field %d, %q\n%s", m.field, m.options.Enable, planScreen(m))
+	}
+	r.Enables = []ScheduleEnable{
+		{ID: "PS1", Name: "Support", Details: []string{"Destination: JSM schedule J1.", "Ongoing override. PagerDuty start 2027-01-01T00:00:00Z for PU1 (whole schedule)."}},
+		{ID: "PS2", Name: "Billing", Details: []string{"Destination: JSM schedule J2."}},
+	}
+	m, _ := planning(t, planSized(r, 110, 40), "r")
+	if got := planScreen(m); !strings.Contains(got, "\n  Schedules to enable      none: every staged schedule is only verified\n") {
+		t.Errorf("nothing chosen:\n%s", got)
+	}
+	// Enter on the untouched form enables nothing.
+	if left, ended := planning(t, m, "⏎"); !ended || left.outcome().Plan.Enable != "" {
+		t.Errorf("an untouched form: ended %v, %+v", ended, left.outcome())
+	}
+	on, _ := planning(t, m, "↓↓↓↓↓")
+	if got := planScreen(on); on.field != enableField || !strings.Contains(got, "> Schedules to enable      ‹ [ ] Support (PS1) ›\n") ||
+		!strings.Contains(got, "  [ ] Billing (PS2)\n") || !strings.Contains(got, "\nDestination: JSM schedule J1.\nOngoing override. PagerDuty start") ||
+		strings.Contains(got, "JSM schedule J2") || !strings.Contains(got, "space choose") {
+		t.Errorf("the schedules:\n%s", got)
+	}
+	second, _ := planning(t, on, "→ ")
+	if got := planScreen(second); second.options.Enable != "PS2" || !strings.Contains(got, "‹ [x] Billing (PS2) ›\n") ||
+		!strings.Contains(got, "  [ ] Support (PS1)\n") || !strings.Contains(got, "\nDestination: JSM schedule J2.\n") {
+		t.Errorf("the second chosen: %q\n%s", second.options.Enable, got)
+	}
+	// The IDs keep the order of the form, and space takes a choice back.
+	if both, _ := planning(t, second, "→ "); both.options.Enable != "PS1,PS2" {
+		t.Errorf("both: %q", both.options.Enable)
+	}
+	if none, _ := planning(t, second, " "); none.options.Enable != "" {
+		t.Errorf("taken back: %q", none.options.Enable)
+	}
+	away, _ := planning(t, second, "↑")
+	if got := planScreen(away); !strings.Contains(got, "\n  Schedules to enable      PS2\n") {
+		t.Errorf("away from the field:\n%s", got)
+	}
+	if left, ended := planning(t, second, "⏎"); !ended || left.outcome() != (PlanOutcome{Next: NextPlan, Plan: PlanOptions{Provisioning: "non-scim", Enable: "PS2"}}) {
+		t.Errorf("enter: ended %v, %+v", ended, left.outcome())
+	}
+
+	t.Setenv("ACCESSIBLE", "1")
+	var out bytes.Buffer
+	got, err := ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r)
+	if err != nil || got != (PlanOutcome{Next: NextPlan, Plan: r.Options}) ||
+		!strings.Contains(out.String(), "Schedules to enable: none: every staged schedule is only verified, unless you change the settings.") {
+		t.Errorf("by number, kept: %+v, %v\n%s", got, err, out.String())
+	}
+	out.Reset()
+	got, err = ReviewPlan(context.Background(), strings.NewReader("7\n2\n\n\n\n\n\n2\n"), &out, false, r)
+	if err != nil || got.Plan.Enable != "PS2" ||
+		!strings.Contains(out.String(), "Schedule Support (PS1). Destination: JSM schedule J1. Ongoing override.") ||
+		!strings.Contains(out.String(), "Enable it if its live timelines match PagerDuty.") {
+		t.Errorf("by number, chosen: %+v, %v\n%s", got, err, out.String())
+	}
+}

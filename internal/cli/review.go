@@ -446,6 +446,20 @@ func (s *reviewSession) planAgain(ctx context.Context, o tui.PlanOptions) error 
 	if c := s.scheduleChoices(); c != nil {
 		args = append(args, "--schedules="+c.Mode, "--schedule-owners="+c.Owners, "--widen-schedule-windows="+c.Widen)
 	}
+	if o.Enable != "" {
+		// Only what the form offered: the operator decided by what the
+		// plan on screen says of each of these schedules.
+		offered := s.scheduleEnables()
+		for _, id := range strings.Split(o.Enable, ",") {
+			if !slices.ContainsFunc(offered, func(e tui.ScheduleEnable) bool { return e.ID == id }) {
+				return fmt.Errorf("%s offers no staged schedule %s to enable", planName(s.v), review.Quote(id))
+			}
+		}
+	}
+	// Given also when nothing is chosen: a flag of the command that opened
+	// this review is carried into the plan made here, and the choice it
+	// held was consent to that plan alone.
+	args = append(args, "--activate-schedules="+o.Enable)
 	if c := s.escalationChoices(); c != nil {
 		args = append(args, "--escalation-owner-team="+c.OwnerTeam)
 	}
@@ -760,6 +774,7 @@ func (s *reviewSession) review(ctx context.Context) (tui.PlanReview, error) {
 		return tui.PlanReview{}, err
 	}
 	s.form, r.ServiceChoices = r.Options, shownChoices(s.choices, s.unreadChoices(ctx))
+	r.Enables = s.scheduleEnables()
 	// Plan refuses while a run is unfinished, so no new plan is offered
 	// then: the form would save its settings for a plan that is not made.
 	if unfinished, err := s.e.Unfinished(ctx); err != nil {

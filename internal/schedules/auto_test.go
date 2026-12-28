@@ -230,10 +230,45 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 	}
 	// What the operator decides by is on the comparison item.
 	facts := strings.Join(check.Details, " ")
-	for _, want := range []string{"Destination: JSM schedule J.", "Owner from teams/T.", "escalation policies that wait for this schedule: P", "--schedules activate"} {
+	for _, want := range []string{"Destination: JSM schedule J.", "Owner from teams/T.", "escalation policies that wait for this schedule: P", "--activate-schedules S"} {
 		if !strings.Contains(facts+" "+strings.Join(checked["schedules/S"].Details, " "), want) {
 			t.Fatalf("review facts lack %q: %s", want, facts)
 		}
+	}
+
+	// The choice enables the one schedule that is ready, says why another
+	// is not, and is gone from the plan after it.
+	step.Enable = map[string]bool{"S": true, "S2": true, "S9": true}
+	chosen := plan().Version
+	var updates []string
+	for _, it := range chosen.Plan.Items {
+		if it.Action == review.Update {
+			updates = append(updates, it.Key)
+			if got := strings.Join(it.Details, " "); !strings.Contains(got, "Destination: JSM schedule J.") {
+				t.Fatalf("enable item lacks its facts: %s", got)
+			}
+		}
+	}
+	// The ongoing exclusion is written after the enable, so the enable has
+	// its own receipt and the activation is verified by the handoff.
+	if !slices.Equal(updates, []string{"schedules/S/enable"}) {
+		t.Fatalf("expected only the chosen, fully staged schedule to be enabled: %v %+v", updates, chosen.Plan.Messages)
+	}
+	said := map[string]string{}
+	for _, m := range chosen.Plan.Messages {
+		said[m.Code] += m.Item + " " + m.Text + " "
+	}
+	if !strings.Contains(said["schedule_not_enabled"], "schedules/S2 ") || strings.Contains(said["schedule_not_enabled"], "schedules/S ") ||
+		strings.Contains(said["schedule_not_enabled"], "S3") || !strings.Contains(said["invalid_schedule_activation"], "S9") {
+		t.Fatalf("choices that took no effect: %+v", chosen.Plan.Messages)
+	}
+	step.Enable = nil
+	if later := plan().Version; enables(later) || later.Hash == chosen.Hash {
+		t.Fatalf("the choice outlived its plan: %+v", later.Plan.Items)
+	}
+	step.Auto, step.Stage, step.Enable = false, true, map[string]bool{"S": true}
+	if v := plan().Version; enables(v) || !slices.ContainsFunc(v.Plan.Messages, func(m messages.Message) bool { return m.Code == "unused_schedule_activation" }) {
+		t.Fatalf("a stage plan took the choice: %+v", v.Plan.Messages)
 	}
 
 	for _, r := range site.Requests()[writes:] {
