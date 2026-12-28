@@ -162,7 +162,9 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 	}
 	// The activate mode enables every schedule that matches. A list beside
 	// it reads as a narrower request, which that mode would not honour.
-	if c.ActivateSchedules != "" && c.Schedules == "activate" {
+	// An empty list is refused too: a script that passes the IDs it found
+	// passes none when it found none, and would enable them all.
+	if f := flags.Lookup("activate-schedules"); c.Schedules == "activate" && (c.ActivateSchedules != "" || f != nil && f.Changed) {
 		return Config{}, errors.New("activate-schedules names the schedules to enable, and schedules is activate, which enables every matching schedule: plan with --schedules auto to enable only the named ones, or without --activate-schedules")
 	}
 	switch c.Teams {

@@ -383,13 +383,17 @@ func TestTheEnableListFollowsTheCursor(t *testing.T) {
 	shows(middle, 15, "  ↑ ", "  ↓ ")
 	// A lower terminal loses the help first, then the count of the others,
 	// and keeps the schedule under the cursor with what enabling it touches.
-	for _, height := range []int{18, 16} {
-		low, _ := planning(t, planSized(r, 80, height), "r↓↓↓↓↓← ")
+	// Lower still, or narrower, the other settings scroll away.
+	for _, size := range [][2]int{{80, 18}, {80, 16}, {80, 13}, {64, 18}, {64, 12}} {
+		low, _ := planning(t, planSized(r, size[0], size[1]), "r↓↓↓↓↓← ")
 		got := planScreen(low)
-		for _, want := range []string{"‹ [x] Team 30 (PS30) ›\n", "\nDestination: JSM schedule J30.\nOwner from teams/T.\n", "space choose"} {
+		for _, want := range []string{"‹ [x] Team 30 (PS30) ›\n", "\nDestination: JSM schedule J30.\nOwner from teams/T.\n", "space"} {
 			if !strings.Contains(got, want) {
-				t.Fatalf("%d lines lack %q:\n%s", height, want, got)
+				t.Fatalf("%d×%d lacks %q:\n%s", size[0], size[1], want, got)
 			}
+		}
+		if n := strings.Count(got, "\n") + 1; n > size[1]-1 {
+			t.Fatalf("%d×%d takes %d lines", size[0], size[1], n)
 		}
 	}
 	// A terminal with room for all of them counts none.

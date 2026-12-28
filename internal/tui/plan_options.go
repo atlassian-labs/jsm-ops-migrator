@@ -374,7 +374,13 @@ func (m planModel) renderOptions() frame {
 			if m.notice != "" {
 				foot += len(wrappedLines(t, Caution, m.notice, width))
 			}
-			from, to, counted := enableWindow(len(m.plan.Enables), m.enableAt, height-foot-len(m.frameHead(width))-len(lines)-under)
+			rows := height - foot - len(m.frameHead(width)) - len(lines) - under
+			if rows < 3 {
+				// No room under the other settings: they scroll away, and
+				// the list has the screen down to the details.
+				rows = height - foot - under - 2
+			}
+			from, to, counted := enableWindow(len(m.plan.Enables), m.enableAt, rows)
 			if counted && from > 0 {
 				value = append(value, t.Paint(Muted, clip(fmt.Sprintf("  ↑ %d more", from), room)))
 			}
@@ -428,6 +434,10 @@ func (m planModel) renderOptions() frame {
 		lines = append(lines, strings.Split(wrap(fact, width), "\n")...)
 	}
 	if len(facts) > 0 {
+		// The screen stays down to here: on a terminal too low for the
+		// form, the settings above scroll away before the schedule under
+		// the cursor is parted from what enabling it touches.
+		pin = len(lines) - 1
 		lines = append(lines, "")
 	}
 	lines = append(lines, strings.Split(wrap(means, width), "\n")...)
