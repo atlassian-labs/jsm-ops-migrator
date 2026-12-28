@@ -50,6 +50,10 @@ type Request struct {
 	// write that may have reached the server is reported as
 	// httperr.ErrUnknownOutcome instead of being sent again.
 	Idempotent bool
+	// Create is the kind of resource the request creates, sent as
+	// CreateHeader; empty for every other request. A kind that does not
+	// belong on the request is refused.
+	Create CreateKind
 }
 
 func (r Request) method() Method {

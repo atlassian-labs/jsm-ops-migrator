@@ -123,7 +123,7 @@ func (s Step) applyCreate(ctx context.Context, it review.Item) (run.Outcome, err
 			} `json:"service"`
 		} `json:"createDevOpsService"`
 	}
-	res, err := s.Graph.Mutate(ctx, createMutation, map[string]any{"input": input}, &data)
+	res, err := s.Graph.Create(ctx, graphql.CreateService, createMutation, map[string]any{"input": input}, &data)
 	out := run.Outcome{RequestID: res.RequestID}
 	if err == nil {
 		err = data.Create.Err()

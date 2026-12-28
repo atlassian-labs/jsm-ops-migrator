@@ -478,6 +478,9 @@ func TestCreate(t *testing.T) {
 	if fmt.Sprint(sent) != fmt.Sprint(want) {
 		t.Errorf("sent %v", sent)
 	}
+	if got := reqs[len(reqs)-1].Create; got != "team" {
+		t.Errorf("the create named the kind %q, want team", got)
+	}
 	if _, err := w.step.Apply(t.Context(), review.Item{Key: "teams/T1", Action: review.Map}, nil); !errors.Is(err, errNotPlanned) {
 		t.Errorf("an item without a call: %v", err)
 	}

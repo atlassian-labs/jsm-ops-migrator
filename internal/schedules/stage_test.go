@@ -213,6 +213,9 @@ func TestRotationScopeAndOverrideLookup(t *testing.T) {
 	if err := json.Unmarshal(requests[len(requests)-1].Body, &body); err != nil || body.Responder.Type != "noone" || !slices.Equal(body.RotationIDs, []string{"R2"}) {
 		t.Fatalf("%+v %v", body, err)
 	}
+	if got := requests[len(requests)-1].Create; got != "schedule_override" {
+		t.Fatalf("the create named the kind %q, want schedule_override", got)
+	}
 	wrong := made
 	wrong.RotationIDs = []string{"R1"}
 	site.List("GET", path+"/overrides", "values", []any{wrong})

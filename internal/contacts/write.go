@@ -181,7 +181,7 @@ func (s *Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run
 		Data    struct{ ID string }
 		Message string
 	}
-	result, err := s.ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: "/v1/users/contacts", Query: query, Body: map[string]string{"method": op.Method, "to": address}}, &answer)
+	result, err := s.ops.Write(ctx, ops.Write{Method: ops.MethodPost, Path: "/v1/users/contacts", Query: query, Body: map[string]string{"method": op.Method, "to": address}, Create: ops.CreateContact}, &answer)
 	out := run.Outcome{Status: result.Status, RequestID: result.RequestID}
 	if err != nil {
 		return out, writeError(err)

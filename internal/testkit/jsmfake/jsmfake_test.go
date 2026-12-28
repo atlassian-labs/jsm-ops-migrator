@@ -78,7 +78,7 @@ func TestTeamsRequestsWithoutTheSiteIDAreRejected(t *testing.T) {
 	ctx := context.Background()
 	for _, req := range []httpx.Request{
 		{Family: httpx.Site, Site: "acme.atlassian.net", Path: f.TeamsPath("/teams/t1")},
-		{Family: httpx.Site, Site: "acme.atlassian.net", Method: httpx.MethodPost, Path: f.TeamsPath("/teams"), Body: map[string]any{"displayName": "Ops"}},
+		{Family: httpx.Site, Site: "acme.atlassian.net", Method: httpx.MethodPost, Path: f.TeamsPath("/teams"), Body: map[string]any{"displayName": "Ops"}, Create: httpx.CreateTeam},
 	} {
 		_, err := h.Do(ctx, req)
 		var e *httperr.Error
@@ -127,13 +127,20 @@ func TestAnotherHostFailsTheTest(t *testing.T) {
 // answer's data and errors.
 func graphQL(t *testing.T, f *jsmfake.Fake, doc string, vars map[string]any) (data map[string]any, errs []any) {
 	t.Helper()
+	return graphQLAs(t, f, "", doc, vars)
+}
+
+// graphQLAs sends doc as a create of kind, or as an operation that may be
+// sent again when kind is empty.
+func graphQLAs(t *testing.T, f *jsmfake.Fake, kind httpx.CreateKind, doc string, vars map[string]any) (data map[string]any, errs []any) {
+	t.Helper()
 	var answer struct {
 		Data   map[string]any `json:"data"`
 		Errors []any          `json:"errors"`
 	}
 	_, err := f.Client().DoJSON(context.Background(), httpx.Request{
 		Family: httpx.Site, Site: "acme.atlassian.net", Method: httpx.MethodPost, Path: jsmfake.GraphQLPath,
-		Body: map[string]any{"query": doc, "variables": vars}, Idempotent: true,
+		Body: map[string]any{"query": doc, "variables": vars}, Idempotent: kind == "", Create: kind,
 	}, &answer)
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +165,7 @@ func TestTheGraphQLAPIAnswersByRootField(t *testing.T) {
 	if errs != nil || fmt.Sprint(data) != "map[renamed:map[id:devOpsService]]" {
 		t.Errorf("a query: %v, %v", data, errs)
 	}
-	data, errs = graphQL(t, f, `mutation Create($input: CreateDevOpsServiceInput!) { createDevOpsService(input: $input) { success } }`, nil)
+	data, errs = graphQLAs(t, f, httpx.CreateService, `mutation Create($input: CreateDevOpsServiceInput!) { createDevOpsService(input: $input) { success } }`, nil)
 	if errs != nil || fmt.Sprint(data) != "map[createDevOpsService:map[id:createDevOpsService]]" {
 		t.Errorf("a mutation: %v, %v", data, errs)
 	}
@@ -262,5 +269,102 @@ func TestAConnectionPagesByCursorAndCutsThePageToItsOwnSize(t *testing.T) {
 	}
 	if ids, _, _, _ = page(map[string]any{"after": "not-a-cursor"}); len(ids) != 0 || len(rec.errs) != 1 {
 		t.Errorf("a cursor of another list: %d items, reported %q", len(ids), rec.errs)
+	}
+}
+
+// send hands the fake one request as the HTTP layer would, with kind in the
+// create header, and returns what the fake reported to the test.
+func send(t *testing.T, method, host, path, kind, body string) []string {
+	t.Helper()
+	rec := &recorder{}
+	f := jsmfake.New(rec, account())
+	r, err := http.NewRequest(method, "https://"+host+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host == jsmfake.APIHost && strings.HasPrefix(path, "/admin/") {
+		r.Header.Set("Authorization", "Bearer org-key-value-1234")
+	} else {
+		r.SetBasicAuth("operator@example.com", "atl-token-value-1234")
+	}
+	if kind != "" {
+		r.Header.Set("X-JSM-Ops-Migrator-Create", kind)
+	}
+	resp, err := f.Transport().RoundTrip(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := f.Requests(); len(got) != 1 || got[0].Create != kind {
+		t.Fatalf("the fake recorded %+v, want one request that names %q", got, kind)
+	}
+	return rec.errs
+}
+
+// TestTheFakeHoldsEveryRequestToItsCreateKind: the APIs count what the CLI
+// created by the kind a request names. A create that names no kind, or
+// another one, would be missed or counted as something else, and a kind on
+// any other request would be counted as a create that was never made. Each
+// fails the test that sent it.
+func TestTheFakeHoldsEveryRequestToItsCreateKind(t *testing.T) {
+	const (
+		api  = jsmfake.APIHost
+		site = "acme.atlassian.net"
+		ops  = "/jsm/ops/api/cloud-1"
+		org  = "/gateway/api/public/teams/v1/org/org-1"
+	)
+	gql := func(doc string) string {
+		b, err := json.Marshal(map[string]string{"query": doc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	createService := gql(`mutation CreateService($input: CreateDevOpsServiceInput!) { createDevOpsService(input: $input) { success service { id } } }`)
+	cases := []struct {
+		name, method, host, path, body string
+		// kind is what the request must name; empty for one that creates
+		// nothing that is counted.
+		kind string
+	}{
+		{"a schedule", "POST", api, ops + "/v1/schedules", `{}`, "schedule"},
+		{"a rotation", "POST", api, ops + "/v1/schedules/s1/rotations", `{}`, "schedule_rotation"},
+		{"an override", "POST", api, ops + "/v1/schedules/s1/overrides", `{}`, "schedule_override"},
+		{"a global escalation", "POST", api, ops + "/v1/escalations", `{}`, "escalation_policy"},
+		{"a team's escalation", "POST", api, ops + "/v1/teams/t1/escalations", `{}`, "escalation_policy"},
+		{"a contact", "POST", api, ops + "/v1/users/contacts", `{}`, "contact"},
+		{"a notification rule", "POST", api, ops + "/v1/notification-rules", `{}`, "notification_rule"},
+		{"a team", "POST", site, org + "/teams", `{"siteId":"cloud-1"}`, "team"},
+		{"a service", "POST", site, jsmfake.GraphQLPath, createService, "service"},
+
+		{"a list of schedules", "GET", api, ops + "/v1/schedules", ``, ""},
+		{"a list of overrides", "GET", api, ops + "/v1/schedules/s1/overrides", ``, ""},
+		{"an activation", "PATCH", api, ops + "/v1/schedules/s1", `{}`, ""},
+		{"a rule update", "PATCH", api, ops + "/v1/notification-rules/r1", `{}`, ""},
+		{"a role assignment", "POST", api, ops + "/v1/roles/assign", `{}`, ""},
+		{"an enablement", "POST", api, ops + "/v1/teams/t1/enable-ops", `{}`, ""},
+		{"a member batch", "POST", site, org + "/teams/t1/members/add", `{}`, ""},
+		{"a list of members", "POST", site, org + "/teams/t1/members?siteId=cloud-1", `{}`, ""},
+		{"an invitation", "POST", api, "/admin/v2/orgs/org-1/users/invite", `{}`, ""},
+		{"a user search", "POST", api, "/admin/v1/orgs/org-1/users/search", `{}`, ""},
+		{"a query", "POST", site, jsmfake.GraphQLPath, gql(`query Services { devOpsServices(cloudId: "cloud-1") { nodes { id } } }`), ""},
+		{"a query of the create's field", "POST", site, jsmfake.GraphQLPath, gql(`query Sneaky { createDevOpsService { success } }`), ""},
+		{"an owner", "POST", site, jsmfake.GraphQLPath, gql(`mutation SetServiceOwner($input: In!) { createDevOpsServiceAndOpsgenieTeamRelationship(input: $input) { success } }`), ""},
+		{"a delete", "POST", site, jsmfake.GraphQLPath, gql(`mutation DeleteService($input: In!) { deleteDevOpsService(input: $input) { success } }`), ""},
+	}
+	for _, c := range cases {
+		if errs := send(t, c.method, c.host, c.path, c.kind, c.body); len(errs) != 0 {
+			t.Errorf("%s named %q as it must, and the fake reported %q", c.name, c.kind, errs)
+		}
+		// Whatever the request must name, naming anything else is reported.
+		for _, wrong := range []string{"", "schedule", "team", "service", "invitation"} {
+			if wrong == c.kind {
+				continue
+			}
+			errs := send(t, c.method, c.host, c.path, wrong, c.body)
+			if len(errs) != 1 || !strings.Contains(errs[0], "create kind") {
+				t.Errorf("%s named %q, want %q: the fake reported %q", c.name, wrong, c.kind, errs)
+			}
+		}
 	}
 }

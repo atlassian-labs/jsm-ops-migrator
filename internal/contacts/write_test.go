@@ -123,6 +123,9 @@ func TestCreateContactAndReuse(t *testing.T) {
 			if len(writes) != 1 || writes[0].Method != "POST" || writes[0].Path != path || writes[0].Query.Has("addToDefaultRule") {
 				t.Fatal("unexpected contact write")
 			}
+			if writes[0].Create != "contact" {
+				t.Fatalf("the create named the kind %q, want contact", writes[0].Create)
+			}
 			var body map[string]string
 			if json.Unmarshal(writes[0].Body, &body) != nil || len(body) != 2 || body["method"] != tc.method || body["to"] != tc.want {
 				t.Fatal("incorrect contact payload")

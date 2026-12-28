@@ -16,5 +16,6 @@
 - [ ] No internal Atlassian code, no PagerDuty api-schema or code generated from it, no internal links, ticket keys or customer data
 - [ ] New dependencies are listed below with their license
 - [ ] Comments explain why, not what
+- [ ] Only the call that creates a counted resource names a create kind; a new kind is in the allowlist, its client, `jsmfake` and `docs/commands.md`
 
 ## New dependencies and licenses

@@ -18,6 +18,8 @@ type (
 	Result = rest.Result
 	// Method is the method of a write.
 	Method = rest.Method
+	// CreateKind is the kind of resource a write creates.
+	CreateKind = rest.CreateKind
 )
 
 const (
@@ -26,6 +28,20 @@ const (
 	MethodPatch  = rest.MethodPatch
 	MethodDelete = rest.MethodDelete
 )
+
+// The kinds of resource JSM Operations creates. A step sets one as
+// Write.Create on the POST to the kind's collection, and on no other write.
+const (
+	CreateSchedule         = rest.CreateSchedule
+	CreateScheduleRotation = rest.CreateScheduleRotation
+	CreateScheduleOverride = rest.CreateScheduleOverride
+	CreateEscalationPolicy = rest.CreateEscalationPolicy
+	CreateContact          = rest.CreateContact
+	CreateNotificationRule = rest.CreateNotificationRule
+)
+
+var creates = []CreateKind{CreateSchedule, CreateScheduleRotation, CreateScheduleOverride,
+	CreateEscalationPolicy, CreateContact, CreateNotificationRule}
 
 // MaxSize is the largest page JSM Operations lists allow, and the size List
 // asks for unless told otherwise.
@@ -45,7 +61,7 @@ type Client struct {
 func New(h *httpx.Client, cloudID string) *Client {
 	prefix, err := rest.Segment("/jsm/ops/api", "cloudId", cloudID)
 	return &Client{
-		c:       rest.Client{H: h, Family: httpx.JSMOps, Prefix: prefix, Err: err},
+		c:       rest.Client{H: h, Family: httpx.JSMOps, Prefix: prefix, Creates: creates, Err: err},
 		cloudID: cloudID,
 		timing:  defaultTiming(),
 	}

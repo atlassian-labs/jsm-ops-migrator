@@ -116,3 +116,14 @@ is not made for one.
     pull request. MPL-2.0 is accepted only for `hashicorp/go-retryablehttp` and
     `pgregory.net/rapid`, pending the open-source review.
 12. **Comments explain why, not what.**
+13. **A create names its kind.** The call that creates a team, schedule,
+    rotation, override, escalation, contact, notification rule or service
+    names the kind it creates (`Write.Create`, `teams.Client.CreateTeam`,
+    `graphql.Client.Create`), which `internal/httpx` sends as the
+    `X-JSM-Ops-Migrator-Create` header so the receiving API can count it.
+    Nothing else names one: not a read, a search, a reuse, a link, an update,
+    an enablement, an assignment, an invitation or a delete. The header holds
+    the kind only. A new kind is added to the allowlist in
+    `internal/httpx/create.go`, to its client, to `testkit/jsmfake`, which
+    fails a test for a create without its kind and for a kind on any other
+    request, and to `docs/commands.md`.

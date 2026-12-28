@@ -155,6 +155,11 @@ func TestCreateTeamPutsTheSiteIDInTheBody(t *testing.T) {
 	if body["siteId"] != "cloud-1" || body["displayName"] != "Ops" || r.Query.Has("siteId") {
 		t.Fatalf("request %s %v", r.Body, r.Query)
 	}
+	// The create says what it creates, so the Teams API can count the teams
+	// the CLI created.
+	if r.Create != "team" {
+		t.Fatalf("the create named the kind %q, want team", r.Create)
+	}
 }
 
 func TestCreateTeamTakesAStructBody(t *testing.T) {
@@ -194,6 +199,30 @@ func TestWriteSendsNoSiteID(t *testing.T) {
 	r := f.Requests()[0]
 	if r.Query.Has("siteId") || string(r.Body) != `{"members":[{"accountId":"acc-1"}]}` {
 		t.Fatalf("request %+v", r)
+	}
+	// Adding members is a POST that creates no team.
+	if r.Create != "" {
+		t.Fatalf("a member batch named the create kind %q", r.Create)
+	}
+}
+
+// TestOnlyCreateTeamNamesACreateKind: a team is created through CreateTeam,
+// which names its kind itself. A write that names one is refused before it
+// is sent, whichever kind it names.
+func TestOnlyCreateTeamNamesACreateKind(t *testing.T) {
+	f, c := fake(t)
+	for _, w := range []teams.Write{
+		{Method: teams.MethodPost, Path: "/teams/t1/members/add", Create: "team"},
+		{Method: teams.MethodPost, Path: "/teams", Create: "team"},
+		{Method: teams.MethodPost, Path: "/teams", Create: "service"},
+		{Method: teams.MethodPatch, Path: "/teams/t1", Create: "team"},
+	} {
+		if _, err := c.Write(context.Background(), w, nil); !errors.Is(err, httperr.ErrRefused) {
+			t.Errorf("%s %s as %q: got %v, want ErrRefused", w.Method, w.Path, w.Create, err)
+		}
+	}
+	if n := len(f.Requests()); n != 0 {
+		t.Fatalf("%d requests sent", n)
 	}
 }
 
