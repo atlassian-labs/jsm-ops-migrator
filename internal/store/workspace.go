@@ -240,13 +240,20 @@ func writeAtomic(dir, name string, data []byte) error {
 
 // retryRename retries a rename on Windows, where replacing a file fails for a
 // moment while another program, such as an antivirus scanner or an editor,
-// has it open. Other systems replace open files, so they try once.
+// has it open. Other systems replace open files, so they try once. A file
+// that is not there is held by no program, and waiting brings none: every
+// run removes a pause request that is usually missing, and would wait out
+// all the retries each time.
 func retryRename(rename func() error) error {
+	return retryHeld(runtime.GOOS == "windows", rename)
+}
+
+func retryHeld(retry bool, rename func() error) error {
 	err := rename()
-	if runtime.GOOS != "windows" {
+	if !retry {
 		return err
 	}
-	for wait := 20 * time.Millisecond; err != nil && wait <= 640*time.Millisecond; wait *= 2 {
+	for wait := 20 * time.Millisecond; err != nil && !errors.Is(err, fs.ErrNotExist) && wait <= 640*time.Millisecond; wait *= 2 {
 		time.Sleep(wait)
 		err = rename()
 	}
