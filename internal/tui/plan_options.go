@@ -37,6 +37,90 @@ type PlanOptions struct {
 	// KindUnknown for a plan that did not record its kind and may have
 	// been either: the form then offers both, and starts on neither.
 	Repeat string
+	// Enable are the PagerDuty IDs of the staged schedules the new plan
+	// enables once their live check passes, separated by commas. It is
+	// empty unless the operator chooses one: a plan only verifies them.
+	Enable string
+}
+
+// ScheduleEnable is a staged schedule the form offers to enable: what the
+// plan on screen says the enable touches, for the operator to decide by.
+type ScheduleEnable struct {
+	ID, Name string
+	// Details are the destination, the owner, the policies that wait for
+	// the schedule, and each ongoing override with its projected start.
+	// The first says where the schedule goes: the form takes no choice of a
+	// schedule it cannot show with that line.
+	Details []string
+}
+
+// label names the schedule as the form lists it.
+func (e ScheduleEnable) label() string {
+	if e.Name == "" || e.Name == e.ID {
+		return e.ID
+	}
+	return e.Name + " (" + e.ID + ")"
+}
+
+const (
+	enableUnseen = "This terminal is too low to show which schedule this is and where it goes. Enlarge it to choose."
+	enableNone   = "none: every staged schedule is only verified"
+	enableMeans  = "Space chooses the schedule under the cursor, ← and → move among them. Apply enables a chosen schedule only if its live timelines match PagerDuty, and only verifies the others. The choice holds for the plan made here alone."
+)
+
+// enabled reports whether the form has id among the schedules to enable.
+func (o PlanOptions) enabled(id string) bool {
+	return slices.Contains(strings.Split(o.Enable, ","), id)
+}
+
+// toggled is the options with id chosen to enable, or no longer chosen.
+// The IDs keep the order the form lists them in.
+func (o PlanOptions) toggled(id string, offered []ScheduleEnable) PlanOptions {
+	var ids []string
+	for _, e := range offered {
+		if o.enabled(e.ID) != (e.ID == id) {
+			ids = append(ids, e.ID)
+		}
+	}
+	o.Enable = strings.Join(ids, ",")
+	return o
+}
+
+const enableKeys = "↑/↓ move • ←/→ schedule • space choose • enter plan • esc back"
+
+// enableWindow is which of n schedules a list with room for rows lines
+// shows, as a half-open range around the one under the cursor at, and
+// whether it counts the ones it leaves out. Counting takes a line on each
+// side. A list without room for that shows the one under the cursor alone.
+func enableWindow(n, at, rows int) (from, to int, counted bool) {
+	if n <= rows {
+		return 0, n, false
+	}
+	if rows < 3 {
+		at = min(at, n-1)
+		return at, at + 1, false
+	}
+	shown := rows - 2
+	from = min(max(at-shown/2, 0), n-shown)
+	return from, from + shown, true
+}
+
+// lastField is the last field of the form: the schedules to enable are
+// asked for only where the plan on screen has some to offer.
+func (r PlanReview) lastField() int {
+	if len(r.Enables) == 0 {
+		return enableField - 1
+	}
+	return enableField
+}
+
+// lastField is the last field of the form as it stands: schedules are
+// offered only for a plan of the migration, the one kind that holds them.
+func (m planModel) lastField() int {
+	if m.options.Kind != "" {
+		return enableField - 1
+	}
+	return m.plan.lastField()
 }
 
 // The kinds of plan the form names.
@@ -55,6 +139,7 @@ const (
 	stakeholdersField
 	onlyField
 	contactsField
+	enableField
 	planFields
 )
 
@@ -114,7 +199,7 @@ func (o PlanOptions) choices(field int) []planChoice {
 }
 
 // planLabels name the fields, as a question each.
-var planLabels = [planFields]string{"Who grants JSM access", "Stakeholders to include", "Read", "Plan"}
+var planLabels = [planFields]string{"Who grants JSM access", "Stakeholders to include", "Read", "Plan", "Schedules to enable"}
 
 const stakeholdersMeans = "The PagerDuty IDs of the stakeholders to plan standard JSM access for, separated by commas. Every other stakeholder is left out."
 
@@ -149,6 +234,11 @@ func (o PlanOptions) choose(field int, value string) PlanOptions {
 		o.Only = value
 	case contactsField:
 		o.Kind = value
+		if value != "" {
+			// A plan of another kind holds no schedules: a choice made
+			// before the switch would go with it unseen.
+			o.Enable = ""
+		}
 	}
 	return o
 }
@@ -188,11 +278,17 @@ func (m planModel) optionsKey(key, text string) planModel {
 	case "up", "shift+tab":
 		m.field = max(m.field-1, 0)
 	case "down", "tab":
-		m.field = min(m.field+1, planFields-1)
-	case "left":
-		m.options = m.options.turned(m.field, -1)
-	case "right":
-		m.options = m.options.turned(m.field, 1)
+		m.field = min(m.field+1, m.lastField())
+	case "left", "right":
+		step := 1
+		if key == "left" {
+			step = -1
+		}
+		if n := len(m.plan.Enables); m.field == enableField && n > 0 {
+			m.enableAt = ((m.enableAt+step)%n + n) % n
+		} else {
+			m.options = m.options.turned(m.field, step)
+		}
 	case "enter":
 		if m.options.Kind == KindUnknown {
 			// Nothing is planned in place of a plan whose kind is not
@@ -213,8 +309,16 @@ func (m planModel) optionsKey(key, text string) planModel {
 			m.options.Stakeholders = ""
 		}
 	default:
-		if m.field == stakeholdersField {
+		switch {
+		case m.field == stakeholdersField:
 			m.options.Stakeholders += oneLine(text)
+		case m.field == enableField && key == "space" && m.enableAt < len(m.plan.Enables):
+			if _, unseen := m.layoutOptions(); unseen {
+				// A choice is consent to what is on screen.
+				m.notice = enableUnseen
+				break
+			}
+			m.options = m.options.toggled(m.plan.Enables[m.enableAt].ID, m.plan.Enables)
 		}
 	}
 	return m
@@ -239,11 +343,21 @@ func stakeholderIDs(typed string) string {
 // Of stakeholders too many for their line, the end is on screen, where
 // they are typed.
 func (m planModel) renderOptions() frame {
+	f, _ := m.layoutOptions()
+	return f
+}
+
+// layoutOptions is the form, and whether the terminal is too low to show
+// the schedule under the cursor together with where it goes.
+func (m planModel) layoutOptions() (form frame, unseen bool) {
 	t := m.theme
-	width, _ := m.size()
+	width, height := m.size()
 	labels, widest := 0, 0
-	for field, l := range planLabels {
+	for field, l := range planLabels[:m.lastField()+1] {
 		labels = max(labels, lipgloss.Width(l))
+		if field == enableField {
+			continue
+		}
 		for _, c := range append(slices.Clone(m.options.choices(field)), m.options.choice(field)) {
 			// With the marks around the one under the cursor.
 			widest = max(widest, lipgloss.Width(c.name)+4)
@@ -255,7 +369,11 @@ func (m planModel) renderOptions() frame {
 	}
 	lines := []string{t.Strong("Plan again"), ""}
 	pin, means := -1, stakeholdersMeans
-	for field, label := range planLabels {
+	var facts []string
+	// row is the line of the schedule under the cursor, and foot the lines
+	// under the form that every terminal keeps.
+	row, at, foot := -1, 0, 0
+	for field, label := range planLabels[:m.lastField()+1] {
 		under := field == m.field
 		cursor := "  "
 		// A value is one line where it has the room, and goes on under
@@ -268,6 +386,55 @@ func (m planModel) renderOptions() frame {
 			value = []string{t.Paint(Muted, "none")}
 		case field == stakeholdersField:
 			value = []string{clip(m.options.Stakeholders, room)}
+		case field == enableField && under:
+			// One schedule a line: each is decided by itself.
+			means = enableMeans
+			if m.enableAt < len(m.plan.Enables) {
+				facts = m.plan.Enables[m.enableAt].Details
+			}
+			// The terminal cuts the end of a screen that is too long for it,
+			// which here is the schedule under the cursor and what enabling
+			// it touches. So the list gives way: it shows the schedules
+			// around the cursor and counts the ones it leaves out.
+			// The help under them is the same for every schedule and is
+			// the first to go.
+			under := 1
+			for _, fact := range facts {
+				under += len(strings.Split(wrap(fact, width), "\n"))
+			}
+			foot = len(wrappedLines(t, Muted, enableKeys, width))
+			if m.notice != "" {
+				foot += len(wrappedLines(t, Caution, m.notice, width))
+			}
+			rows := height - foot - len(m.frameHead(width)) - len(lines) - under
+			if rows < 3 {
+				// No room under the other settings: they scroll away, and
+				// the list has the screen down to the details.
+				rows = height - foot - under - 2
+			}
+			from, to, counted := enableWindow(len(m.plan.Enables), m.enableAt, rows)
+			if counted && from > 0 {
+				value = append(value, t.Paint(Muted, clip(fmt.Sprintf("  ↑ %d more", from), room)))
+			}
+			at = len(value) + m.enableAt - from
+			for i, e := range m.plan.Enables[from:to] {
+				box := "[ ] "
+				if m.options.enabled(e.ID) {
+					box = "[x] "
+				}
+				line := "  " + clip(box+e.label(), max(room-4, 1))
+				if from+i == m.enableAt {
+					line = t.Paint(Note, "‹") + " " + t.Strong(clip(box+e.label(), max(room-4, 1))) + " " + t.Paint(Note, "›")
+				}
+				value = append(value, line)
+			}
+			if rest := len(m.plan.Enables) - to; counted && rest > 0 {
+				value = append(value, t.Paint(Muted, clip(fmt.Sprintf("  ↓ %d more", rest), room)))
+			}
+		case field == enableField && m.options.Enable == "":
+			value = []string{t.Paint(Muted, clip(enableNone, room))}
+		case field == enableField:
+			value = strings.Split(wrap(strings.ReplaceAll(m.options.Enable, ",", ", "), room), "\n")
 		case under:
 			means = m.options.choice(field).means
 			value = strings.Split(wrap(m.options.choice(field).name, max(room-4, 1)), "\n")
@@ -285,15 +452,51 @@ func (m planModel) renderOptions() frame {
 		margin := "    "
 		if stacked {
 			lines = append(lines, cursor+clip(label, max(width-2, 1)), margin+value[0])
+			row = len(lines) - 1 + at
 		} else {
 			margin = strings.Repeat(" ", 2+labels+2)
 			lines = append(lines, cursor+pad(label, labels)+"  "+value[0])
+			row = len(lines) - 1 + at
+		}
+		if !under || field != enableField {
+			row = -1
 		}
 		for _, more := range value[1:] {
 			lines = append(lines, margin+more)
 		}
 	}
 	lines = append(lines, "")
+	// What is decided on comes before what the keys do: a terminal too low
+	// for both cuts the end.
+	var details []string
+	first := 0
+	for i, fact := range facts {
+		details = append(details, strings.Split(wrap(fact, width), "\n")...)
+		if i == 0 {
+			first = len(details)
+		}
+	}
+	if len(details) > 0 {
+		// The screen stays down to the last detail: on a terminal too low
+		// for the form, the settings above scroll away before the schedule
+		// under the cursor is parted from what enabling it touches. Details
+		// too long for that give way from their end, so the schedule and
+		// where it goes stay on screen together.
+		switch left := height - foot - (len(lines) - row); {
+		case left >= len(details):
+		case left > first:
+			rest := len(details) - (left - 1)
+			details = append(details[:left-1:left-1], t.Paint(Muted, clip(fmt.Sprintf("… %d more lines on a taller terminal", rest), width)))
+		default:
+			unseen = true
+		}
+		lines = append(lines, details...)
+		pin = len(lines) - 1
+		if unseen {
+			pin = row
+		}
+		lines = append(lines, "")
+	}
 	lines = append(lines, strings.Split(wrap(means, width), "\n")...)
 	lines = append(lines, "")
 	if m.plan.ServiceChoices != "" {
@@ -306,7 +509,11 @@ func (m planModel) renderOptions() frame {
 	if m.plan.OptionsNote != "" {
 		lines = append(lines, wrappedLines(t, Caution, m.plan.OptionsNote, width)...)
 	}
-	return m.framed(lines, pin, m.notice, "↑/↓ move • ←/→ change • enter plan • esc back")
+	keys := "↑/↓ move • ←/→ change • enter plan • esc back"
+	if m.field == enableField {
+		keys = enableKeys
+	}
+	return m.framed(lines, pin, m.notice, keys), unseen
 }
 
 // optionsByLine asks for the settings of a new plan with numbered
@@ -324,12 +531,19 @@ func optionsByLine(ctx context.Context, ask lineQuestions, r PlanReview) (PlanOp
 	if _, err := io.WriteString(ask.out, notes+"\n"); err != nil {
 		return o, false, err
 	}
-	lines := make([]string, planFields)
-	for field, label := range planLabels {
+	lines := make([]string, r.lastField()+1)
+	for field, label := range planLabels[:r.lastField()+1] {
 		value := o.choice(field).name
 		if field == stakeholdersField {
 			if value = o.Stakeholders; value == "" {
 				value = "none"
+			}
+		}
+		if field == enableField {
+			// Nothing is enabled by keeping the settings: choosing a
+			// schedule is an answer of its own.
+			if value = strings.ReplaceAll(o.Enable, ",", ", "); value == "" {
+				value = enableNone + ", unless you change the settings"
 			}
 		}
 		lines[field] = fmt.Sprintf("%s: %s", label, value)
@@ -344,6 +558,9 @@ func optionsByLine(ctx context.Context, ask lineQuestions, r PlanReview) (PlanOp
 		return o, false, err
 	}
 	fields := []int{provisioningField, stakeholdersField, onlyField, contactsField}
+	if len(r.Enables) > 0 {
+		fields = append(fields, enableField)
+	}
 	if which == "same" {
 		if o.Kind != KindUnknown {
 			return o, true, nil
@@ -368,6 +585,29 @@ func optionsByLine(ctx context.Context, ask lineQuestions, r PlanReview) (PlanOp
 				o.Stakeholders = ""
 			default:
 				o.Stakeholders = stakeholderIDs(oneLine(typed))
+			}
+			continue
+		}
+		if field == enableField {
+			if o.Kind != "" {
+				// Not asked for a plan that holds no schedules.
+				continue
+			}
+			for _, e := range r.Enables {
+				selected := "verify"
+				if o.enabled(e.ID) {
+					selected = "enable"
+				}
+				answer, err := ask.choose(ctx, "Schedule "+e.label()+". "+strings.Join(e.Details, " ")+" Enable it in the new plan?", []Option{
+					{Key: "verify", Label: "Verify only. The schedule stays disabled."},
+					{Key: "enable", Label: "Enable it if its live timelines match PagerDuty."},
+				}, selected)
+				if err != nil {
+					return o, false, err
+				}
+				if (answer == "enable") != o.enabled(e.ID) {
+					o = o.toggled(e.ID, r.Enables)
+				}
 			}
 			continue
 		}

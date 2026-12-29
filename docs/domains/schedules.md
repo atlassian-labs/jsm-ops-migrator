@@ -55,7 +55,24 @@ jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owner
 
 An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Without a user provisioning policy, `auto` only previews schedules, and the plan is saved as a review. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. Each schedule's window starts at the time PagerDuty was read. Where that window is part of a planned item, as for a schedule that is staged or compared, a fresh read makes a new version that needs its own review, even when nothing changed on either side. A plan that only previews schedules keeps its version when the preview window alone moved.
 
-To enable a verified schedule, follow [Verify and activate staged schedules](#verify-and-activate-staged-schedules). Keep routing on PagerDuty until the enabled schedule passes its live verification. Policies that use it are proposed by a fresh plan afterwards.
+### Choose schedules to enable
+
+The comparison item of a fully staged schedule, `schedules/<schedule ID>/verify`, lists what an enable would touch: the destination schedule, its owner, the PagerDuty escalation policies that wait for it, and each ongoing override with its responder, scope, PagerDuty start, estimated JSM start, unchanged end and omitted history.
+
+In `review`, press `r` and move to **Schedules to enable**. `←` and `→` move among the schedules, `space` chooses one, and `enter` makes a new plan. The numbered review asks for each schedule in turn after you choose to change the settings. From a script, name the schedules on the plan itself:
+
+```sh
+jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owners PS1=PT2 --activate-schedules PS1
+```
+
+- Nothing is chosen until you choose it. Keeping the form as it is only verifies.
+- The choice makes a new plan version with its own hash, which you review, confirm and apply like any other. Apply never adds an enable to a plan that was made without it.
+- For a chosen schedule, apply runs the same live check and handoff as `--schedules activate`: it enables the schedule only if both timelines match PagerDuty, writes any ongoing overrides, and verifies the result. The other schedules are only verified.
+- A chosen schedule that is not fully staged is not enabled. The plan warns with `schedule_not_enabled` and names its next step.
+- The choice holds for that one plan. It is not saved, a plan repeated from the review starts with nothing chosen, and `--activate-schedules` is refused in `config.yaml` and in the environment. It is a flag of `plan` alone, so the menu cannot pass it to each plan it starts.
+- The choice is refused where the schedule mode is `activate`, whether from a flag, the environment or `config.yaml`: that mode enables every matching schedule, not only the ones you name.
+
+Keep routing on PagerDuty until the enabled schedule passes its live verification. Policies that use it are proposed by a fresh plan afterwards.
 
 ## Staging schedules
 

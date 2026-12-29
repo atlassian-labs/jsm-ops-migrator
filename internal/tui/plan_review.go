@@ -170,6 +170,9 @@ type PlanReview struct {
 	// sets for every command.
 	Options     PlanOptions
 	OptionsNote string
+	// Enables are the staged schedules the plan on screen only verifies.
+	// A new plan can enable the ones the operator chooses in the form.
+	Enables []ScheduleEnable
 	// ServiceChoices names the operator's choices about services that a
 	// new plan is made with, as the flags that set them. The form has no
 	// field for them, so it says them beside its settings: a choice made
@@ -422,6 +425,9 @@ type planModel struct {
 	typing int
 	typed  string
 	notice string // what the last key could not do
+	// enableAt is the schedule under the cursor among those the form
+	// offers to enable.
+	enableAt int
 	// width and height are 0 until the terminal reports them.
 	width, height int
 	// keyWidth is the widest item key. calls is how many calls apply makes
@@ -1019,7 +1025,7 @@ func (m planModel) overviewKey(key string) planModel {
 			m.notice = "Save the user decisions first, or leave them: planning again drops what is not saved."
 		default:
 			// The form opens with what the plan on screen was made with.
-			m.planning, m.options, m.field = true, m.plan.Options, 0
+			m.planning, m.options, m.field, m.enableAt = true, m.plan.Options, 0, 0
 		}
 	}
 	m.check = max(min(m.check, len(checks)-1), 0)

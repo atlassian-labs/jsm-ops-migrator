@@ -3,6 +3,8 @@ package tui
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -278,5 +280,165 @@ func TestTheFormNamesTheServiceChoicesOfTheNewPlan(t *testing.T) {
 	if _, err = ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r); err != nil ||
 		!strings.Contains(out.String(), "Plan: the migration.\n1. Plan with these settings\n") || strings.Contains(out.String(), "Service choices") {
 		t.Errorf("by number, without a choice: %v\n%s", err, out.String())
+	}
+}
+
+// A plan that only verifies staged schedules has the form offer each of
+// them to enable: none is chosen until the operator chooses it, the facts
+// of the one under the cursor are under the form, and the numbered form
+// asks for each by itself.
+func TestTheFormOffersStagedSchedulesToEnable(t *testing.T) {
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "non-scim"}
+	if m, _ := planning(t, planSized(r, 110, 40), "r↓↓↓↓↓ "); m.field != contactsField || m.options.Enable != "" || strings.Contains(planScreen(m), "Schedules to enable") {
+		t.Errorf("a plan without staged schedules: field %d, %q\n%s", m.field, m.options.Enable, planScreen(m))
+	}
+	r.Enables = []ScheduleEnable{
+		{ID: "PS1", Name: "Support", Details: []string{"Destination: JSM schedule J1.", "Ongoing override. PagerDuty start 2027-01-01T00:00:00Z for PU1 (whole schedule)."}},
+		{ID: "PS2", Name: "Billing", Details: []string{"Destination: JSM schedule J2."}},
+	}
+	m, _ := planning(t, planSized(r, 110, 40), "r")
+	if got := planScreen(m); !strings.Contains(got, "\n  Schedules to enable      none: every staged schedule is only verified\n") {
+		t.Errorf("nothing chosen:\n%s", got)
+	}
+	// Enter on the untouched form enables nothing.
+	if left, ended := planning(t, m, "⏎"); !ended || left.outcome().Plan.Enable != "" {
+		t.Errorf("an untouched form: ended %v, %+v", ended, left.outcome())
+	}
+	on, _ := planning(t, m, "↓↓↓↓↓")
+	if got := planScreen(on); on.field != enableField || !strings.Contains(got, "> Schedules to enable      ‹ [ ] Support (PS1) ›\n") ||
+		!strings.Contains(got, "  [ ] Billing (PS2)\n") || !strings.Contains(got, "\nDestination: JSM schedule J1.\nOngoing override. PagerDuty start") ||
+		strings.Contains(got, "JSM schedule J2") || !strings.Contains(got, "space choose") {
+		t.Errorf("the schedules:\n%s", got)
+	}
+	second, _ := planning(t, on, "→ ")
+	if got := planScreen(second); second.options.Enable != "PS2" || !strings.Contains(got, "‹ [x] Billing (PS2) ›\n") ||
+		!strings.Contains(got, "  [ ] Support (PS1)\n") || !strings.Contains(got, "\nDestination: JSM schedule J2.\n") {
+		t.Errorf("the second chosen: %q\n%s", second.options.Enable, got)
+	}
+	// The IDs keep the order of the form, and space takes a choice back.
+	if both, _ := planning(t, second, "→ "); both.options.Enable != "PS1,PS2" {
+		t.Errorf("both: %q", both.options.Enable)
+	}
+	if none, _ := planning(t, second, " "); none.options.Enable != "" {
+		t.Errorf("taken back: %q", none.options.Enable)
+	}
+	// Another kind of plan holds no schedules: the choice goes with the
+	// switch, and the field with it.
+	other, _ := planning(t, second, "↑→↓")
+	if got := planScreen(other); other.options.Kind != KindContacts || other.options.Enable != "" || other.field != contactsField || strings.Contains(got, "Schedules to enable") {
+		t.Errorf("switched to contacts: %+v, field %d\n%s", other.options, other.field, got)
+	}
+	away, _ := planning(t, second, "↑")
+	if got := planScreen(away); !strings.Contains(got, "\n  Schedules to enable      PS2\n") {
+		t.Errorf("away from the field:\n%s", got)
+	}
+	if left, ended := planning(t, second, "⏎"); !ended || left.outcome() != (PlanOutcome{Next: NextPlan, Plan: PlanOptions{Provisioning: "non-scim", Enable: "PS2"}}) {
+		t.Errorf("enter: ended %v, %+v", ended, left.outcome())
+	}
+
+	t.Setenv("ACCESSIBLE", "1")
+	var out bytes.Buffer
+	got, err := ReviewPlan(context.Background(), strings.NewReader("7\n\n"), &out, false, r)
+	if err != nil || got != (PlanOutcome{Next: NextPlan, Plan: r.Options}) ||
+		!strings.Contains(out.String(), "Schedules to enable: none: every staged schedule is only verified, unless you change the settings.") {
+		t.Errorf("by number, kept: %+v, %v\n%s", got, err, out.String())
+	}
+	out.Reset()
+	got, err = ReviewPlan(context.Background(), strings.NewReader("7\n2\n\n\n\n\n\n2\n"), &out, false, r)
+	if err != nil || got.Plan.Enable != "PS2" ||
+		!strings.Contains(out.String(), "Schedule Support (PS1). Destination: JSM schedule J1. Ongoing override.") ||
+		!strings.Contains(out.String(), "Enable it if its live timelines match PagerDuty.") {
+		t.Errorf("by number, chosen: %+v, %v\n%s", got, err, out.String())
+	}
+}
+
+// A terminal with fewer lines than schedules still shows the one under the
+// cursor and what enabling it touches: that is what space decides on.
+func TestTheEnableListFollowsTheCursor(t *testing.T) {
+	r := decided()
+	r.Options = PlanOptions{Provisioning: "non-scim"}
+	for i := 1; i <= 30; i++ {
+		r.Enables = append(r.Enables, ScheduleEnable{ID: fmt.Sprintf("PS%d", i), Name: fmt.Sprintf("Team %d", i),
+			Details: []string{fmt.Sprintf("Destination: JSM schedule J%d.", i), "Owner from teams/T."}})
+	}
+	shows := func(m planModel, id int, marks ...string) {
+		t.Helper()
+		got := planScreen(m)
+		want := []string{fmt.Sprintf("Team %d (PS%d) ›\n", id, id), fmt.Sprintf("\nDestination: JSM schedule J%d.\nOwner from teams/T.\n", id), "space choose"}
+		for _, w := range append(want, marks...) {
+			if !strings.Contains(got, w) {
+				t.Fatalf("schedule %d of 30 lacks %q:\n%s", id, w, got)
+			}
+		}
+		if n := strings.Count(got, "\n") + 1; n > 23 {
+			t.Fatalf("schedule %d of 30 takes %d lines of 23", id, n)
+		}
+	}
+	on, _ := planning(t, planSized(r, 80, 24), "r↓↓↓↓↓")
+	shows(on, 1, "  ↓ ")
+	if strings.Contains(planScreen(on), "  ↑ ") {
+		t.Fatalf("the first schedule has some above it:\n%s", planScreen(on))
+	}
+	// Left from the first wraps to the last, which space then chooses.
+	last, _ := planning(t, on, "← ")
+	shows(last, 30, "‹ [x] Team 30 (PS30) ›", "  ↑ ")
+	if last.options.Enable != "PS30" || strings.Contains(planScreen(last), "  ↓ ") {
+		t.Fatalf("the last schedule: %q\n%s", last.options.Enable, planScreen(last))
+	}
+	middle, _ := planning(t, on, "→→→→→→→→→→→→→→")
+	shows(middle, 15, "  ↑ ", "  ↓ ")
+	// A lower terminal loses the help first, then the count of the others,
+	// and keeps the schedule under the cursor with what enabling it touches.
+	// Lower still, or narrower, the other settings scroll away.
+	for _, size := range [][2]int{{80, 18}, {80, 16}, {80, 13}, {64, 18}, {64, 12}} {
+		low, _ := planning(t, planSized(r, size[0], size[1]), "r↓↓↓↓↓← ")
+		got := planScreen(low)
+		for _, want := range []string{"‹ [x] Team 30 (PS30) ›\n", "\nDestination: JSM schedule J30.\nOwner from teams/T.\n", "space"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%d×%d lacks %q:\n%s", size[0], size[1], want, got)
+			}
+		}
+		if n := strings.Count(got, "\n") + 1; n > size[1]-1 {
+			t.Fatalf("%d×%d takes %d lines", size[0], size[1], n)
+		}
+	}
+	// Details that wrap past the terminal's end give way from their own
+	// end: a schedule is chosen only with its name and where it goes on
+	// screen, and one whose terminal has no room for both is not chosen.
+	long := r
+	long.Enables = slices.Clone(r.Enables)
+	long.Enables[29].Details = append(slices.Clone(r.Enables[29].Details),
+		"Override for PU1 on the primary layer from 2026-03-01 10:00 UTC to 2026-03-08 10:00 UTC keeps its responder. The projected JSM start is 2026-03-01 10:05 UTC, after the schedule is enabled.",
+		"Override for PU2 on the secondary layer from 2026-03-02 09:00 UTC to 2026-03-09 09:00 UTC keeps its responder. The projected JSM start is 2026-03-02 09:05 UTC, after the schedule is enabled.")
+	for _, size := range [][2]int{{80, 16}, {80, 13}, {64, 12}, {40, 12}} {
+		low, _ := planning(t, planSized(long, size[0], size[1]), "r↓↓↓↓↓← ")
+		got := planScreen(low)
+		for _, want := range []string{"‹ [x] Team 30 (PS30) ›\n", "\nDestination: JSM schedule J30.\n", "space"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%d×%d with long details lacks %q:\n%s", size[0], size[1], want, got)
+			}
+		}
+		if n := strings.Count(got, "\n") + 1; n > size[1]-1 || low.options.Enable != "PS30" {
+			t.Fatalf("%d×%d with long details takes %d lines and chose %q:\n%s", size[0], size[1], n, low.options.Enable, got)
+		}
+	}
+	cut, _ := planning(t, planSized(long, 80, 10), "r↓↓↓↓↓← ")
+	if got := planScreen(cut); cut.options.Enable != "PS30" || !strings.Contains(got, "‹ [x] Team 30 (PS30) ›\n\nDestination: JSM schedule J30.\n") || !strings.Contains(got, "more lines on a taller terminal") {
+		t.Fatalf("details cut without a word:\n%s", got)
+	}
+	for _, size := range [][2]int{{80, 5}, {20, 8}} {
+		none, _ := planning(t, planSized(long, size[0], size[1]), "r↓↓↓↓↓← ")
+		if got := planScreen(none); none.options.Enable != "" || !strings.Contains(got, "Enlarge") {
+			t.Fatalf("%d×%d chose %q unseen:\n%s", size[0], size[1], none.options.Enable, got)
+		}
+		// Enter then plans without it.
+		if planned, _ := planning(t, none, "\n"); planned.options.Enable != "" {
+			t.Fatalf("%d×%d planned %q", size[0], size[1], planned.options.Enable)
+		}
+	}
+	// A terminal with room for all of them counts none.
+	if all, _ := planning(t, planSized(r, 80, 60), "r↓↓↓↓↓"); strings.Contains(planScreen(all), " more") || !strings.Contains(planScreen(all), "Team 30 (PS30)") {
+		t.Fatalf("a tall terminal:\n%s", planScreen(all))
 	}
 }

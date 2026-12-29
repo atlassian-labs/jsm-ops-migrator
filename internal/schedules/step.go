@@ -31,9 +31,12 @@ type Step struct {
 	Auto bool
 	// Without verified users nothing can be staged, so Auto only previews.
 	UsersVerified bool
-	Widen         map[string]bool
-	Owners        map[string]string
-	JSMPlan       string
+	// Enable holds the schedules chosen for this plan. Auto enables a fully
+	// staged one of them after its live check, and no other.
+	Enable  map[string]bool
+	Widen   map[string]bool
+	Owners  map[string]string
+	JSMPlan string
 	// PolicyTargets reads only the current snapshot. The escalation step owns
 	// the interpretation of policy levels and assignment strategies.
 	PolicyTargets func(context.Context, run.PlanInput) (map[string]bool, error)
@@ -203,6 +206,11 @@ func (s Step) readOverrideEnds(ctx context.Context, scheduleID string) (map[stri
 
 func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	plan := run.Planned{SchedulePreviews: []review.SchedulePreview{}}
+	// A list of schedules to enable is a narrower request than the mode
+	// that enables every matching one, which would not honour it.
+	if len(s.Enable) != 0 && s.Cutover == "activate" {
+		return plan, errors.New("schedules to enable were named in a plan that activates every matching schedule")
+	}
 	sources, targets := map[string]inventory{}, map[string]inventory{}
 	for _, snap := range []*discover.Snapshot{in.PagerDuty, in.JSM} {
 		rows, err := snap.List(ctx, s.Name(), "schedule")
@@ -253,6 +261,15 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 		if _, ok := sources[id]; !ok {
 			plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "invalid_schedule_widening", Text: "No PagerDuty schedule matched --widen-schedule-windows " + id + "."})
 		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.Enable)) {
+		if _, ok := sources[id]; !ok {
+			plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "invalid_schedule_activation", Text: "No PagerDuty schedule matched --activate-schedules " + id + "."})
+		}
+	}
+	if len(s.Enable) != 0 && !s.advances() {
+		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Warning, Code: "unused_schedule_activation",
+			Text: "The --activate-schedules setting applies only to a plan made with --schedules auto and a user provisioning policy. This plan enables no schedule because of it."})
 	}
 	if s.Auto && !s.UsersVerified {
 		plan.Messages = append(plan.Messages, messages.Message{Class: messages.Information, Code: "schedules_auto_needs_provisioning",
