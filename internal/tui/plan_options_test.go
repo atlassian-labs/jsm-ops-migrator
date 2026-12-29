@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -400,6 +401,40 @@ func TestTheEnableListFollowsTheCursor(t *testing.T) {
 		}
 		if n := strings.Count(got, "\n") + 1; n > size[1]-1 {
 			t.Fatalf("%d×%d takes %d lines", size[0], size[1], n)
+		}
+	}
+	// Details that wrap past the terminal's end give way from their own
+	// end: a schedule is chosen only with its name and where it goes on
+	// screen, and one whose terminal has no room for both is not chosen.
+	long := r
+	long.Enables = slices.Clone(r.Enables)
+	long.Enables[29].Details = append(slices.Clone(r.Enables[29].Details),
+		"Override for PU1 on the primary layer from 2026-03-01 10:00 UTC to 2026-03-08 10:00 UTC keeps its responder. The projected JSM start is 2026-03-01 10:05 UTC, after the schedule is enabled.",
+		"Override for PU2 on the secondary layer from 2026-03-02 09:00 UTC to 2026-03-09 09:00 UTC keeps its responder. The projected JSM start is 2026-03-02 09:05 UTC, after the schedule is enabled.")
+	for _, size := range [][2]int{{80, 16}, {80, 13}, {64, 12}, {40, 12}} {
+		low, _ := planning(t, planSized(long, size[0], size[1]), "r↓↓↓↓↓← ")
+		got := planScreen(low)
+		for _, want := range []string{"‹ [x] Team 30 (PS30) ›\n", "\nDestination: JSM schedule J30.\n", "space"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%d×%d with long details lacks %q:\n%s", size[0], size[1], want, got)
+			}
+		}
+		if n := strings.Count(got, "\n") + 1; n > size[1]-1 || low.options.Enable != "PS30" {
+			t.Fatalf("%d×%d with long details takes %d lines and chose %q:\n%s", size[0], size[1], n, low.options.Enable, got)
+		}
+	}
+	cut, _ := planning(t, planSized(long, 80, 10), "r↓↓↓↓↓← ")
+	if got := planScreen(cut); cut.options.Enable != "PS30" || !strings.Contains(got, "‹ [x] Team 30 (PS30) ›\n\nDestination: JSM schedule J30.\n") || !strings.Contains(got, "more lines on a taller terminal") {
+		t.Fatalf("details cut without a word:\n%s", got)
+	}
+	for _, size := range [][2]int{{80, 5}, {20, 8}} {
+		none, _ := planning(t, planSized(long, size[0], size[1]), "r↓↓↓↓↓← ")
+		if got := planScreen(none); none.options.Enable != "" || !strings.Contains(got, "Enlarge") {
+			t.Fatalf("%d×%d chose %q unseen:\n%s", size[0], size[1], none.options.Enable, got)
+		}
+		// Enter then plans without it.
+		if planned, _ := planning(t, none, "\n"); planned.options.Enable != "" {
+			t.Fatalf("%d×%d planned %q", size[0], size[1], planned.options.Enable)
 		}
 	}
 	// A terminal with room for all of them counts none.
