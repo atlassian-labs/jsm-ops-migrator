@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -438,13 +439,19 @@ func applyMigrations(ctx context.Context, db *sql.DB, migrations []migration, cu
 		version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
-	for _, m := range migrations[current:] {
+	// Runs exist from schema 2. Migrations commit separately, so even one
+	// intervening upgrade would prevent the original build from resuming.
+	pending := migrations[current:]
+	checkRuns := current >= 2 && slices.ContainsFunc(pending, func(m migration) bool {
+		return m.name == "0004_read_coverage.sql" || m.name == "0012_journal_receipt.sql"
+	})
+	for i, m := range pending {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
-		if m.name == "0004_read_coverage.sql" {
-			if err := checkReadCoverageUpgrade(ctx, tx); err != nil {
+		if i == 0 && checkRuns {
+			if err := checkUnfinishedRuns(ctx, tx); err != nil {
 				_ = tx.Rollback()
 				return err
 			}
@@ -467,7 +474,7 @@ func applyMigrations(ctx context.Context, db *sql.DB, migrations []migration, cu
 
 // Old snapshots do not say which build can read them. Keep the prior schema
 // usable until the operator has reconciled its open write run.
-func checkReadCoverageUpgrade(ctx context.Context, tx *sql.Tx) error {
+func checkUnfinishedRuns(ctx context.Context, tx *sql.Tx) error {
 	var id string
 	err := tx.QueryRowContext(ctx, `SELECT runs.id FROM runs
 		JOIN plan_versions ON runs.plan_version = plan_versions.version
@@ -477,7 +484,7 @@ func checkReadCoverageUpgrade(ctx context.Context, tx *sql.Tx) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("checking unfinished runs before the read-coverage upgrade: %w", err)
+		return fmt.Errorf("checking unfinished runs before the workspace upgrade: %w", err)
 	}
 	return fmt.Errorf("%w: reconcile run %s with the build that started it, then retry the upgrade", ErrUnfinishedRunBeforeUpgrade, id)
 }

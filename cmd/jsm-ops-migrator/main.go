@@ -32,6 +32,7 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/schedules"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/services"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/store"
+	"github.com/atlassian-labs/jsm-ops-migrator/internal/teamdefaults"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/teams"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/users"
 )
@@ -194,6 +195,13 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 	if !usersVerified {
 		teamsForEscalations.UsersVerified, teamsForEscalations.Migrate = true, cfg.Teams != "review"
 	}
+	servicesStep := services.Step{
+		PD: pd.New(h), Graph: graphql.New(h, cfg.Site), CloudID: cfg.CloudID,
+		// The step compares the plan as it is. A command that runs no
+		// check of it, such as plan approve-mappings, hands the setting
+		// on as it was typed, so it is put in the check's form here.
+		JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
+	}
 	return []engine.Step{
 		users.Step{
 			PD: pd.New(h), Admin: admin.New(h), Jira: jira.Gateway(h, cfg.CloudID), Ops: operations,
@@ -219,12 +227,7 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 			UsersVerified: usersVerified,
 			Teams:         teamsForEscalations,
 		},
-		services.Step{
-			PD: pd.New(h), Graph: graphql.New(h, cfg.Site), CloudID: cfg.CloudID,
-			// The step compares the plan as it is. A command that runs no
-			// check of it, such as plan approve-mappings, hands the setting
-			// on as it was typed, so it is put in the check's form here.
-			JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)), NotInPlan: servicesNotInPlan, Choices: choices,
-		},
+		servicesStep,
+		teamdefaults.Step{Teams: teamsStep, Services: servicesStep},
 	}, nil
 }

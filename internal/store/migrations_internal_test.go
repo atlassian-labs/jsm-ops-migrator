@@ -190,10 +190,27 @@ func TestSchemaTooNewAndFailingMigration(t *testing.T) {
 }
 
 func TestReadCoverageUpgradePreservesLegacyUnfinishedWrites(t *testing.T) {
+	testUnfinishedWriteUpgrade(t, 3)
+}
+
+func TestJournalReceiptUpgradePreservesLegacyUnfinishedWrites(t *testing.T) {
+	for _, version := range []int{10, 11} {
+		t.Run(fmt.Sprintf("from_v%d", version), func(t *testing.T) {
+			testUnfinishedWriteUpgrade(t, version)
+		})
+	}
+}
+
+func testUnfinishedWriteUpgrade(t *testing.T, version int) {
+	t.Helper()
 	ctx := context.Background()
 	current := embedded(t)
+	names, err := fs.Glob(current, "*.sql")
+	if err != nil || len(names) <= version {
+		t.Fatalf("loading migrations through version %d: %v, %v", version, names, err)
+	}
 	legacy := fstest.MapFS{}
-	for _, name := range []string{"0001_foundation.sql", "0002_run_engine.sql", "0003_migration_accounts.sql"} {
+	for _, name := range names[:version] {
 		data, err := fs.ReadFile(current, name)
 		if err != nil {
 			t.Fatal(err)
@@ -205,7 +222,8 @@ func TestReadCoverageUpgradePreservesLegacyUnfinishedWrites(t *testing.T) {
 		calls       int
 		blocked     bool
 	}{
-		{"unfinished write run", "paused", 1, true},
+		{"paused write run", "paused", 1, true},
+		{"interrupted write run", "interrupted", 1, true},
 		{"completed write run", "completed", 1, false},
 		{"unfinished no-op run", "interrupted", 0, false},
 	} {
@@ -240,9 +258,14 @@ func TestReadCoverageUpgradePreservesLegacyUnfinishedWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.blocked {
-				if _, err := open(ctx, ws, staticProvider{}, OpenExisting, current); !errors.Is(err, ErrUnfinishedRunBeforeUpgrade) ||
-					!strings.Contains(err.Error(), "legacy-run") {
-					t.Fatalf("upgrading an unfinished run: %v", err)
+				for _, mode := range []OpenMode{OpenCreate, OpenExisting} {
+					st, err := open(ctx, ws, staticProvider{}, mode, current)
+					if err == nil {
+						_ = st.Close()
+					}
+					if !errors.Is(err, ErrUnfinishedRunBeforeUpgrade) || !strings.Contains(err.Error(), "legacy-run") {
+						t.Fatalf("upgrading an unfinished run in mode %d: %v", mode, err)
+					}
 				}
 				prior, err := open(ctx, ws, staticProvider{}, OpenExisting, legacy)
 				if err != nil {
@@ -260,6 +283,9 @@ func TestReadCoverageUpgradePreservesLegacyUnfinishedWrites(t *testing.T) {
 			defer func() { _ = upgraded.Close() }()
 			if upgraded.SchemaVersion() <= len(legacy) {
 				t.Fatalf("schema version %d did not advance", upgraded.SchemaVersion())
+			}
+			if version >= 11 {
+				return // Only earlier schemas need the snapshot boundary backfill.
 			}
 			var last int64
 			if err := upgraded.DB().QueryRowContext(ctx, `SELECT last_read_at_start FROM runs WHERE id = 'legacy-run'`).Scan(&last); err != nil || last != 2 {

@@ -1034,11 +1034,17 @@ func reviewItems(p review.Plan, d review.Diff, users []string) []tui.PlanItem {
 		case it.JSM == nil:
 		case it.Action == review.Map:
 			say("Links to JSM %s", messages.OneLine(it.JSM.String()))
+		case it.Action == review.Delete:
+			say("Removes JSM %s", messages.OneLine(it.JSM.String()))
 		default:
 			say("Changes JSM %s", messages.OneLine(it.JSM.String()))
 		}
 		if len(it.Payload) > 0 {
 			switch {
+			case it.Action == review.Delete:
+				say("Deletes by ID after checking the original configuration and remaining references.")
+			case it.Action == review.Update && it.JSM != nil && it.JSM.Type == "routing_rule":
+				say("Updates only the notification target of the existing default rule.")
 			case it.Action == review.Update && it.JSM != nil && it.JSM.Type == "notification_rule":
 				// Even older plans store the proposal name. Apply reads the current
 				// JSM name after checking the reviewed rule's fingerprint.

@@ -29,6 +29,7 @@ type LoginFlags struct {
 
 // PlanFlags are the plan command's own flags.
 type PlanFlags struct {
+	ReviewDefaults    bool
 	Only              string
 	Contacts          bool
 	NotificationRules bool
@@ -194,6 +195,8 @@ func (r *runner) newRootCommand() *cobra.Command {
 	}
 	plan.Flags().BoolVar(&r.plan.Contacts, "contacts", false, "plan contact creation and preview notification rules for users with verified mappings")
 	plan.Flags().StringVar(&r.plan.Only, "only", "", "re-read just one side: pagerduty or jsm")
+	plan.Flags().BoolVar(&r.plan.ReviewDefaults, "review-defaults", false, "choose and confirm team default replacements for this full plan in a terminal")
+	plan.MarkFlagsMutuallyExclusive("review-defaults", "only")
 	for _, k := range configKeys {
 		if k.key == activateSchedulesKey {
 			plan.Flags().String(k.flag, "", k.usage)
@@ -202,7 +205,7 @@ func (r *runner) newRootCommand() *cobra.Command {
 
 	plan.Flags().BoolVar(&r.plan.NotificationRules, "notification-rules", false, "plan disabled notification rules for previously mapped contacts")
 	plan.Flags().BoolVar(&r.plan.ActivateRules, "activate-notification-rules", false, "review activation of previously staged notification rules")
-	plan.MarkFlagsMutuallyExclusive("contacts", "notification-rules", "activate-notification-rules")
+	plan.MarkFlagsMutuallyExclusive("contacts", "notification-rules", "activate-notification-rules", "review-defaults")
 
 	var mappingFile string
 	var version int

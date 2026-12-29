@@ -71,7 +71,35 @@ What the plan decides for a team also decides for its policies. A policy whose t
 
 A plan without a provisioning policy writes nothing. It shows each policy as a plan with a provisioning policy would create it, in its team.
 
-Turning Operations on gives a team an escalation of its own, and the team's default routing rule sends alerts to that one. The CLI leaves both as they are. JSM names that escalation `<team name>_escalation` when Operations is turned on, which is after the plan chose its names. The plan keeps that name free on the site: a policy with the same name gets its policy ID added, and the plan reports `name_changed`. The plan does not know a team name that reads as sensitive. A policy that takes the name of such a team's escalation is refused at `apply` with `name_taken`: plan again, and the new plan adds the policy ID. The plan reports `escalations_team_defaults_kept` with the number of escalations that go to such a team: a migrated escalation there gets no alerts until a routing rule names it.
+Turning Operations on gives a team an escalation of its own. The team's default routing rule sends alerts to that escalation until you change its target. The plan reserves the name `<team name>_escalation` for JSM. If a migrated policy needs the same name, the plan appends its policy ID and reports `name_changed`. If a sensitive team name prevented the plan from anticipating the collision, `apply` reports `name_taken`. Plan again to use the policy ID suffix.
+
+### Review the team default
+
+After migrating the escalations, run a full plan in the same workspace with team migration and user verification enabled. Look for `team_defaults/<PagerDuty team ID>` in `plan.md`. A regular plan shows `skip` and keeps the defaults. To choose a new target, run the following command in a terminal with your usual migration options.
+
+```sh
+jsm-ops-migrator plan --review-defaults
+```
+
+Only teams whose original defaults the CLI recorded when it enabled Operations qualify. Keep the workspace that recorded the replacement policy's creation, too. If the policy uses schedules, [activate them](schedules.md#verify-and-activate-staged-schedules) in an earlier run and use the default schedule mode or `--schedules activate` so this plan can verify them again.
+
+If the recorded configuration still matches, the plan lists the current default and the enabled escalations that this workspace migrated to that JSM team. Each count includes distinct PagerDuty services with that team as their resolved owner. Excluded, deferred, disabled and maintenance services do not count.
+
+The plan recommends the only eligible policy or the one used by the most services. A tie, including all zero counts across several candidates, gives no recommendation. If the defaults changed, a check failed or no replacement is available, the plan explains why it keeps the defaults.
+
+For example, if eight Payments services use Primary and three use Database, the CLI recommends Primary. You can select Database instead. **Keep JSM defaults** is the initial choice. Even with one candidate, you must select a policy and then explicitly confirm the routing change and deletions. The confirmation defaults to **No**. Skipping, canceling or approving the overall run alone leaves that team unchanged.
+
+The selection applies only to the reviewed plan version. Check the three items below, review the rest of the plan and run `apply --version <version>` with your usual approvals. This changes where the team's default alerts go. The CLI creates no routing rules and does not reproduce PagerDuty's per-service routing.
+
+| Item | What happens during apply |
+|---|---|
+| `team_defaults/<team ID>` | Check the original configuration, the selected team escalation and its recipients. Update only the existing default rule's notification target and read it back. |
+| `team_defaults/<team ID>/escalation` | Check the site for other references. Delete the recorded, unchanged escalation by ID and verify its removal. |
+| `team_defaults/<team ID>/schedule` | Confirm the escalation is gone. Check references and the schedule again. Remove the original schedule only if unchanged and unused, even for a policy that pages only users. |
+
+Use an Operations admin account with site-wide visibility. The CLI checks routing rules, escalations, schedules, rotations, overrides, policies, maintenance windows, integrations, syncs and their actions. A missing permission, an unavailable API or an unresolved reference can leave the generated objects in place after routing changes. Avoid editing these settings during cleanup. JSM processes the requests separately and the CLI cannot lock configuration between checks and writes.
+
+Check each item in `artifacts/runs/<run-id>/run.md`. Run `resume` for an interrupted run. It looks up an uncertain change without sending it again. A dependent deletion waits for verification. If the run finishes with `team_defaults_preserved` or a later plan shows `team_defaults_partial`, check the current rule target and any remaining objects in JSM. The CLI leaves the verified routing change in place. Deleted defaults cannot be restored by the CLI.
 
 ### Provisional rules
 
@@ -134,7 +162,7 @@ The plan also notes what a created escalation does not carry over. These are inf
 | `services_other_team` | Services of another PagerDuty team use the policy. The escalation is created in the policy's team only. |
 | `extra_teams` | PagerDuty lists more than one team for the policy. The escalation goes to the first. |
 | `unused` | No PagerDuty service uses the policy. |
-| `escalations_team_defaults_kept` | Some escalations go to a team that the plan turns Operations on for. That team's own escalation and default routing rule stay as they are. |
+| `escalations_team_defaults_kept` | The run that enables Operations keeps the team's default routing. After migration, use `plan --review-defaults` to select and confirm a replacement. |
 | `escalations_settings_not_migrated` | The on-call handoff notification setting and the tags of a policy are not migrated. |
 
 ## What apply sends
@@ -170,7 +198,7 @@ Use the same JSM plan for `plan`, `apply` and `resume`. Escalations planned for 
 
 The link is kept in the workspace. A plan from another workspace does not know the escalations this one created and proposes them again, with the policy ID added to each name.
 
-The CLI points no routing rule or team default at a created escalation. A team's own default escalation stays as it is, also in a team the run turned Operations on for. Until a routing rule of the team names the migrated escalation, the team's alerts go to its default escalation.
+If you [confirmed a team default](#review-the-team-default), verify that the existing default routing rule in JSM points to the chosen escalation. Otherwise, check the team's routing manually before relying on the migrated escalation.
 
 ## Roll back a policy
 
@@ -180,7 +208,7 @@ Use the IDs in the run report. Redirect any alert routing rules first. Remove or
 
 An escalation waits for each user it notifies and each schedule’s `verify-active` check. For example, `escalations/PABC123` stays pending while `users/P7` waits for an invitation to be accepted. An escalation that follows its team also waits for the team to have Operations enabled.
 
-On resume, the CLI repeats the live timeline check once per schedule needed by an unsent create, even if it passed before the pause. A temporary read error leaves the check pending. A change to the PagerDuty schedule’s time zone invalidates the plan. Refresh PagerDuty and plan again. A changed responder or an expired last shift can also block the create.
+On resume, the CLI repeats the live timeline check once per schedule needed by an unsent escalation or team default change, even if it passed before the pause. A temporary read error leaves the check pending. A change to the PagerDuty schedule’s time zone invalidates the plan. Refresh PagerDuty and plan again. A changed responder or an expired last shift can also block the change.
 
 If a previous create using the same schedule got no answer, resume first uses the original check to look up that create. The waiting policy’s `waiting_for_lookup` message names the earlier create and the shared check. Once the lookup is resolved, resume again to recheck the schedule and process the waiting policies.
 

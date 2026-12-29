@@ -339,7 +339,7 @@ func TestCheckFindsEveryProblem(t *testing.T) {
 		"format character in key": {extra(func(it *review.Item) { it.Key = "extra/X" + format + "1" }), "key must be"},
 		"control in reference":    {extra(func(it *review.Item) { it.PagerDuty.ID = "X\x001" }), "reference is not a plain type and ID"},
 		"duplicate key":           {func(p *review.Plan) { extra(func(*review.Item) {})(p); extra(func(*review.Item) {})(p) }, "planned twice"},
-		"unknown action":          {extra(func(it *review.Item) { it.Action = "delete" }), "unknown action"},
+		"unknown action":          {extra(func(it *review.Item) { it.Action = "archive" }), "unknown action"},
 		"map without JSM":         {extra(func(it *review.Item) { it.Action = review.Map }), "map needs the JSM object"},
 		"create with JSM":         {extra(func(it *review.Item) { it.Action, it.JSM = review.Create, &review.Ref{Type: "x", ID: "Y"} }), "create cannot name"},
 		"map without PagerDuty": {extra(func(it *review.Item) {
@@ -370,8 +370,8 @@ func TestCheckFindsEveryProblem(t *testing.T) {
 		t.Errorf("the sample plan: %v", err)
 	}
 	p := samplePlan()
-	p.Items[0].Action, p.Items[1].JSM = "delete", nil
-	if err := p.Check(); err == nil || !strings.Contains(err.Error(), "delete") || !strings.Contains(err.Error(), "map needs") {
+	p.Items[0].Action, p.Items[1].JSM = "archive", nil
+	if err := p.Check(); err == nil || !strings.Contains(err.Error(), "archive") || !strings.Contains(err.Error(), "map needs") {
 		t.Errorf("Check must report every problem at once: %v", err)
 	}
 }
@@ -1244,9 +1244,9 @@ func TestErrorsStayPrintable(t *testing.T) {
 		t.Errorf("a YAML error reached the caller with control characters: %q", err)
 	}
 	p := samplePlan()
-	p.Items = append(p.Items, review.Item{Key: "users/100%d", Action: "delete"})
+	p.Items = append(p.Items, review.Item{Key: "users/100%d", Action: "archive"})
 	err = p.Check()
-	if err == nil || strings.Contains(err.Error(), "%!") || !strings.Contains(err.Error(), `item "users/100%d": unknown action "delete"`) {
+	if err == nil || strings.Contains(err.Error(), "%!") || !strings.Contains(err.Error(), `item "users/100%d": unknown action "archive"`) {
 		t.Errorf("a %% in a key garbled the error: %v", err)
 	}
 }

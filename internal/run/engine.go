@@ -20,8 +20,10 @@ import (
 // workspace lock for as long as it uses the engine, as the commands do: the
 // engine assumes nothing else writes state.db or artifacts/ meanwhile.
 type Engine struct {
-	Store     *store.Store
-	Workspace *store.Workspace
+	// ChooseDefault exists only during an explicit, interactive full plan.
+	ChooseDefault DefaultChooser
+	Store         *store.Store
+	Workspace     *store.Workspace
 	// Steps are every step, in the order their items are planned: a tie in
 	// the call order goes to the step that comes first.
 	Steps []Step
@@ -111,7 +113,23 @@ func (e *Engine) Read(ctx context.Context, side review.Side) (*discover.Snapshot
 	if err := e.checkSteps(); err != nil {
 		return nil, err
 	}
-	return discover.ReadWatched(ctx, e.Store, side, e.Accounts[side], e.readers(), e.now, e.Reading)
+	readers := e.readers()
+	if side == review.JSM {
+		// Some checks are safe only for objects identified by an earlier
+		// call. Give those readers a snapshot of the journal before the read.
+		for i, r := range readers {
+			if scoped, ok := r.(interface {
+				WithMappings(Mappings) discover.Reader
+			}); ok {
+				m, err := e.mappings(ctx)
+				if err != nil {
+					return nil, err
+				}
+				readers[i] = scoped.WithMappings(m)
+			}
+		}
+	}
+	return discover.ReadWatched(ctx, e.Store, side, e.Accounts[side], readers, e.now, e.Reading)
 }
 
 // LatestRead returns the latest finished read of side that these steps made,

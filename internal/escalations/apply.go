@@ -194,6 +194,10 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 		return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.ManualTask, Code: "no_remaining_responders",
 			Text: "No current or upcoming responder remains in the verified final timelines. No escalation was created. Review schedule coverage and plan again."}}}, nil
 	}
+	receipt, err := p.replacement(team, body, deps)
+	if err != nil {
+		return run.Outcome{}, err
+	}
 	var answer struct {
 		ID string `json:"id"`
 	}
@@ -207,6 +211,13 @@ func (s Step) Apply(ctx context.Context, it review.Item, deps run.Results) (run.
 	// the link to it.
 	if segment(answer.ID) {
 		out.JSM = &review.Ref{Type: escalationRef, ID: answer.ID}
+		if team != "" {
+			receipt.ID = answer.ID
+			out.Receipt, err = json.Marshal(receipt)
+			if err != nil {
+				return out, err
+			}
+		}
 	}
 	return out, nil
 }

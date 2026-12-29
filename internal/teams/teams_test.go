@@ -596,8 +596,9 @@ func TestManagerVisibilityAfterAdd(t *testing.T) {
 			enable := w.site.OpsPath("/v1/teams/uuid-1/enable-ops")
 			w.site.Answer(http.MethodPost, enable, http.StatusAccepted, map[string]string{"requestId": "req-1"})
 			w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams/uuid-1/requests/req-1"), http.StatusOK, map[string]string{"status": "successful"})
+			defaultsFixture(w, "", "")
 			out, err := w.step.Apply(t.Context(), plan.item("teams/T1/operations"), deps)
-			if err != nil || out.JSM == nil || len(out.Messages) != 0 {
+			if err != nil || out.JSM == nil || len(out.Receipt) == 0 || len(out.Messages) != 0 {
 				t.Errorf("enable: %+v, %v", out, err)
 			}
 			var adds, reads, enables int
@@ -813,6 +814,7 @@ func TestEnableOperations(t *testing.T) {
 		w.site.List(http.MethodPost, w.site.TeamsPath("/teams/uuid-1/members"), "results", memberRows(members...))
 		w.site.Answer(http.MethodPost, w.site.OpsPath("/v1/teams/uuid-1/enable-ops"), http.StatusAccepted, map[string]string{"requestId": "req-1"})
 		w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams/uuid-1/requests/req-1"), http.StatusOK, map[string]string{"status": "successful"})
+		defaultsFixture(w, "", "")
 		return w
 	}
 	sent := func(t *testing.T, w *world) string {
@@ -838,6 +840,14 @@ func TestEnableOperations(t *testing.T) {
 		if err != nil || out.JSM == nil || out.RequestID != "req-1" {
 			t.Fatalf("%+v, %v", out, err)
 		}
+		var got Defaults
+		if err := json.Unmarshal(out.Receipt, &got); err != nil || got.CloudID != "cloud-1" || got.Team != "uuid-1" ||
+			got.Request != "req-1" || got.Route != "r1" || got.Escalation != "e1" || got.Schedule != "s1" || got.Fingerprint == "" {
+			t.Fatalf("missing default evidence: %+v, %v", got, err)
+		}
+		if strings.Contains(string(out.Receipt), "sensitive") {
+			t.Fatal("the snapshot retained free text")
+		}
 		if got := sent(t, w); got != `{"adminAccountIds":["acc-1"]}` {
 			t.Errorf("sent %s", got)
 		}
@@ -850,8 +860,17 @@ func TestEnableOperations(t *testing.T) {
 		planned := run.Results{"teams/T1": deps["teams/T1"], "teams/T1/members/1": done(teamKind, "uuid-1"),
 			"users/P1": deps["users/P1"], "users/P3": deps["users/P3"]}
 		out, err := w.step.Apply(t.Context(), operationsItem("P1", "P3"), planned)
-		if err != nil || out.JSM == nil || sent(t, w) != `{"adminAccountIds":["acc-1"]}` || len(w.site.Requests()) != 3 {
+		if err != nil || out.JSM == nil || sent(t, w) != `{"adminAccountIds":["acc-1"]}` {
 			t.Fatalf("enable: %+v, %v", out, err)
+		}
+		reads := 0
+		for _, r := range w.site.Requests() {
+			if r.Path == w.site.TeamsPath("/teams/uuid-1/members") {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Errorf("got %d membership reads, want 1", reads)
 		}
 	})
 	t.Run("no manager: the operator, who is a member", func(t *testing.T) {
@@ -868,21 +887,62 @@ func TestEnableOperations(t *testing.T) {
 			t.Fatalf("%+v, %v", out, err)
 		}
 	})
+	for _, tc := range []struct{ name, from, to string }{
+		{"not default", `"isDefault":true`, `"isDefault":false`},
+		{"two defaults", "duplicate", ""},
+		{"restricted", `"match-all"`, `"match-any-condition"`},
+		{"unsafe path", `"e1"`, `"../other"`},
+		{"wrong escalation", `"id":"e1","enabled"`, `"id":"other","enabled"`},
+		{"changed delay", `"delay":10`, `"delay":9`},
+		{"missing delay", `"delay":0,`, ""},
+		{"second schedule", `"id":"s1","type":"schedule"`, `"id":"other","type":"schedule"`},
+		{"foreign team", `"teamId":"uuid-1"`, `"teamId":"other"`},
+		{"different rotation", `"weekly"`, `"daily"`},
+		{"custom handoff", "00:00:00Z", "01:00:00Z"},
+		{"time restriction", `"length":1`, `"length":1,"timeRestriction":{}`},
+		{"repeat", `"rules":[`, `"repeat":{"waitInterval":5},"rules":[`},
+		{"wrong team recipient", `"type":"team","id":"uuid-1"`, `"type":"team","id":"uuid-2"`},
+		{"disabled schedule", `"enabled":true,"timezone"`, `"enabled":false,"timezone"`},
+		{"override", "override", ""},
+		{"read failed", "forbidden", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := setup(t, "acc-1")
+			defaultsFixture(w, tc.from, tc.to)
+			out, err := w.step.Apply(t.Context(), operationsItem("P1"), deps)
+			if err != nil || out.JSM == nil || len(out.Receipt) != 0 || len(out.Messages) != 1 || out.Messages[0].Code != "team_defaults_unverified" {
+				t.Fatalf("expected successful enablement without cleanup evidence: %+v, %v", out, err)
+			}
+		})
+	}
 	t.Run("already on", func(t *testing.T) {
 		w := setup(t, "acc-1")
 		w.site.Fail(http.MethodPost, w.site.OpsPath("/v1/teams/uuid-1/enable-ops"),
 			jsmfake.Fault{Status: http.StatusBadRequest, Body: map[string]any{"errors": []any{map[string]string{"title": "Platform Team with platformTeamId [uuid-1] already exists!"}}}})
 		out, err := w.step.Apply(t.Context(), operationsItem("P1"), deps)
-		if err != nil || out.JSM == nil || len(out.Messages) != 1 || out.Messages[0].Code != "operations_already_on" {
+		if err != nil || out.JSM == nil || len(out.Receipt) != 0 || len(out.Messages) != 1 || out.Messages[0].Code != "operations_already_on" {
 			t.Fatalf("%+v, %v", out, err)
+		}
+		for _, r := range w.site.Requests() {
+			if strings.HasSuffix(r.Path, "/routing-rules") {
+				t.Fatal("inspected defaults of a team that already had Operations")
+			}
 		}
 	})
 	t.Run("JSM says it failed", func(t *testing.T) {
 		w := setup(t, "acc-1")
 		w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams/uuid-1/requests/req-1"), http.StatusOK, map[string]string{"status": "failed"})
 		out, err := w.step.Apply(t.Context(), operationsItem("P1"), deps)
-		if !errors.Is(err, ops.ErrEnableFailed) || out.JSM != nil || out.RequestID != "req-1" {
+		if !errors.Is(err, ops.ErrEnableFailed) || out.JSM != nil || out.RequestID != "req-1" || len(out.Receipt) != 0 {
 			t.Fatalf("%+v, %v", out, err)
+		}
+	})
+	t.Run("accepted but status unavailable", func(t *testing.T) {
+		w := setup(t, "acc-1")
+		w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams/uuid-1/requests/req-1"), http.StatusForbidden, map[string]string{"message": "refused"})
+		out, err := w.step.Apply(t.Context(), operationsItem("P1"), deps)
+		if !errors.Is(err, httperr.ErrUnknownOutcome) || len(out.Receipt) != 0 || out.JSM != nil {
+			t.Fatalf("uncertain enablement: %+v, %v", out, err)
 		}
 	})
 	t.Run("no team", func(t *testing.T) {
@@ -892,6 +952,32 @@ func TestEnableOperations(t *testing.T) {
 			t.Fatalf("%+v, %v", out, err)
 		}
 	})
+}
+
+func defaultsFixture(w *world, from, to string) {
+	body := func(s string) json.RawMessage { return json.RawMessage(strings.ReplaceAll(s, from, to)) }
+	route := body(`{"id":"r1","isDefault":true,"order":0,"timezone":"UTC","criteria":{"type":"match-all"},"notify":{"type":"escalation","id":"e1"}}`)
+	rules := []any{route}
+	if from == "duplicate" {
+		rules = append(rules, route)
+	}
+	path := w.site.OpsPath("/v1/teams/uuid-1")
+	w.site.List(http.MethodGet, path+"/routing-rules", "values", rules)
+	w.site.Answer(http.MethodGet, path+"/escalations/e1", 200, body(`{"id":"e1","enabled":true,"name":"sensitive_escalation1","rules":[
+		{"condition":"if-not-acked","notifyType":"default","delay":0,"recipient":{"type":"schedule","id":"s1"}},
+		{"condition":"if-not-acked","notifyType":"all","delay":10,"recipient":{"type":"team","id":"uuid-1"}},
+		{"condition":"if-not-acked","notifyType":"next","delay":5,"recipient":{"id":"s1","type":"schedule"}}]}`))
+	schedule := w.site.OpsPath("/v1/schedules/s1")
+	w.site.Answer(http.MethodGet, schedule, 200, body(`{"id":"s1","name":"sensitive_schedule1","teamId":"uuid-1","enabled":true,"timezone":"UTC"}`))
+	w.site.List(http.MethodGet, schedule+"/rotations", "values", []any{body(`{"id":"rot","name":"Rotation1","type":"weekly","length":1,"startDate":"2026-01-05T00:00:00Z","participants":[{"type":"user","id":"acc-1"}]}`)})
+	overrides := []any{}
+	if from == "override" {
+		overrides = append(overrides, map[string]string{"alias": "a"})
+	}
+	w.site.List(http.MethodGet, schedule+"/overrides", "values", overrides)
+	if from == "forbidden" {
+		w.site.Answer(http.MethodGet, schedule+"/overrides", 403, map[string]string{"message": "sensitive"})
+	}
 }
 
 // A create whose answer was lost is found by its name, but only among the

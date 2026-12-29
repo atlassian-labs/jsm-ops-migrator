@@ -102,13 +102,16 @@ A linked team keeps what it has.
 | Managed by organization admins | Adds the Team Managers only. |
 | You may not add members | Adds no members and reports the team. |
 
-This build leaves the default schedule and escalation that Operations creates for a new team as they are. Replacing them with the PagerDuty schedule and escalation policy is planned with those domains.
+When the CLI enables Operations, it checks the default routing rule, its escalation and the schedule that escalation uses. It saves their IDs and a configuration fingerprint with the successful request in the encrypted workspace. This lets a later plan detect edits even when an object keeps its name. An existing team mapping, an already enabled team or a request whose success was established only on resume provides no such evidence.
+
+After migrating the policies, run `plan --review-defaults` in the same workspace to [review the team's default](escalation-policies.md#review-the-team-default). Choosing a policy and confirming it adds the routing change and conditional deletions to the plan. Only `apply` makes the changes. Teams that already had Operations when the migration began keep their original configuration.
 
 ## Messages to act on
 
 | Message | Next action |
 | --- | --- |
 | `team_match_undecided` | Choose with `plan review-teams`, or accept the warning to leave the team out. |
+| `team_defaults_unverified` | Operations is on, but the CLI could not identify the original defaults. Check the team's routing rule, escalation and schedule in JSM. The CLI will leave them in place. |
 | `team_name_taken`, `team_name_repeated` | Rename one of the teams after the run so people can tell them apart. |
 | `team_membership_locked`, `team_members_not_allowed` | Add the missing members where the team is managed. |
 | `team_managers_missing` | Check the listed PagerDuty managers against the member batch results and the Teams directory. Fix any missing memberships and plan again. |

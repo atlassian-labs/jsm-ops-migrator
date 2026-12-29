@@ -784,7 +784,7 @@ func (s Step) Plan(ctx context.Context, in run.PlanInput) (run.Planned, error) {
 	if enabled > 0 {
 		step(messages.Information, "escalations_team_defaults_kept", fmt.Sprintf(
 			"%s to a team this plan turns Operations on for. JSM gives such a team an escalation of its own, and the team's default routing rule sends alerts to that one. "+
-				"This build leaves both as they are, so a migrated escalation of such a team gets no alerts until a routing rule names it.",
+				"After migration, run plan --review-defaults to choose and confirm a replacement for each team. A recommendation alone leaves routing, the escalation and the schedule unchanged.",
 			count(enabled, "escalation goes", "escalations go")))
 	}
 	step(messages.Information, "escalations_settings_not_migrated",
@@ -805,8 +805,8 @@ func levelCovered(l level, planned map[string]schedules.Recipient) bool {
 	return schedules.CoverTogether(recipients)
 }
 
-// ScheduleTargets excludes policies that are already linked or cannot
-// translate their targets. A schedule need not list its policies in reverse.
+// ScheduleTargets includes linked policies only for a team default review.
+// A schedule need not list its policies in reverse.
 func ScheduleTargets(ctx context.Context, in run.PlanInput) (map[string]bool, error) {
 	policies, err := stored[policy](ctx, in.PagerDuty, policyKind)
 	if err != nil {
@@ -814,7 +814,13 @@ func ScheduleTargets(ctx context.Context, in run.PlanInput) (map[string]bool, er
 	}
 	ids := make(map[string]bool)
 	for _, pol := range policies {
-		if _, linked := in.Mappings.Find(review.Ref{Type: policyRef, ID: pol.ID}, escalationRef); linked || pol.Unreadable != "" {
+		if _, linked := in.Mappings.Find(review.Ref{Type: policyRef, ID: pol.ID}, escalationRef); linked {
+			if err := activeTargets(in, pol.ID, ids); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if pol.Unreadable != "" {
 			continue
 		}
 		levels := rulesOf(pol.Levels)
