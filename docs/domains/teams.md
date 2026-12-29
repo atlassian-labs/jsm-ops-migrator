@@ -85,7 +85,13 @@ Each call is its own item in the plan, so the run record shows exactly which one
 
 1. **Create the team.** `teams/<id>` creates an invite-only team. The Teams API adds you, the caller, as its first member. This build does not remove you: leave the teams you do not belong to once each has another team admin.
 2. **Add members.** `teams/<id>/members/<n>` adds up to 50 members per call, Team Managers first. Each member's account comes from that user's verified mapping in the same run. A member who was deferred, skipped, excluded or not yet ready is left out and listed. Members already in the team are not sent again.
-3. **Turn on Operations.** `teams/<id>/operations` runs after every member batch. It names as team admins the Team Managers who are members with a verified account. If there are none, it names you. Turning on Operations emails every member who has an Operations account, so the plan asks you to accept that as a warning first.
+3. **Turn on Operations.** `teams/<id>/operations` runs after every member batch. It names as team admins the Team Managers who are members with a verified account. If there are no eligible managers, it names you. Turning on Operations emails every member who has an Operations account, so the plan asks you to accept that as a warning first.
+
+When the plan includes member batches, the CLI checks that all verified Team Managers appear together in the Teams directory before turning on Operations. New memberships can take time to appear. If a manager is missing after a successful or partly successful batch, the CLI checks membership up to six more times, waiting about 16 seconds in total plus the time for the reads. It never repeats the member add during these checks.
+
+If any missing manager's batch was skipped, declined or failed without a partial success, the CLI stops waiting immediately. A failure in a different batch does not prevent a manager who is already a member from becoming an admin.
+
+If managers are still missing, the CLI leaves Operations off and records the item as `declined`. Schedules and escalations that require this team's Operations are also recorded as `declined` in the same run. Resume does not retry declined items. Check the listed managers against the batch results. If the member add keeps failing, ask a team or organization admin to add the missing managers in the Teams directory. Then make and apply a fresh plan in the same workspace. The plan reuses the team, and apply skips members already present.
 
 A linked team keeps what it has.
 
@@ -105,6 +111,9 @@ This build leaves the default schedule and escalation that Operations creates fo
 | `team_match_undecided` | Choose with `plan review-teams`, or accept the warning to leave the team out. |
 | `team_name_taken`, `team_name_repeated` | Rename one of the teams after the run so people can tell them apart. |
 | `team_membership_locked`, `team_members_not_allowed` | Add the missing members where the team is managed. |
+| `team_managers_missing` | Check the listed PagerDuty managers against the member batch results and the Teams directory. Fix any missing memberships and plan again. |
+| `call_partial` on a member batch | Teams accepted some members and refused others. Check the directory and correct the missing memberships before planning again. |
+| `members_not_sent`, `operations_not_sent` | The run stopped during a membership or account check, before the write. If the run is interrupted, run `jsm-ops-migrator resume` to finish it. Then make a fresh plan to retry the declined item. |
 | `team_admins_manual`, `team_admins_missed`, `operations_already_on` | Make the listed Team Managers team admins in the team's Operations settings. |
 | `operator_is_team_admin` | Make someone else team admin before you leave the team. |
 | `team_without_admin` | Ask an Operations admin to name a team admin. |

@@ -36,6 +36,9 @@ stdout '^## Report or assign$'
 exec jsm-ops-migrator docs schedules
 stdout '^# Schedules$'
 stdout 'schedule-owners'
+exec jsm-ops-migrator docs teams
+stdout 'Schedules and escalations .* also .*declined.*same run'
+stdout 'operations_not_sent.*interrupted.*resume.*fresh plan'
 exec jsm-ops-migrator docs services
 stdout '^# Services$'
 stdout '--service-owners'

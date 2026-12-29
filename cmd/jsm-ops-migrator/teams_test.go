@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/testkit/jsmfake"
@@ -43,10 +44,22 @@ func configureTeamsFake(account *pdfake.Fake, site *jsmfake.Fake) {
 	for _, team := range []string{"uuid-platform", "uuid-database"} {
 		site.Answer(http.MethodGet, site.TeamsPath("/teams/"+team), http.StatusOK,
 			map[string]any{"teamId": team, "userPermissions": map[string]bool{"ADD_MEMBERS": true}})
-		// The operator, whom the Teams API adds to a team it creates.
-		site.List(http.MethodPost, site.TeamsPath("/teams/"+team+"/members"), "results", []any{map[string]string{"accountId": "account-of-org-1"}})
-		site.Answer(http.MethodPost, site.TeamsPath("/teams/"+team+"/members/add"), http.StatusOK,
-			map[string]any{"members": []any{map[string]string{"accountId": "invited-user"}}, "errors": []any{}})
+		path := site.TeamsPath("/teams/" + team + "/members")
+		operator := map[string]string{"accountId": "account-of-org-1"}
+		invitee := map[string]string{"accountId": "invited-user"}
+		members := []any{operator}
+		if team == "uuid-platform" && phase == "created" {
+			members = append(members, invitee)
+		}
+		site.List(http.MethodPost, path, "results", members)
+		site.AnswerWith(http.MethodPost, path+"/add", func(url.Values) (int, any) {
+			// The first read after a successful add can still show only the operator.
+			site.Fail(http.MethodPost, path, jsmfake.Fault{Status: http.StatusOK, Body: map[string]any{
+				"results": members, "pageInfo": map[string]bool{"hasNextPage": false},
+			}})
+			site.List(http.MethodPost, path, "results", []any{operator, invitee})
+			return http.StatusOK, map[string]any{"members": []any{invitee}, "errors": []any{}}
+		})
 		site.Answer(http.MethodPost, site.OpsPath("/v1/teams/"+team+"/enable-ops"), http.StatusAccepted, map[string]string{"requestId": "req-1"})
 		site.Answer(http.MethodGet, site.OpsPath("/v1/teams/"+team+"/requests/req-1"), http.StatusOK, map[string]string{"status": "successful"})
 	}

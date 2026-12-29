@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/httpx/httperr"
@@ -101,14 +102,20 @@ func noTeam() run.Outcome {
 		Text: "The team's own item gave no Atlassian team, so this call was not made. See that item's entry."}}}
 }
 
+func verifiedAccount(r run.Result) string {
+	if r.State == review.Done && r.JSM != nil && r.JSM.Type == userKind {
+		return r.JSM.ID
+	}
+	return ""
+}
+
 // accounts are the verified Atlassian accounts of PagerDuty users, as the
 // users items this item depends on gave them, and the users who have none
 // in this run: left out by the admin, not ready yet, or failed.
 func accounts(users []string, deps run.Results) (ids, dropped []string) {
 	for _, u := range users {
-		r := deps[userKey(u)]
-		if r.State == review.Done && r.JSM != nil && r.JSM.Type == userKind && r.JSM.ID != "" {
-			ids = append(ids, r.JSM.ID)
+		if id := verifiedAccount(deps[userKey(u)]); id != "" {
+			ids = append(ids, id)
 		} else {
 			dropped = append(dropped, u)
 		}
@@ -131,6 +138,14 @@ func (s Step) members(ctx context.Context, team string) (map[string]bool, error)
 	return out, nil
 }
 
+// A cancelled prerequisite read leaves no write for resume to look up.
+func notSent(out run.Outcome, code, reason string) run.Outcome {
+	out.Declined = true
+	out.Messages = append(out.Messages, messages.Message{Class: messages.Information, Code: code,
+		Text: reason + " If the run is interrupted, run 'jsm-ops-migrator resume' to finish it. Then make a fresh plan to try again."})
+	return out
+}
+
 func (s Step) addMembers(ctx context.Context, it review.Item, deps run.Results, main string) (run.Outcome, error) {
 	var p membersPayload
 	if err := json.Unmarshal(it.Payload, &p); err != nil || len(p.Users) == 0 || len(p.Users) > batchSize {
@@ -151,6 +166,9 @@ func (s Step) addMembers(ctx context.Context, it review.Item, deps run.Results, 
 		return out, nil
 	}
 	current, err := s.members(ctx, team)
+	if ctx.Err() != nil {
+		return notSent(out, "members_not_sent", "The run stopped while checking team membership. No member add was sent."), nil
+	}
 	if err != nil {
 		return out, err
 	}
@@ -181,9 +199,47 @@ func (s Step) addMembers(ctx context.Context, it review.Item, deps run.Results, 
 		// A 200 that refused some members is not a receipt for the batch:
 		// with the status kept, a resume would take the call as made.
 		out.Status, out.JSM = 0, nil
+		if len(answer.Members) == 0 && len(answer.Errors) >= len(add) {
+			return out, fmt.Errorf("the Teams API refused every member in this batch (%d sent)", len(add))
+		}
 		return out, fmt.Errorf("the Teams API refused %d of the %d members sent: %w", len(answer.Errors), len(add), httperr.ErrPartial)
 	}
 	return out, nil
+}
+
+// A successful member add can take time to appear in the Teams list.
+// Enabling Operations with a partial list would make the omissions permanent.
+// Require all verified managers in the same read, never the union of reads.
+func (s Step) waitForManagers(ctx context.Context, team, main string, managers []string, deps run.Results) (map[string]bool, []string, error) {
+	const retries = 6 // 250 ms to 8 s, just under 16 s of waiting in all.
+	for attempt := 0; ; attempt++ {
+		current, err := s.members(ctx, team)
+		if err != nil {
+			return nil, nil, err
+		}
+		var missing []string
+		canWait := true
+		for i, user := range managers {
+			if id := verifiedAccount(deps[userKey(user)]); id != "" && !current[id] {
+				missing = append(missing, user)
+				// The plan batches managers first, before apply drops unverified
+				// users. One missing manager whose batch added nobody is enough
+				// to prevent enablement, even if other adds are still appearing.
+				batch := deps[membersKey(main, i/batchSize+1)]
+				if batch.State != review.Done && !batch.Partial {
+					canWait = false
+				}
+			}
+		}
+		if len(missing) == 0 || !canWait || attempt == retries {
+			return current, missing, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After((250 * time.Millisecond) << attempt):
+		}
+	}
 }
 
 func (s Step) enable(ctx context.Context, it review.Item, deps run.Results, main string) (run.Outcome, error) {
@@ -195,9 +251,23 @@ func (s Step) enable(ctx context.Context, it review.Item, deps run.Results, main
 	if !ok {
 		return noTeam(), nil
 	}
-	current, err := s.members(ctx, team)
+	// Teams that disallow additions have no batches. Only managers who
+	// already belong to those teams can become admins.
+	var expected []string
+	if _, adding := deps[membersKey(main, 1)]; adding {
+		expected = p.Admins
+	}
+	current, missing, err := s.waitForManagers(ctx, team, main, expected, deps)
+	if ctx.Err() != nil {
+		return notSent(run.Outcome{}, "operations_not_sent", "The run stopped while checking team membership. Operations was not requested."), nil
+	}
 	if err != nil {
 		return run.Outcome{}, err
+	}
+	if len(missing) > 0 {
+		return run.Outcome{Declined: true, Messages: []messages.Message{{Class: messages.Warning, Code: "team_managers_missing",
+			Text: "Operations was not turned on because these verified PagerDuty Team Managers are still missing from the Atlassian team: " +
+				listIDs(missing) + ". Check the member batches and team membership, then plan again."}}}, nil
 	}
 	// JSM gives the team admin role only to an account that is a member
 	// when it turns Operations on, and says nothing about one that is not.
@@ -219,6 +289,9 @@ func (s Step) enable(ctx context.Context, it review.Item, deps run.Results, main
 	}
 	if len(admins) == 0 {
 		operator, err := s.Operator(ctx)
+		if ctx.Err() != nil {
+			return notSent(out, "operations_not_sent", "The run stopped while looking up your account. Operations was not requested."), nil
+		}
 		if err != nil {
 			return out, fmt.Errorf("finding the account that makes the calls: %w", err)
 		}

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/discover"
@@ -543,9 +545,17 @@ func TestAddMembers(t *testing.T) {
 	})
 	// A 200 that refused a member is a failure without a receipt, so a
 	// resume does not take the batch as made.
-	t.Run("partly refused", func(t *testing.T) {
+	t.Run("all refused", func(t *testing.T) {
 		w.site.Answer(http.MethodPost, add, http.StatusOK, map[string]any{"members": []any{}, "errors": []any{map[string]string{"code": "NOPE"}}})
 		out, err := w.step.Apply(t.Context(), membersItem("P2"), deps)
+		if err == nil || errors.Is(err, httperr.ErrPartial) || out.Status != 0 || out.JSM != nil {
+			t.Fatalf("%+v, %v", out, err)
+		}
+	})
+	t.Run("partly refused", func(t *testing.T) {
+		w.site.Answer(http.MethodPost, add, http.StatusOK, map[string]any{"members": memberRows("acc-2"), "errors": []any{map[string]string{"code": "NOPE"}}})
+		deps["users/P5"] = done(userKind, "acc-5")
+		out, err := w.step.Apply(t.Context(), membersItem("P2", "P5"), deps)
 		if !errors.Is(err, httperr.ErrPartial) || out.Status != 0 || out.JSM != nil {
 			t.Fatalf("%+v, %v", out, err)
 		}
@@ -557,16 +567,250 @@ func operationsItem(admins ...string) review.Item {
 	return review.Item{Key: "teams/T1/operations", Action: review.Create, Payload: payload}
 }
 
+// A successful add can reach the membership list one account at a time.
+// Only the last complete read should determine the admin list.
+func TestManagerVisibilityAfterAdd(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first []string
+	}{
+		{"operator only", []string{operator}},
+		{"one manager missing", []string{operator, "acc-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.pdTeams([]map[string]any{{"id": "T1", "name": "Platform"}}, map[string][]string{"T1": {"P1:manager", "P2:manager"}})
+			plan := w.plan()
+			deps := run.Results{"teams/T1": done(teamKind, "uuid-1"), "users/P1": done(userKind, "acc-1"), "users/P2": done(userKind, "acc-2")}
+			members := w.site.TeamsPath("/teams/uuid-1/members")
+			w.site.List(http.MethodPost, members, "results", memberRows(operator))
+			w.site.Answer(http.MethodPost, members+"/add", http.StatusOK, map[string]any{"members": memberRows("acc-1", "acc-2"), "errors": []any{}})
+			batch := plan.item("teams/T1/members/1")
+			add, err := w.step.Apply(t.Context(), batch, deps)
+			if err != nil || add.Status != http.StatusOK || add.JSM == nil {
+				t.Fatalf("add: %+v, %v", add, err)
+			}
+			deps[batch.Key] = run.Result{State: review.Done, JSM: add.JSM}
+			w.site.Fail(http.MethodPost, members, memberPage(tc.first...))
+			w.site.List(http.MethodPost, members, "results", memberRows(operator, "acc-2", "acc-1"))
+			enable := w.site.OpsPath("/v1/teams/uuid-1/enable-ops")
+			w.site.Answer(http.MethodPost, enable, http.StatusAccepted, map[string]string{"requestId": "req-1"})
+			w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams/uuid-1/requests/req-1"), http.StatusOK, map[string]string{"status": "successful"})
+			out, err := w.step.Apply(t.Context(), plan.item("teams/T1/operations"), deps)
+			if err != nil || out.JSM == nil || len(out.Messages) != 0 {
+				t.Errorf("enable: %+v, %v", out, err)
+			}
+			var adds, reads, enables int
+			for _, r := range w.site.Requests() {
+				switch r.Path {
+				case members + "/add":
+					adds++
+				case members:
+					if adds > 0 {
+						reads++
+					}
+				case enable:
+					enables++
+					if string(r.Body) != `{"adminAccountIds":["acc-1","acc-2"]}` {
+						t.Errorf("sent %s", r.Body)
+					}
+				}
+			}
+			if adds != 1 || reads != 2 || enables != 1 {
+				t.Errorf("adds %d, post-add reads %d, enables %d", adds, reads, enables)
+			}
+		})
+	}
+}
+
+func memberRows(ids ...string) []any {
+	rows := make([]any, len(ids))
+	for i, id := range ids {
+		rows[i] = map[string]string{"accountId": id}
+	}
+	return rows
+}
+
+func memberPage(ids ...string) jsmfake.Fault {
+	return jsmfake.Fault{Status: http.StatusOK, Body: map[string]any{
+		"results": memberRows(ids...), "pageInfo": map[string]bool{"hasNextPage": false},
+	}}
+}
+
+func TestMissingManagerInFailedBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second review.EntryState
+		wantReads     int
+	}{
+		{"failed first batch", review.Failed, review.Done, 1},
+		{"declined first batch", review.Declined, review.Done, 1},
+		{"unrelated failure", review.Done, review.Failed, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				path := w.site.TeamsPath("/teams/uuid-1/members")
+				// Only the last manager of batch one and the first of batch two
+				// are verified. The missing manager changes on the second read.
+				var admins []string
+				for i := 0; i <= batchSize; i++ {
+					admins = append(admins, fmt.Sprintf("P%02d", i))
+				}
+				missing := admins[batchSize-1]
+				if tc.wantReads == 2 {
+					missing = admins[batchSize]
+				}
+				deps := run.Results{
+					"teams/T1":                   done(teamKind, "uuid-1"),
+					"teams/T1/members/1":         {State: tc.first},
+					"teams/T1/members/2":         {State: tc.second},
+					userKey(admins[batchSize-1]): done(userKind, "acc-1"),
+					userKey(admins[batchSize]):   done(userKind, "acc-2"),
+				}
+				w.site.Fail(http.MethodPost, path, memberPage(operator, "acc-2"))
+				w.site.List(http.MethodPost, path, "results", memberRows(operator, "acc-1"))
+				start := time.Now()
+				out, err := w.step.Apply(t.Context(), operationsItem(admins...), deps)
+				if err != nil || !out.Declined || len(out.Messages) != 1 || out.Messages[0].Code != "team_managers_missing" ||
+					!strings.Contains(out.Messages[0].Text, ": "+review.Quote(missing)+".") {
+					t.Errorf("expected a decline for %s: %+v, %v", missing, out, err)
+				}
+				if n, elapsed := len(w.site.Requests()), time.Since(start); n != tc.wantReads || elapsed != time.Duration(tc.wantReads-1)*250*time.Millisecond {
+					t.Errorf("got %d requests over %s, want %d reads", n, elapsed, tc.wantReads)
+				}
+			})
+		})
+	}
+}
+
+func TestCancelBeforeTeamWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		item review.Item
+		code string
+	}{
+		{"read before adding members", membersItem("P1"), "members_not_sent"},
+		{"operator lookup", operationsItem(), "operations_not_sent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			path := w.site.TeamsPath("/teams/uuid-1/members")
+			if tc.code == "members_not_sent" {
+				w.site.AnswerWith(http.MethodPost, path, func(url.Values) (int, any) {
+					cancel()
+					return http.StatusForbidden, nil
+				})
+			} else {
+				w.site.List(http.MethodPost, path, "results", memberRows(operator))
+				w.step.Operator = func(c context.Context) (string, error) { cancel(); return "", c.Err() }
+			}
+			deps := run.Results{"teams/T1": done(teamKind, "uuid-1"), "users/P1": done(userKind, "acc-1")}
+			out, err := w.step.Apply(ctx, tc.item, deps)
+			if err != nil || !out.Declined || out.JSM != nil || len(out.Messages) != 1 || out.Messages[0].Code != tc.code ||
+				!strings.Contains(out.Messages[0].Text, "interrupted") || !strings.Contains(out.Messages[0].Text, "resume") ||
+				len(w.site.Requests()) != 1 || ctx.Err() == nil {
+				t.Fatalf("expected a known unsent call: %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestCancelDuringMemberWriteIsNotADecline(t *testing.T) {
+	w := newWorld(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	path := w.site.TeamsPath("/teams/uuid-1/members")
+	w.site.List(http.MethodPost, path, "results", memberRows(operator))
+	w.site.AnswerWith(http.MethodPost, path+"/add", func(url.Values) (int, any) {
+		cancel()
+		return http.StatusBadGateway, nil
+	})
+	deps := run.Results{"teams/T1": done(teamKind, "uuid-1"), "users/P1": done(userKind, "acc-1")}
+	out, err := w.step.Apply(ctx, membersItem("P1"), deps)
+	if err == nil || out.Declined || len(w.site.Requests()) != 2 || ctx.Err() == nil {
+		t.Fatalf("expected an uncertain write: %+v, %v", out, err)
+	}
+}
+
+func TestMissingManagersDeferOperations(t *testing.T) {
+	item := operationsItem("P1", "P2", "P3")
+	item.DependsOn = []string{"teams/T1", "teams/T1/members/1", "users/P1", "users/P2", "users/P3"}
+	deps := run.Results{
+		"teams/T1": done(teamKind, "uuid-1"), "teams/T1/members/1": done(teamKind, "uuid-1"),
+		"users/P1": done(userKind, "acc-1"), "users/P2": done(userKind, "acc-2"), "users/P3": {State: review.Declined},
+	}
+	for _, tc := range []struct {
+		name    string
+		members []any
+		missing string
+	}{
+		{"no operator fallback", memberRows(operator), `"P1", "P2"`},
+		{"no partial list", memberRows(operator, "acc-1"), `"P2"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				path := w.site.TeamsPath("/teams/uuid-1/members")
+				// Seeing P2 only in an earlier read must not count.
+				w.site.Fail(http.MethodPost, path, memberPage(operator, "acc-2"))
+				w.site.List(http.MethodPost, path, "results", tc.members)
+				start := time.Now()
+				out, err := w.step.Apply(t.Context(), item, deps)
+				if err != nil || !out.Declined || out.JSM != nil || out.RequestID != "" || out.Status != 0 {
+					t.Fatalf("expected no Operations call, got %+v, %v", out, err)
+				}
+				if len(out.Messages) != 1 || out.Messages[0].Code != "team_managers_missing" ||
+					!strings.Contains(out.Messages[0].Text, ": "+tc.missing+".") {
+					t.Errorf("expected only missing verified managers: %+v", out.Messages)
+				}
+				for _, r := range w.site.Requests() {
+					if r.Path != path {
+						t.Errorf("unexpected request %s", r.Path)
+					}
+				}
+				if n, elapsed := len(w.site.Requests()), time.Since(start); n != 7 || elapsed != 15750*time.Millisecond {
+					t.Errorf("got %d requests over %s", n, elapsed)
+				}
+			})
+		})
+	}
+	t.Run("cancel during backoff", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.site.List(http.MethodPost, w.site.TeamsPath("/teams/uuid-1/members"), "results", memberRows(operator))
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			out, err := w.step.Apply(ctx, item, deps)
+			if err != nil || !out.Declined || len(out.Messages) != 1 || out.Messages[0].Code != "operations_not_sent" ||
+				!strings.Contains(out.Messages[0].Text, "interrupted") || !strings.Contains(out.Messages[0].Text, "resume") ||
+				!strings.Contains(out.Messages[0].Text, "fresh plan") ||
+				len(w.site.Requests()) != 1 || ctx.Err() == nil {
+				t.Fatalf("canceled before sending: %+v, %v", out, err)
+			}
+		})
+	})
+	t.Run("membership read fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			path := w.site.TeamsPath("/teams/uuid-1/members")
+			w.site.Fail(http.MethodPost, path, memberPage(operator), jsmfake.Fault{Status: http.StatusForbidden})
+			out, err := w.step.Apply(t.Context(), item, deps)
+			if err == nil || out.JSM != nil || len(w.site.Requests()) != 2 {
+				t.Fatalf("expected a read error: %+v, %v", out, err)
+			}
+		})
+	})
+}
+
 // The admins named are the PagerDuty Team Managers who are members with a
 // verified account. JSM gives the role to nobody else, without saying so.
 func TestEnableOperations(t *testing.T) {
 	setup := func(t *testing.T, members ...string) *world {
 		w := newWorld(t)
-		var rows []any
-		for _, m := range members {
-			rows = append(rows, map[string]string{"accountId": m})
-		}
-		w.site.List(http.MethodPost, w.site.TeamsPath("/teams/uuid-1/members"), "results", rows)
+		w.site.List(http.MethodPost, w.site.TeamsPath("/teams/uuid-1/members"), "results", memberRows(members...))
 		w.site.Answer(http.MethodPost, w.site.OpsPath("/v1/teams/uuid-1/enable-ops"), http.StatusAccepted, map[string]string{"requestId": "req-1"})
 		w.site.Answer(http.MethodGet, w.site.OpsPath("/v1/teams/uuid-1/requests/req-1"), http.StatusOK, map[string]string{"status": "successful"})
 		return w
@@ -588,7 +832,7 @@ func TestEnableOperations(t *testing.T) {
 		"users/P3": {State: review.Done},
 	}
 
-	t.Run("managers who are members", func(t *testing.T) {
+	t.Run("locked membership uses existing members only", func(t *testing.T) {
 		w := setup(t, "acc-1", operator)
 		out, err := w.step.Apply(t.Context(), operationsItem("P1", "P2", "P3"), deps)
 		if err != nil || out.JSM == nil || out.RequestID != "req-1" {
@@ -599,6 +843,15 @@ func TestEnableOperations(t *testing.T) {
 		}
 		if len(out.Messages) != 1 || out.Messages[0].Code != "team_admins_missed" || !strings.HasPrefix(out.Messages[0].Text, "2 of") {
 			t.Errorf("messages %+v", out.Messages)
+		}
+	})
+	t.Run("unverified manager does not hold up the verified manager", func(t *testing.T) {
+		w := setup(t, "acc-1")
+		planned := run.Results{"teams/T1": deps["teams/T1"], "teams/T1/members/1": done(teamKind, "uuid-1"),
+			"users/P1": deps["users/P1"], "users/P3": deps["users/P3"]}
+		out, err := w.step.Apply(t.Context(), operationsItem("P1", "P3"), planned)
+		if err != nil || out.JSM == nil || sent(t, w) != `{"adminAccountIds":["acc-1"]}` || len(w.site.Requests()) != 3 {
+			t.Fatalf("enable: %+v, %v", out, err)
 		}
 	})
 	t.Run("no manager: the operator, who is a member", func(t *testing.T) {

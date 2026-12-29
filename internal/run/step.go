@@ -132,6 +132,9 @@ type Outcome struct {
 // it see it.
 type Result struct {
 	State review.EntryState
+	// Partial means a failed call reported some success. Its effects may
+	// still become visible to a dependent item.
+	Partial bool
 	// JSM is the item's object: the one its call created or changed, or the
 	// one a map item links to. It is nil unless State is review.Done.
 	JSM *review.Ref

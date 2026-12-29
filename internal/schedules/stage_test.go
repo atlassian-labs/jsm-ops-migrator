@@ -51,6 +51,23 @@ func TestOwnerDecisions(t *testing.T) {
 	}
 }
 
+func TestDeclinedTeamOperationsBlocksSchedule(t *testing.T) {
+	const owner = "teams/T/operations"
+	d := destination{Source: "S", Name: "Support", Zone: "Etc/UTC", OwnerKey: owner}
+	raw, err := json.Marshal(proposal{destination: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := review.Item{Key: scheduleKey("S"), Action: review.Create, PagerDuty: &review.Ref{Type: "schedule", ID: "S"},
+		DependsOn: []string{owner}, Payload: raw}
+	site := newSite(t)
+	step := Step{Ops: ops.New(site.Client(), "cloud")}
+	out, err := step.Apply(t.Context(), item, run.Results{owner: {State: review.Declined}})
+	if err != nil || !out.Declined || len(out.Messages) != 1 || !strings.Contains(out.Messages[0].Text, owner) || len(site.Requests()) != 0 {
+		t.Fatalf("schedule with deferred Operations: %+v, %v", out, err)
+	}
+}
+
 func TestPlannerRefusesUnsafeStages(t *testing.T) {
 	src, w := overlapFixture(true)
 	p := src.convert(w, src.Overrides.Entries)

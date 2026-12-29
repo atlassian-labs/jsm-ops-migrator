@@ -42,8 +42,8 @@ type (
 
 func teamKey(id string) string { return stepName + "/" + id }
 
-func membersKey(id string, batch int) string {
-	return fmt.Sprintf("%s/%s/members/%d", stepName, id, batch)
+func membersKey(main string, batch int) string {
+	return fmt.Sprintf("%s/members/%d", main, batch)
 }
 
 func operationsKey(id string) string { return stepName + "/" + id + "/operations" }
@@ -392,7 +392,7 @@ func (s Step) fill(t sourceTeam, c *choice, users map[string]bool) ([]review.Ite
 			return nil, err
 		}
 		it := review.Item{
-			Key: membersKey(t.ID, i+1), Action: review.Create, Payload: payload, DependsOn: []string{main},
+			Key: membersKey(main, i+1), Action: review.Create, Payload: payload, DependsOn: []string{main},
 			Summary: fmt.Sprintf("Add %s to the team (batch %d of %d). A member without a verified account in this run is left out.",
 				quantity(len(batch), "PagerDuty member"), i+1, batches),
 		}
@@ -418,6 +418,9 @@ func (s Step) fill(t sourceTeam, c *choice, users map[string]bool) ([]review.Ite
 	summary := "Turn on Operations for the team, with you as team admin, because it has no PagerDuty Team Manager."
 	if len(admins) > 0 {
 		summary = fmt.Sprintf("Turn on Operations for the team, naming its %s team admin.", quantity(len(admins), "PagerDuty Team Manager"))
+		if batches > 0 {
+			summary += " Wait for all verified managers to appear as members. If any stay missing, leave Operations off."
+		}
 	}
 	it := review.Item{Key: operationsKey(t.ID), Action: review.Create, Payload: payload, DependsOn: deps, Summary: summary}
 	for _, id := range admins {

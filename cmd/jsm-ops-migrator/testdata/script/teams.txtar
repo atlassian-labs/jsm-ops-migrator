@@ -31,6 +31,7 @@ exec jsm-ops-migrator plan
 grep '`teams/T1` create: Create the Atlassian team "Platform" as invite-only' $W/plans/v3/plan.md
 grep 'After `teams/T1`, `users/P2`, `users/P1`' $W/plans/v3/plan.md
 grep 'After `teams/T1`, `teams/T1/members/1`, `users/P2`' $W/plans/v3/plan.md
+grep '`teams/T1/operations` create: .*Wait for all verified managers to appear as members[.] If any stay missing, leave Operations off[.]' $W/plans/v3/plan.md
 grep '`teams/T2` manual' $W/plans/v3/plan.md
 grep 'operator_membership' $W/plans/v3/risk-queue.md
 cp $W/plans/v3/mapping.csv reviewed.csv

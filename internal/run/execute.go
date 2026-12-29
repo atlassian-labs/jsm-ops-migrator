@@ -238,7 +238,7 @@ func (x *executor) run(ctx context.Context) (review.Run, error) {
 		row, seen := x.latest[it.Key]
 		waiting := x.waitingForDependency(it) || x.held[it.Key] != ""
 		if seen && settled(row.state) && !waiting && !x.repeat[it.Key] {
-			x.results[it.Key] = Result{State: row.state, JSM: doneObject(row)}
+			x.results[it.Key] = row.result()
 			continue
 		}
 		if ctx.Err() != nil {
@@ -364,6 +364,17 @@ func (x *executor) verify(ctx, db context.Context, it review.Item, row journalRo
 		result.LastCoverageEnd = out.LastCoverageEnd
 	}
 	return result, nil
+}
+
+const partialCallCode = "call_partial"
+
+// Use the same evidence for dependencies during apply and after a resume.
+func (row journalRow) result() Result {
+	r := Result{State: row.state, JSM: doneObject(row)}
+	if row.state == review.Failed {
+		r.Partial = slices.ContainsFunc(row.msgs, func(m messages.Message) bool { return m.Code == partialCallCode })
+	}
+	return r
 }
 
 func doneObject(row journalRow) *review.Ref {
@@ -570,11 +581,7 @@ func (x *executor) take(ctx, db context.Context, it review.Item, again *resend) 
 	if err := x.crashed(afterDone, it.Key); err != nil {
 		return Result{}, false, err
 	}
-	res = Result{State: row.state}
-	if row.state == review.Done {
-		res.JSM = row.jsm
-	}
-	return res, false, nil
+	return row.result(), false, nil
 }
 
 // resend is the attempt an update is sent again after. unread says that no
@@ -803,11 +810,7 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 	if err := x.finish(db, row, it, false, before); err != nil {
 		return Result{}, false, err
 	}
-	res := Result{State: row.state}
-	if row.state == review.Done {
-		res.JSM = row.jsm
-	}
-	return res, stop, nil
+	return row.result(), stop, nil
 }
 
 // messageTime is t as a message names it: in UTC, to the second.
@@ -855,7 +858,11 @@ func (x *executor) failed(ctx context.Context, step Step, it review.Item, deps R
 	class := messages.Classify(callErr, messages.Write)
 	if class != messages.ManualTask && (it.Action != review.Create || !row.createAcknowledged()) {
 		row.state, row.jsm = review.Failed, nil
-		row.msgs = append(row.msgs, messages.Message{Class: class, Code: "call_failed",
+		code := "call_failed"
+		if errors.Is(callErr, httperr.ErrPartial) {
+			code = partialCallCode
+		}
+		row.msgs = append(row.msgs, messages.Message{Class: class, Code: code,
 			Text: fmt.Sprintf("The %s call failed: %v", it.Action, callErr)})
 		return false
 	}
