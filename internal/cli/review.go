@@ -261,6 +261,8 @@ func (s *reviewSession) planOptions() (tui.PlanOptions, string, error) {
 	if made := s.v.MadeWith; made != nil {
 		if c := s.scheduleChoices(); c != nil {
 			switch c.Mode {
+			case "auto":
+				notes = append(notes, "The repeated plan will stage eligible schedules disabled and verify the fully staged ones on apply. It enables none.")
 			case "stage":
 				notes = append(notes, "The repeated plan will stage eligible schedules disabled on apply.")
 			case "verify":

@@ -64,6 +64,16 @@ type Config struct {
 	CreateServices  string `mapstructure:"create_services" yaml:"create_services,omitempty"`
 }
 
+// ScheduleMode is the mode a plan runs and records. Automatic progression
+// stages nothing without verified users, so such a plan is a review: a plan
+// repeated from it must stay read-only whatever the workspace says by then.
+func (c Config) ScheduleMode() string {
+	if c.Schedules == "auto" && c.UserProvisioning == "" {
+		return "review"
+	}
+	return c.Schedules
+}
+
 type configKey struct{ key, flag, usage string }
 
 // configKeys bind each setting to JSM_OPS_MIGRATOR_<KEY> and to a flag.
@@ -72,7 +82,7 @@ var configKeys = []configKey{
 	{"user_provisioning", "user-provisioning", "identity provisioning policy: non-scim or scim (default: users and teams are for review only)"},
 	{"teams", "teams", "team migration: review to only show what would be done (default: migrate teams in a plan that verifies users)"},
 	{"team_decisions", "team-decisions", "comma-separated choices for PagerDuty teams: <team ID>=create, =skip or =<Atlassian team ID>"},
-	{"schedules", "schedules", "review, stage disabled, verify staged timelines, or activate matching schedules (default review)"},
+	{"schedules", "schedules", "review, auto to stage and then verify each schedule as far as it is ready, stage disabled, verify staged timelines, or activate matching schedules (default review)"},
 	{"widen_schedule_windows", "widen-schedule-windows", "comma-separated PagerDuty schedule IDs whose listed same-hour windows may widen to the full hour"},
 	{"schedule_owners", "schedule-owners", "comma-separated SCHEDULE=TEAM pairs of PagerDuty IDs for shared or teamless schedules"},
 	{"site", "site", "Atlassian site, for example acme.atlassian.net (overrides the workspace config)"},
@@ -135,9 +145,9 @@ func loadConfig(ws *store.Workspace, flags *pflag.FlagSet) (Config, error) {
 		return Config{}, errors.New("account-roles must be report or assign")
 	}
 	switch c.Schedules {
-	case "", "review", "stage", "verify", "activate":
+	case "", "review", "auto", "stage", "verify", "activate":
 	default:
-		return Config{}, errors.New("schedules must be review, stage, verify or activate")
+		return Config{}, errors.New("schedules must be review, auto, stage, verify or activate")
 	}
 	switch c.Teams {
 	case "", "migrate", "review":

@@ -38,6 +38,25 @@ When a rounded window occupies the first half of a single hour, JSM can reject i
 
 Verification re-reads PagerDuty and compares both staged timelines using the reviewed time changes. A different responder, an extra gap, or a new timing change requires another review. Ambiguous changes at a scoped override or DST boundary also require manual review.
 
+## Advance schedules automatically
+
+With `--schedules auto`, one plan chooses the next action for each schedule from its recorded state, so you repeat the same command on every pass:
+
+```sh
+jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owners PS1=PT2
+```
+
+- A schedule that is not staged yet is created disabled with its rotations and overrides, as with `--schedules stage`.
+- A staged schedule with objects still missing gets only those objects. The timeline comparison waits for a fresh plan, because it reads each staged rotation and override by its saved ID.
+- A fully staged, disabled schedule gets the comparison that `--schedules verify` proposes. Apply compares both timelines and leaves the schedule disabled. An ongoing override is no missing object: it stays deferred until activation, and the comparison projects it onto the staged timeline.
+- An enabled schedule with an activation recorded in this workspace gets a `verify-active` check when a new policy needs it.
+- An enabled schedule whose activation did not finish gets the recheck that `--schedules verify` proposes after fresh reads of both sides. It changes nothing in JSM.
+- A schedule that needs a decision, such as an owner or a widening, or that cannot be converted, is left for manual review with the reason. The other schedules advance independently.
+
+An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Without a user provisioning policy, `auto` only previews schedules, and the plan is saved as a review. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. Each schedule's window starts at the time PagerDuty was read. Where that window is part of a planned item, as for a schedule that is staged or compared, a fresh read makes a new version that needs its own review, even when nothing changed on either side. A plan that only previews schedules keeps its version when the preview window alone moved.
+
+To enable a verified schedule, follow [Verify and activate staged schedules](#verify-and-activate-staged-schedules). Keep routing on PagerDuty until the enabled schedule passes its live verification. Policies that use it are proposed by a fresh plan afterwards.
+
 ## Staging schedules
 
 Include `--schedules stage` in a full migration plan. Use your site's [user provisioning policy](users.md). For example, on a SCIM site where schedule PS1 is shared and team PT2 will own it, run

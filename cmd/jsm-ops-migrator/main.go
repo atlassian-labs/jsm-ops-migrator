@@ -201,6 +201,7 @@ func steps(h *httpx.Client, cfg cli.Config, servicesNotInPlan bool) ([]engine.St
 		schedules.Step{
 			PolicyTargets: escalations.ScheduleTargets,
 			PD:            pd.New(h), Ops: operations, Stage: cfg.Schedules == "stage", Cutover: cutover,
+			Auto: cfg.Schedules == "auto", UsersVerified: usersVerified,
 			Owners: owners, Widen: widen, JSMPlan: strings.ToLower(strings.TrimSpace(cfg.JSMPlan)),
 		},
 		escalations.Step{
