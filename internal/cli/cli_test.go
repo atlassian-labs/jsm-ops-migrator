@@ -272,7 +272,7 @@ func TestConfigPrecedence(t *testing.T) {
 	if r := run(t, b, Options{}, "plan", "--org-id", "o-flag"); r.code != ExitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	want := Config{Site: "file.atlassian.net", CloudID: "c-env", OrgID: "o-flag", PagerDutySubdomain: "p-file", EscalationOwnerTeam: "team-file"}
+	want := Config{Site: "file.atlassian.net", CloudID: "c-env", OrgID: "o-flag", PagerDutySubdomain: "p-file", EscalationOwnerTeam: "team-file", Schedules: "auto"}
 	if got != want {
 		t.Errorf("config = %+v, want %+v", got, want)
 	}

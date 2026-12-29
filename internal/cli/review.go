@@ -261,8 +261,6 @@ func (s *reviewSession) planOptions() (tui.PlanOptions, string, error) {
 	if made := s.v.MadeWith; made != nil {
 		if c := s.scheduleChoices(); c != nil {
 			switch c.Mode {
-			case "auto":
-				notes = append(notes, "The repeated plan will stage eligible schedules disabled and verify the fully staged ones on apply. It enables none.")
 			case "stage":
 				notes = append(notes, "The repeated plan will stage eligible schedules disabled on apply.")
 			case "verify":
@@ -387,11 +385,19 @@ func (s *reviewSession) accountRoles() string {
 	return s.env.Config.AccountRoles
 }
 
+// A migration plan that recorded no schedule mode was made when schedules
+// were only reviewed unless asked for. Its repeat must write no more than
+// it did, so it is given that mode and not the default of today. A contact
+// plan has no schedules step and leaves the mode to the new plan.
 func (s *reviewSession) scheduleChoices() *engine.ScheduleChoices {
-	if s.v.MadeWith == nil || s.v.MadeWith.Schedules == nil {
+	made := s.v.MadeWith
+	if made != nil && made.Schedules == nil && made.Kind != "" {
 		return nil
 	}
-	c := *s.v.MadeWith.Schedules
+	c := engine.ScheduleChoices{Mode: "review"}
+	if made != nil && made.Schedules != nil {
+		c = *made.Schedules
+	}
 	if s.env.flagged["schedules"] {
 		c.Mode = s.env.Config.Schedules
 	}

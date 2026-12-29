@@ -17,6 +17,8 @@ import (
 // day, and a team no run migrated. The site has one team with Operations.
 // The value "created" is the site after a run created Platform on-call,
 // with a policy added in PagerDuty since.
+// With TEST_SCHEDULE_STATE=enabled PagerDuty also has a policy that pages
+// the schedule PS1.
 //
 // It runs after configureTeamsFake, whose teams it adds to. With TEST_TEAMS
 // the last policy's team is one the teams step creates, uuid-platform, and
@@ -57,6 +59,11 @@ func configureEscalationsFake(account *pdfake.Fake, site *jsmfake.Fake) []any {
 			[]any{map[string]string{"id": "esc-ops", "name": "Operations escalation"}})
 		site.Answer(http.MethodPost, site.OpsPath("/v1/escalations"), http.StatusCreated, map[string]string{"id": "esc-1"})
 		site.Answer(http.MethodPost, site.OpsPath("/v1/teams/uuid-platform/escalations"), http.StatusCreated, map[string]string{"id": "esc-payments"})
+	}
+	if phase != "" && os.Getenv("TEST_SCHEDULE_STATE") == "enabled" {
+		// A policy that pages the schedule an earlier run enabled.
+		policies = append(policies, map[string]any{"id": "EP6", "name": "Primary on-call", "num_loops": 0,
+			"escalation_rules": []any{rule(10, map[string]string{"id": "PS1", "type": "schedule_reference"})}})
 	}
 	if phase == "created" {
 		policies = append(policies, map[string]any{"id": "EP5", "name": "Storage on-call", "num_loops": 0,

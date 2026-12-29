@@ -276,6 +276,27 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 		strings.Contains(said["schedule_not_enabled"], "S3") || !strings.Contains(said["invalid_schedule_activation"], "S9") {
 		t.Fatalf("choices that took no effect: %+v", chosen.Plan.Messages)
 	}
+	// Apply goes by the reviewed item alone and knows no schedule mode. The
+	// chosen schedule's items carry what an explicit activation plan's do,
+	// so every check that blocks an enable there blocks this one too.
+	step.Auto, step.Cutover, step.Enable = false, "activate", nil
+	explicit := items(plan().Version, "schedules/S")
+	step.Auto, step.Cutover, step.Enable = true, "", map[string]bool{"S": true}
+	compared := 0
+	for key, it := range items(chosen, "schedules/S") {
+		if it.PagerDuty.Type != timelineKind {
+			continue
+		}
+		compared++
+		want, ok := explicit[key]
+		if !ok || it.Action != want.Action || string(it.Payload) != string(want.Payload) || !slices.Equal(it.DependsOn, want.DependsOn) ||
+			it.JSM == nil || want.JSM == nil || *it.JSM != *want.JSM {
+			t.Fatalf("%s differs from the explicit activation plan's item: %+v\nwant %+v", key, it, want)
+		}
+	}
+	if compared == 0 {
+		t.Fatal("no enable items to compare")
+	}
 	step.Enable = nil
 	if later := plan().Version; enables(later) || later.Hash == chosen.Hash {
 		t.Fatalf("the choice outlived its plan: %+v", later.Plan.Items)
@@ -299,6 +320,135 @@ func TestAutoAdvancesEachScheduleFromItsOwnState(t *testing.T) {
 		t.Fatalf("a narrower choice was planned as a bulk activation: %+v", got.Version.Plan.Items)
 	}
 
+	for _, r := range site.Requests()[writes:] {
+		if r.Method != "GET" {
+			t.Fatalf("planning wrote to JSM: %s %s", r.Method, r.Path)
+		}
+	}
+}
+
+// A shift-based schedule has responders on call at the same time, and an
+// absence that empties one of them alone. It advances like any other: the
+// lanes and both scoped overrides are staged, then compared together, and
+// the enable still waits for the operator's choice.
+func TestAutoAdvancesConcurrentShiftsWithAScopedAbsence(t *testing.T) {
+	ctx := t.Context()
+	now := at("2027-01-03T00:00:00Z")
+	clock := func() time.Time { return now }
+	src, site := pdfake.New(t, "test-key"), newSite(t)
+	src.List("/schedules", "schedules", nil)
+	src.List("/v3/schedules", "schedules", []any{reference{"P1"}})
+	src.Answer("/v3/schedules/P1", shiftJSON(t, "based"))
+	plain, _ := shiftFixture(t)
+	plain.Custom, plain.Final = nil, rendered{}
+	src.Fail("/v3/schedules/P1", pdfake.Fault{Status: 200, Body: map[string]any{"schedule": plain}})
+	src.Answer("/v3/schedules/P1/overrides", shiftJSON(t, "overrides"))
+	path := site.OpsPath(schedulesPath)
+	site.List("GET", path, "values", nil)
+	step := Step{PD: src.Client(), Ops: ops.New(site.Client(), "cloud"), JSMPlan: "premium", Auto: true, UsersVerified: true, now: clock}
+	engine := journalEngine(t, clock, verifiedUsers{}, &step)
+	first := refreshShiftPlan(t, engine)
+	lanes := []string{"schedules/P1/rotation/R1/event/E1", "schedules/P1/rotation/R2/event/E2", "schedules/P1/custom/CS"}
+	swap, absence := "schedules/P1/override/O1", "schedules/P1/override/O2"
+	created := map[string]review.Item{}
+	for _, it := range first.Plan.Items {
+		if strings.HasPrefix(it.Key, "schedules/P1") {
+			if it.Action != review.Create || it.PagerDuty.Type == timelineKind {
+				t.Fatalf("first pass proposes %s for %s", it.Action, it.Key)
+			}
+			created[it.Key] = it
+		}
+	}
+	if len(created) != 6 {
+		t.Fatalf("expected the schedule, three lanes and two scoped overrides: %v %+v", len(created), first.Plan.Messages)
+	}
+	// The absence empties the custom shift alone, so it names that lane
+	// and no user. The other lanes keep their responders.
+	gone, err := decode(created[absence])
+	if err != nil || gone.Override == nil || gone.Override.User != noOne || gone.Override.RotationKey != lanes[2] {
+		t.Fatalf("scoped absence: %+v %v", created[absence], err)
+	}
+	if held, err := decode(created[swap]); err != nil || held.Override == nil || held.Override.User != "B" || held.Override.RotationKey != lanes[0] {
+		t.Fatalf("scoped replacement: %+v %v", created[swap], err)
+	}
+
+	deps := run.Results{}
+	var decisions []review.MappingDecision
+	for _, id := range []string{"A", "B", "C", "D"} {
+		decisions = append(decisions, review.MappingDecision{PagerDutyID: id, Decision: "accept", AccountID: "account-" + id})
+		deps[userKey(id)] = run.Result{State: review.Done, JSM: &review.Ref{Type: "user", ID: "account-" + id}}
+	}
+	parent := scheduleBody{ID: "S1", Name: "Support", Zone: "Etc/UTC", Description: stagedDescription + "P1", Enabled: new(bool)}
+	site.Answer("POST", path, 201, parent)
+	site.Answer("GET", path+"/S1", 200, parent)
+	rots, ovs := path+"/S1/rotations", path+"/S1/overrides"
+	var saved []any
+	var creates []jsmfake.Fault
+	for j, key := range lanes {
+		p, err := decode(created[key])
+		if err != nil || p.Rotation == nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		body := p.Rotation.body(deps)
+		body.ID = []string{"J1", "J2", "J3"}[j]
+		saved = append(saved, body)
+		creates = append(creates, jsmfake.Fault{Status: 201, Body: body})
+		site.Answer("GET", rots+"/"+body.ID, 200, body)
+	}
+	site.Fail("POST", rots, creates...)
+	site.List("GET", rots, "values", saved)
+	site.List("GET", ovs, "values", nil)
+	cover := overrideBody{Alias: "swap", Responder: responder{"user", "account-B"}, Start: at("2027-01-04T11:00:00Z"), End: at("2027-01-04T13:00:00Z"), RotationIDs: []string{"J1"}}
+	empty := overrideBody{Alias: "empty", Responder: responder{Type: "noone"}, Start: at("2027-01-04T12:00:00Z"), End: cover.End, RotationIDs: []string{"J3"}}
+	site.Fail("POST", ovs, jsmfake.Fault{Status: 201, Body: cover}, jsmfake.Fault{Status: 201, Body: empty})
+	site.Answer("GET", ovs+"/swap", 200, cover)
+	site.Answer("GET", ovs+"/empty", 200, empty)
+	if _, err := engine.SaveMappingApproval(ctx, first, "admin", decisions); err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Apply(ctx, first, review.Confirmation{PlanVersion: first.Version, PlanHash: first.Hash, AccountID: "admin", At: now, Via: review.ViaFile})
+	if err != nil || result.Record.State != review.Completed || result.Record.Counts().Done != len(first.Plan.Items) {
+		t.Fatalf("staging: %v %+v", err, result.Record.Entries)
+	}
+	writes := len(site.Requests())
+
+	site.List("GET", path, "values", []any{parent})
+	site.List("GET", ovs, "values", []any{cover, empty})
+	second := planReadingOnly(t, engine, review.JSM)
+	var check review.Item
+	for _, it := range second.Plan.Items {
+		if it.Action == review.Update || it.Action == review.Create {
+			t.Fatalf("the second pass writes %s", it.Key)
+		}
+		if it.Key == "schedules/P1/verify" {
+			check = it
+		}
+	}
+	if check.Action != review.Verify || check.PagerDuty == nil || check.PagerDuty.Type != timelineKind {
+		t.Fatalf("no comparison of the staged lanes: %+v", second.Plan.Messages)
+	}
+	// One comparison reads every lane, so a lane that lost its responder
+	// cannot hide behind another that is still staffed.
+	for _, key := range append(lanes, swap, absence) {
+		if !slices.Contains(check.DependsOn, key) {
+			t.Fatalf("comparison does not wait for %s: %v", key, check.DependsOn)
+		}
+	}
+	p, err := decode(check)
+	if err != nil || len(p.Timeline.Rotations) != len(lanes) {
+		t.Fatalf("comparison covers %d lanes: %v", len(p.Timeline.Rotations), err)
+	}
+
+	step.Enable = map[string]bool{"P1": true}
+	var updates []string
+	for _, it := range planReadingOnly(t, engine, review.JSM).Plan.Items {
+		if it.Action == review.Update {
+			updates = append(updates, it.Key)
+		}
+	}
+	if len(updates) != 1 || !strings.HasPrefix(updates[0], "schedules/P1/") {
+		t.Fatalf("expected one enable of the chosen schedule: %v", updates)
+	}
 	for _, r := range site.Requests()[writes:] {
 		if r.Method != "GET" {
 			t.Fatalf("planning wrote to JSM: %s %s", r.Method, r.Path)

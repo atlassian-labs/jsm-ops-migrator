@@ -75,7 +75,7 @@ func TestWithheldNameAndUnusedOwners(t *testing.T) {
 	s.Stage = false
 	s.Owners = map[string]string{"S": "T"}
 	plan, err = s.Plan(t.Context(), in)
-	if err != nil || len(plan.Messages) != 1 || plan.Messages[0].Class != messages.Warning || !strings.Contains(plan.Messages[0].Text, "--schedules stage") || plan.Items[0].Action != review.Skip {
+	if err != nil || len(plan.Messages) != 1 || plan.Messages[0].Class != messages.Warning || !strings.Contains(plan.Messages[0].Text, "user provisioning policy") || plan.Items[0].Action != review.Skip {
 		t.Fatalf("unused owners: %+v %v", plan, err)
 	}
 }

@@ -16,7 +16,7 @@ env W=$WORK/home/jsm-ops-migrator/artifacts
 
 exec jsm-ops-migrator login --site acme --org-id org-1
 ! exec jsm-ops-migrator plan --schedules unknown
-stderr 'must be review, auto, stage, verify or activate'
+stderr 'must be auto, review, stage, verify or activate'
 ! exec jsm-ops-migrator plan --schedules stage --widen-schedule-windows PS1,PS1
 stderr 'requires distinct PagerDuty schedule IDs'
 ! exec jsm-ops-migrator plan --schedules stage --schedule-owners PS1=
@@ -40,8 +40,52 @@ stdout '"failed": 0'
 stdout '"declined": 0'
 stdout '"pending": 0'
 
-# Automatic progression goes by what is recorded: this site no longer lists
+# No schedule flag is needed to advance. The plan goes by what is recorded: this site no longer lists
 # the staged schedule, so the plan waits and stages no second copy.
-exec jsm-ops-migrator plan --schedules auto --schedule-owners PS1=T1
+exec jsm-ops-migrator plan --schedule-owners PS1=T1
 grep 'schedules/PS1. manual: Cannot verify the staged schedule Primary in JSM' $W/plans/v2/plan.md
 ! grep 'Create disabled JSM schedule' $W/plans/v2/plan.md
+
+# The whole sequence needs no schedule flag. With the schedule staged on
+# the site, the same plan compares it and enables nothing.
+env TEST_SCHEDULE_STATE=staged
+env TEST_TEAMS=created
+env TEST_ACCESS_PHASE=operator
+exec jsm-ops-migrator plan --schedule-owners PS1=T1
+grep 'schedules/PS1/verify. verify .*Compare the staged base and final timelines with PagerDuty for Primary' $W/plans/v3/plan.md
+! grep 'schedules/PS1.* update' $W/plans/v3/plan.md
+
+# Enabling is the operator's choice for one plan, and one apply verifies the
+# staged timelines, enables the schedule and verifies it live.
+exec jsm-ops-migrator plan --schedule-owners PS1=T1 --activate-schedules PS1
+grep 'schedules/PS1/activate. update .*Check both timelines, enable Primary and verify the live result against PagerDuty' $W/plans/v4/plan.md
+cp $W/plans/v4/mapping.csv enable.csv
+review-all enable.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --version 4 --csv enable.csv
+replace-text $W/plans/v4/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with team leads"'
+next-second
+exec jsm-ops-migrator apply --version 4 --output json
+stdout '"state": "completed"'
+stdout '"failed": 0'
+stdout '"declined": 0'
+stdout '"pending": 0'
+
+# With the schedule enabled, the next plan checks it live once and creates
+# the policy that pages it after that check.
+env TEST_SCHEDULE_STATE=enabled
+env TEST_ESCALATIONS=planned
+exec jsm-ops-migrator plan --schedule-owners PS1=T1
+grep 'schedules/PS1/verify-active. verify .*Verify the live base and final timelines of enabled schedule Primary before policy creation' $W/plans/v5/plan.md
+grep 'escalations/EP6. create: Create the escalation "Primary on-call"' $W/plans/v5/plan.md
+! grep 'schedules/PS1.* update' $W/plans/v5/plan.md
+cp $W/plans/v5/mapping.csv policy.csv
+review-all policy.csv defer P2
+exec jsm-ops-migrator plan approve-mappings --version 5 --csv policy.csv
+replace-text $W/plans/v5/acceptance-template.yaml 'reason: ""' 'reason: "reviewed with team leads"'
+next-second
+exec jsm-ops-migrator apply --version 5 --output json
+stdout '"state": "completed"'
+stdout '"done": 22'
+stdout '"failed": 0'
+stdout '"declined": 0'
+stdout '"pending": 0'

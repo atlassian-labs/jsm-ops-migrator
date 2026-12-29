@@ -311,7 +311,7 @@ func (s Step) group(it review.Item, i inventory, in run.PlanInput, targets map[s
 			}
 			it.Summary = "JSM schedule " + parent.ID + " is enabled without a verified activation. " + guidance
 		}
-		it.Details = append(it.Details, "The CLI checks coverage before activation. A policy requires a recorded activation in this workspace and a new plan with --schedules activate.")
+		it.Details = append(it.Details, "The CLI checks coverage before activation. A policy requires a recorded activation in this workspace and a fresh plan in the default schedule mode or with --schedules activate.")
 		return []review.Item{it}, "", nil
 	}
 	if owner != "" {

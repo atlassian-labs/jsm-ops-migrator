@@ -4,11 +4,11 @@
 
 Run a full `plan` after upgrading to create snapshots that include schedules. In the review, `schedules/<PagerDuty ID>` identifies the same source schedule across plans. For a layer-based (v2) schedule, the first layer ID wins wherever layers overlap. PagerDuty's web editor shows the layers in reverse order, with the highest precedence at the bottom. A shift-based (v3) schedule lists rotation IDs. Both show owner team IDs and any returned escalation policy IDs. `schedules/existing/<JSM ID>` identifies a destination schedule with its current owner, enabled state and rotation IDs. Similar names do not establish a mapping.
 
-By default, these rows use the `skip` action during apply. The inventory covers schedules visible to the credentials used for the read. A plan restriction on one PagerDuty schedule model appears in the review. An access error or a partial list marks the read incomplete. Use `plan --only pagerduty` or `plan --only jsm` to refresh that side after correcting the cause.
+Without a user provisioning policy, or with `--schedules review`, these rows use the `skip` action during apply. The inventory covers schedules visible to the credentials used for the read. A plan restriction on one PagerDuty schedule model appears in the review. An access error or a partial list marks the read incomplete. Use `plan --only pagerduty` or `plan --only jsm` to refresh that side after correcting the cause.
 
 A refresh that changes even one schedule row creates a new plan version. Apply uses the latest version. If your plan requires reviewed user mappings, review and approve the new version's mapping export before applying, even when the user mappings themselves are identical.
 
-Open `artifacts/schedule-preview.md` for the latest coverage check for both schedule models. It covers at least one calendar year from discovery in the schedule's time zone. In review mode, refreshing the preview window or its override list alone preserves the plan version and approved mappings. In staging mode, a change to the proposed writes requires a new review.
+Open `artifacts/schedule-preview.md` for the latest coverage check for both schedule models. It covers at least one calendar year from discovery in the schedule's time zone. In a plan that only previews schedules, refreshing the preview window or its override list alone preserves the plan version and approved mappings. In a plan that writes schedules, a change to the proposed writes requires a new review.
 
 The tool uses the schedule's IANA time zone. For layer-based schedules it also recognizes legacy Active Support names. For example, the preview shows how `Eastern Time (US & Canada)` maps to `America/New_York`. If a zone is unknown, choose an IANA zone in PagerDuty and refresh discovery. JSM may return another IANA name. Its UTC offsets must agree throughout the reviewed window, including at daylight saving transitions.
 
@@ -40,10 +40,10 @@ Verification re-reads PagerDuty and compares both staged timelines using the rev
 
 ## Advance schedules automatically
 
-With `--schedules auto`, one plan chooses the next action for each schedule from its recorded state, so you repeat the same command on every pass:
+A plan with a user provisioning policy and no `--schedules` flag chooses the next action for each schedule from its recorded state, so you repeat the same command on every pass. This is the default mode, `auto`:
 
 ```sh
-jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owners PS1=PT2
+jsm-ops-migrator plan --user-provisioning scim --schedule-owners PS1=PT2
 ```
 
 - A schedule that is not staged yet is created disabled with its rotations and overrides, as with `--schedules stage`.
@@ -53,7 +53,14 @@ jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owner
 - An enabled schedule whose activation did not finish gets the recheck that `--schedules verify` proposes after fresh reads of both sides. It changes nothing in JSM.
 - A schedule that needs a decision, such as an owner or a widening, or that cannot be converted, is left for manual review with the reason. The other schedules advance independently.
 
-An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Without a user provisioning policy, `auto` only previews schedules, and the plan is saved as a review. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. Each schedule's window starts at the time PagerDuty was read. Where that window is part of a planned item, as for a schedule that is staged or compared, a fresh read makes a new version that needs its own review, even when nothing changed on either side. A plan that only previews schedules keeps its version when the preview window alone moved.
+An automatic plan enables no schedule by itself. Each schedule item ends with a `Next:` line naming what the following pass does. Planning again proposes no duplicate objects. A plan made from the same reads is the same version. Each schedule's window starts at the time PagerDuty was read. Where that window is part of a planned item, as for a schedule that is staged or compared, a fresh read makes a new version that needs its own review, even when nothing changed on either side. A plan that only previews schedules keeps its version when the preview window alone moved.
+
+Schedule discovery stays read-only in two cases:
+
+- Without a user provisioning policy, the plan only previews schedules and says so. Choose the policy, in the review's plan form or with `--user-provisioning`, and plan again to stage them.
+- With `--schedules review`, or `schedules: review` in `config.yaml`, the plan previews schedules whatever else it migrates. A blank `schedules:` in `config.yaml` is refused, because it reads like a missing one, which is `auto`: write `review` or remove the line.
+
+A plan made by an earlier version of the tool, before schedules advanced by default, stays a preview when you repeat it from its review. Run `plan` itself to use the default. The explicit modes `stage`, `verify` and `activate` below keep their scope: each does its one pass for every eligible schedule.
 
 ### Choose schedules to enable
 
@@ -62,7 +69,7 @@ The comparison item of a fully staged schedule, `schedules/<schedule ID>/verify`
 In `review`, press `r` and move to **Schedules to enable**. `←` and `→` move among the schedules, `space` chooses one, and `enter` makes a new plan. The numbered review asks for each schedule in turn after you choose to change the settings. From a script, name the schedules on the plan itself:
 
 ```sh
-jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owners PS1=PT2 --activate-schedules PS1
+jsm-ops-migrator plan --user-provisioning scim --schedule-owners PS1=PT2 --activate-schedules PS1
 ```
 
 - Nothing is chosen until you choose it. Keeping the form as it is only verifies.
@@ -72,7 +79,11 @@ jsm-ops-migrator plan --user-provisioning scim --schedules auto --schedule-owner
 - The choice holds for that one plan. It is not saved, a plan repeated from the review starts with nothing chosen, and `--activate-schedules` is refused in `config.yaml` and in the environment. It is a flag of `plan` alone, so the menu cannot pass it to each plan it starts.
 - The choice is refused where the schedule mode is `activate`, whether from a flag, the environment or `config.yaml`: that mode enables every matching schedule, not only the ones you name.
 
-Keep routing on PagerDuty until the enabled schedule passes its live verification. Policies that use it are proposed by a fresh plan afterwards.
+Keep routing on PagerDuty until the enabled schedule passes its live verification.
+
+### Policies that use an enabled schedule
+
+The plan that enables a schedule leaves the policies that need it for later. After the activation is verified, run the same `plan` again with fresh reads of both sides. For each enabled schedule that a policy not yet migrated lists, it adds one read-only `schedules/<schedule ID>/verify-active` check, and proposes the [escalation](escalation-policies.md#what-you-decide) for each policy whose targets are all ready. Policies that share a schedule wait for the same check, and apply runs it once. A schedule that no remaining policy needs gets no check.
 
 ## Staging schedules
 
