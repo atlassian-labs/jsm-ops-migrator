@@ -26,6 +26,8 @@ const (
 	Create Action = "create"
 	// Update makes a call that changes the JSM object the item names.
 	Update Action = "update"
+	// Delete removes one explicitly named JSM object.
+	Delete Action = "delete"
 	// Map links the PagerDuty object to the JSM object that already exists.
 	// apply records the link and makes no call.
 	Map Action = "map"
@@ -38,7 +40,7 @@ const (
 )
 
 // Actions are every action, in the order reports list them.
-var Actions = []Action{Create, Update, Map, Skip, Manual, Verify}
+var Actions = []Action{Create, Update, Delete, Map, Skip, Manual, Verify}
 
 // Known reports whether a is one of the actions.
 func (a Action) Known() bool {
@@ -51,7 +53,10 @@ func (a Action) Known() bool {
 }
 
 // Calls reports whether apply makes a call for an item with this action.
-func (a Action) Calls() bool { return a == Create || a == Update || a == Verify }
+func (a Action) Calls() bool { return a == Create || a.ChangesExisting() || a == Verify }
+
+// ChangesExisting reports whether a write must name its target before apply.
+func (a Action) ChangesExisting() bool { return a == Update || a == Delete }
 
 // Ref names an object in PagerDuty or JSM.
 type Ref struct {
@@ -76,7 +81,7 @@ type Item struct {
 	// earlier in the plan.
 	DependsOn []string `json:"depends_on,omitempty"`
 	PagerDuty *Ref     `json:"pagerduty,omitempty"`
-	// JSM is the object an update changes or a map links to.
+	// JSM is the object an update changes, a delete removes or a map links to.
 	JSM *Ref `json:"jsm,omitempty"`
 	// Payload is the step's own input for the call. It is never redacted,
 	// because apply sends what it says, so a payload that holds a secret or
@@ -228,8 +233,10 @@ func (it Item) check(i int, before map[string]bool) []error {
 		bad("unknown action %s", quote(string(it.Action)))
 	}
 	switch {
-	case (it.Action == Map || it.Action == Update) && it.JSM == nil:
+	case (it.Action == Map || it.Action.ChangesExisting()) && it.JSM == nil:
 		bad("%s needs the JSM object", it.Action)
+	case it.Action == Delete && it.PagerDuty != nil:
+		bad("delete cannot create a migration link")
 	case it.Action == Create && it.JSM != nil:
 		bad("create cannot name an existing JSM object")
 	}
@@ -467,6 +474,7 @@ type StepCounts struct {
 	Step   string `json:"step"`
 	Create int    `json:"create"`
 	Update int    `json:"update"`
+	Delete int    `json:"delete,omitempty"`
 	Map    int    `json:"map"`
 	Skip   int    `json:"skip"`
 	Manual int    `json:"manual"`
@@ -480,6 +488,8 @@ func (s StepCounts) Of(a Action) int {
 		return s.Create
 	case Update:
 		return s.Update
+	case Delete:
+		return s.Delete
 	case Map:
 		return s.Map
 	case Skip:
@@ -510,6 +520,8 @@ func Summarize(p Plan) Summary {
 			c.Create++
 		case Update:
 			c.Update++
+		case Delete:
+			c.Delete++
 		case Map:
 			c.Map++
 		case Skip:

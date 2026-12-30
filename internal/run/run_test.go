@@ -135,7 +135,7 @@ func TestPlanRefusesAStepFault(t *testing.T) {
 		"a loop": {run.Planned{Items: []review.Item{
 			{Key: "teams/a", Action: review.Create, DependsOn: []string{"teams/b"}},
 			{Key: "teams/b", Action: review.Create, DependsOn: []string{"teams/a"}}}}, run.ErrOrder, "loop"},
-		"what review refuses": {run.Planned{Items: []review.Item{{Key: "teams/T1", Action: "delete"}}},
+		"what review refuses": {run.Planned{Items: []review.Item{{Key: "teams/T1", Action: "archive"}}},
 			run.ErrStepFault, "unknown action"},
 	}
 	for name, c := range cases {

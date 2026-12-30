@@ -11,14 +11,14 @@ Built from these reads:
 
 ## By step
 
-| Step | create | update | map | skip | manual | verify |
-|---|---:|---:|---:|---:|---:|---:|
-| users | 1 | 0 | 1 | 1 | 0 | 0 |
-| teams | 1 | 0 | 0 | 0 | 1 | 0 |
+| Step | create | update | delete | map | skip | manual | verify |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| users | 1 | 0 | 0 | 1 | 1 | 0 | 0 |
+| teams | 1 | 0 | 0 | 0 | 0 | 1 | 0 |
 
 ## Items in the order apply takes them
 
-`create` and `update` make a call. `map` records the link to an object that is already in JSM, and `skip` and `manual` are reported: none of these three makes a call.
+`create`, `update` and `delete` make a call. `map` records the link to an object that is already in JSM, and `skip` and `manual` are reported: none of these three makes a call.
 
 1. `users/PU1` create: Invite Avery Example (avery@example.com)
 2. `users/PU2` map (JSM `account 712020:0000aaaa`): Blake Example is already in the organization

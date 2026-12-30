@@ -17,8 +17,9 @@ import (
 
 // jsmEscalation is an escalation as JSM Operations lists it.
 type jsmEscalation struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
 }
 
 // escalationsPath is where the escalations of team are listed and created,
@@ -69,8 +70,14 @@ func (e *enabledTeams) UnmarshalJSON(b []byte) error {
 // order JSM lists them. The list is complete only for an Operations admin;
 // another caller sees the teams it is a member of.
 func (s Step) operationsTeams(ctx context.Context) ([]string, error) {
+	return OperationsTeams(ctx, s.Ops)
+}
+
+// OperationsTeams reads the site inventory using the same response formats
+// for escalation discovery and reference checks.
+func OperationsTeams(ctx context.Context, client *ops.Client) ([]string, error) {
 	var list enabledTeams
-	if err := s.Ops.Get(ctx, "/v1/teams", nil, &list); err != nil {
+	if err := client.Get(ctx, "/v1/teams", nil, &list); err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}
@@ -126,7 +133,7 @@ func (s Step) readJSM(ctx context.Context, w *discover.Writer) error {
 				continue
 			}
 			seen[e.ID] = true
-			one := escalation{ID: e.ID, Name: strings.TrimSpace(e.Name), Team: team}
+			one := escalation{ID: e.ID, Name: strings.TrimSpace(e.Name), Team: team, Enabled: e.Enabled}
 			if len(credentials.DetectSecrets(one.Name)) != 0 {
 				one.Name, one.NameWithheld = "", true
 			}

@@ -314,6 +314,14 @@ func (s Step) enable(ctx context.Context, it review.Item, deps run.Results, main
 		note(messages.ManualTask, "operations_already_on",
 			"The team already had Operations, so its default schedule, escalation and routing rule stay as they are and no team admin was named. "+
 				"Make its PagerDuty Team Managers team admins by hand in the team's Operations settings.")
+	} else {
+		// A read failure cannot undo the successful enablement. Keep the
+		// result and explain why these defaults must be left alone.
+		out.Receipt, err = s.captureDefaults(ctx, team, res.RequestID)
+		if err != nil {
+			note(messages.ManualTask, "team_defaults_unverified",
+				"Operations is on. Keep the team's defaults. The migrator "+err.Error()+". Review them in JSM.")
+		}
 	}
 	out.JSM = teamRef(team)
 	return out, nil

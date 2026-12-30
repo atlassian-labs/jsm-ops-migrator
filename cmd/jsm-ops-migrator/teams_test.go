@@ -62,5 +62,6 @@ func configureTeamsFake(account *pdfake.Fake, site *jsmfake.Fake) {
 		})
 		site.Answer(http.MethodPost, site.OpsPath("/v1/teams/"+team+"/enable-ops"), http.StatusAccepted, map[string]string{"requestId": "req-1"})
 		site.Answer(http.MethodGet, site.OpsPath("/v1/teams/"+team+"/requests/req-1"), http.StatusOK, map[string]string{"status": "successful"})
+		site.List(http.MethodGet, site.OpsPath("/v1/teams/"+team+"/routing-rules"), "values", []any{})
 	}
 }

@@ -15,3 +15,5 @@ To read a domain guide in your terminal, run `jsm-ops-migrator docs users`, `jsm
 | [User notifications](user-notifications.md) | Create or reuse contacts for verified users. On paid tiers, stage urgency and handoff rules disabled, then activate the reviewed settings. On Free, preview and update the existing Schedule Start and Schedule End rules at activation. |
 
 Integrations, alert and notification policies, maintenance windows, routing rules, and alert and incident history are outside the migration scope. Account for these separately when planning your move.
+
+One [optional cleanup](escalation-policies.md#review-the-team-default) can change where an existing default routing rule sends alerts. The CLI creates no routing rules.

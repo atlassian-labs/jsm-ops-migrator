@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 
@@ -30,6 +31,9 @@ import (
 // configureServicesFake, which serves every list of services.
 func configureEscalationsFake(account *pdfake.Fake, site *jsmfake.Fake) []any {
 	phase, teams := os.Getenv("TEST_ESCALATIONS"), os.Getenv("TEST_TEAMS")
+	if phase != "" && teams != "" {
+		platformDefaults(site)
+	}
 	responder := map[string]string{"id": "P2", "type": "user_reference"}
 	rule := func(delay int, target any) any {
 		return map[string]any{"escalation_delay_in_minutes": delay, "targets": []any{target}}
@@ -37,7 +41,7 @@ func configureEscalationsFake(account *pdfake.Fake, site *jsmfake.Fake) []any {
 	var policies, services, global, enabled, platform []any
 	if teams == "created" {
 		enabled = []any{map[string]string{"teamId": "uuid-platform", "teamName": "Platform"}}
-		platform = []any{map[string]string{"id": "esc-platform", "name": "Platform_escalation"}}
+		platform = []any{map[string]any{"id": "esc-platform", "name": "Platform_escalation", "enabled": true}}
 	}
 	if phase != "" {
 		policies = []any{
@@ -70,7 +74,7 @@ func configureEscalationsFake(account *pdfake.Fake, site *jsmfake.Fake) []any {
 			"escalation_rules": []any{rule(20, responder)}})
 		global = []any{map[string]string{"id": "esc-1", "name": "Platform on-call"}}
 		if platform != nil {
-			platform = append(platform, map[string]string{"id": "esc-payments", "name": "Payments on-call"})
+			platform = append(platform, map[string]any{"id": "esc-payments", "name": "Payments on-call", "enabled": os.Getenv("TEST_DISABLE_POLICY") == ""})
 		}
 	}
 	account.List("/escalation_policies", "escalation_policies", policies)
@@ -84,4 +88,27 @@ func configureEscalationsFake(account *pdfake.Fake, site *jsmfake.Fake) []any {
 		site.List(http.MethodGet, site.OpsPath("/v1/teams/uuid-platform/escalations"), "values", platform)
 	}
 	return services
+}
+
+func platformDefaults(site *jsmfake.Fake) {
+	base := site.OpsPath("/v1/teams/uuid-platform")
+	site.List(http.MethodGet, base+"/routing-rules", "values", []any{json.RawMessage(
+		`{"id":"rule-platform","isDefault":true,"order":0,"timezone":"UTC","criteria":{"type":"match-all"},"notify":{"type":"escalation","id":"esc-platform"}}`)})
+	site.Answer(http.MethodGet, base+"/escalations/esc-platform", http.StatusOK, json.RawMessage(
+		`{"id":"esc-platform","name":"Platform_escalation","enabled":true,"rules":[
+			{"condition":"if-not-acked","notifyType":"default","delay":0,"recipient":{"type":"schedule","id":"sch-platform"}},
+			{"condition":"if-not-acked","notifyType":"all","delay":10,"recipient":{"type":"team","id":"uuid-platform"}},
+			{"condition":"if-not-acked","notifyType":"next","delay":5,"recipient":{"type":"schedule","id":"sch-platform"}}]}`))
+	schedule := site.OpsPath("/v1/schedules/sch-platform")
+	site.Answer(http.MethodGet, schedule, http.StatusOK, json.RawMessage(
+		`{"id":"sch-platform","teamId":"uuid-platform","name":"Platform_schedule","timezone":"UTC","enabled":true}`))
+	participant := "invited-user"
+	if os.Getenv("TEST_EDIT_DEFAULTS") != "" {
+		participant = "added-user"
+	}
+	site.List(http.MethodGet, schedule+"/rotations", "values", []any{map[string]any{
+		"id": "rotation", "name": "Rotation1", "type": "weekly", "length": 1, "startDate": "2026-01-05T00:00:00Z",
+		"participants": []any{map[string]string{"type": "user", "id": participant}},
+	}})
+	site.List(http.MethodGet, schedule+"/overrides", "values", []any{})
 }

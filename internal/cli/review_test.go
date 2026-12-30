@@ -65,7 +65,7 @@ func TestReviewShowsTheLatestPlan(t *testing.T) {
 	want := tui.PlanReview{
 		Title:  "Plan v1 • acme.atlassian.net",
 		Made:   "Made 27 Oct 2026 09:00 UTC from the PagerDuty read of 09:00 (complete) and the JSM read of 09:00 (complete).",
-		Counts: [][]string{{"Step", "create", "update", "map", "skip", "manual", "verify"}, {"teams", "2", "0", "0", "0", "0", "0"}},
+		Counts: [][]string{{"Step", "create", "update", "delete", "map", "skip", "manual", "verify"}, {"teams", "2", "0", "0", "0", "0", "0", "0"}},
 		Items: []tui.PlanItem{
 			{Key: "teams/PT1", Action: "create", Summary: "Create Platform", Calls: true, Details: []string{"Warning member_dropped: Casey is not migrated."}},
 			{Key: "teams/PT2", Action: "create", Summary: "Create Payments", Calls: true},

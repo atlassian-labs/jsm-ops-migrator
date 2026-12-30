@@ -1,6 +1,7 @@
 package run_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -9,6 +10,68 @@ import (
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/review"
 	"github.com/atlassian-labs/jsm-ops-migrator/internal/run"
 )
+
+type receiptStep struct{ *fakeStep }
+
+func (s receiptStep) Apply(ctx context.Context, it review.Item, deps run.Results) (run.Outcome, error) {
+	out, err := s.fakeStep.Apply(ctx, it, deps)
+	out.Receipt = []byte("private-" + it.Key)
+	return out, err
+}
+
+func TestReceiptBelongsToTheSuccessfulAttempt(t *testing.T) {
+	w := newWorkspace(t)
+	s := receiptStep{newStep("teams", &remote{objects: map[string]int{}})}
+	s.plan = teamsPlan("T1", "T2")
+	s.errs["teams/T2"] = errors.New("refused")
+	e := w.engine(s)
+	w.apply(e, w.plan(e).Version)
+	w.reopen()
+	var sealed []byte
+	if err := w.st.DB().QueryRow("SELECT receipt FROM journal WHERE item_key = 'teams/T1'").Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if len(sealed) == 0 || bytes.Contains(sealed, []byte("private-")) {
+		t.Fatal("missing or unsealed receipt")
+	}
+	s.plan = func(in run.PlanInput) (run.Planned, error) {
+		if got := in.Mappings.LatestAttempt("teams/T1"); string(got.Receipt) != "private-teams/T1" {
+			t.Fatalf("receipt lost after reopening workspace: %+v", got)
+		}
+		if got := in.Mappings.LatestAttempt("teams/T2"); got.State != review.Failed || len(got.Receipt) != 0 {
+			t.Fatalf("failed call has a receipt: %+v", got)
+		}
+		return run.Planned{}, nil
+	}
+	w.plan(w.engine(s))
+}
+
+func TestLookupCannotReconstructAnEnablementReceipt(t *testing.T) {
+	w := newWorkspace(t)
+	s := receiptStep{newStep("teams", &remote{objects: map[string]int{}})}
+	s.honest = true
+	const key = "teams/T1/operations"
+	s.plan = func(run.PlanInput) (run.Planned, error) {
+		return run.Planned{Items: []review.Item{{Key: key, Action: review.Create}}}, nil
+	}
+	e := w.engine(s)
+	v := w.plan(e).Version
+	e.CrashAt(func(at run.CrashPoint, k string) bool { return at == run.CrashPoints[2] && k == key })
+	if _, err := e.Apply(t.Context(), v, confirmation(v)); !errors.Is(err, run.ErrCrashed) {
+		t.Fatal(err)
+	}
+	w.reopen()
+	w.wait(run.ResendAfter)
+	allDone(t, w.resume(w.engine(s)))
+	once(t, s.remote, key)
+	s.plan = func(in run.PlanInput) (run.Planned, error) {
+		if got := in.Mappings.LatestAttempt(key); got.State != review.Done || len(got.Receipt) != 0 {
+			t.Fatalf("lookup should establish success without ownership: %+v", got)
+		}
+		return run.Planned{}, nil
+	}
+	w.plan(w.engine(s))
+}
 
 func TestObservedUpdateAfterCrashIsEvidenceOnly(t *testing.T) {
 	for _, mode := range []string{"mismatch", "unconfirmed again", "not applied"} {
@@ -151,5 +214,40 @@ func TestALinkNamesTheJSMReadOfTheRunThatWroteIt(t *testing.T) {
 	}
 	if last.Plan.Items[0].Action != review.Map {
 		t.Errorf("the plan from a link whose run is gone: %+v", last.Plan.Items)
+	}
+}
+
+func TestCleanupCrashAfterEachWrite(t *testing.T) {
+	keys := []string{"team_defaults/T1", "team_defaults/T1/escalation", "team_defaults/T1/schedule"}
+	for _, crash := range keys {
+		t.Run(crash, func(t *testing.T) {
+			w := newWorkspace(t)
+			s := newStep("team_defaults", &remote{objects: map[string]int{}})
+			s.honest = true
+			s.plan = func(run.PlanInput) (run.Planned, error) {
+				var p run.Planned
+				for i, k := range keys {
+					action := review.Delete
+					if i == 0 {
+						action = review.Update
+					}
+					p.Items = append(p.Items, review.Item{Key: k, Action: action, JSM: &review.Ref{Type: "team", ID: "jsm-" + k}, DependsOn: keys[:i]})
+				}
+				return p, nil
+			}
+			e := w.engine(s)
+			v := w.plan(e).Version
+			e.CrashAt(func(point run.CrashPoint, key string) bool { return key == crash && point == run.CrashPoints[2] })
+			if _, err := e.Apply(t.Context(), v, confirmation(v)); !errors.Is(err, run.ErrCrashed) {
+				t.Fatal(err)
+			}
+			w.reopen()
+			w.wait(run.ResendAfter)
+			allDone(t, w.resume(w.engine(s)))
+			once(t, s.remote, keys...)
+			if len(s.looked) != 1 || s.looked[0] != crash {
+				t.Fatalf("lookups %v after crash at %s", s.looked, crash)
+			}
+		})
 	}
 }

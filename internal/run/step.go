@@ -60,6 +60,7 @@ type Step interface {
 
 // PlanInput is what a step plans from.
 type PlanInput struct {
+	ChooseDefault  DefaultChooser
 	PagerDuty, JSM *discover.Snapshot
 	// Earlier holds items planned by preceding steps. A dependent step
 	// can distinguish a proposed verification from an inventory-only row.
@@ -70,7 +71,20 @@ type PlanInput struct {
 	Mappings Mappings
 }
 
-// Planned is what a step planned.
+// DefaultChooser returns a policy ID only after separate confirmation.
+// An empty answer keeps the existing routing rule and generated objects.
+type DefaultChooser func(context.Context, DefaultReview) (string, error)
+
+type DefaultReview struct {
+	Team, Current, Schedule string
+	Options                 []DefaultOption
+}
+
+type DefaultOption struct {
+	Policy, Label string
+	Recommended   bool
+}
+
 // TeamReviewer is a step whose plan takes the operator's choice of Atlassian
 // team for a PagerDuty team. The team review asks it for the teams to choose
 // for.
@@ -80,6 +94,7 @@ type TeamReviewer interface {
 	TeamSubjects(ctx context.Context, in PlanInput) ([]review.TeamSubject, error)
 }
 
+// Planned is what a step planned.
 type Planned struct {
 	// A non-nil slice refreshes the schedule report even when no schedules remain.
 	SchedulePreviews []review.SchedulePreview
@@ -94,6 +109,10 @@ type Planned struct {
 
 // Outcome is what Apply did.
 type Outcome struct {
+	// Receipt contains private, step-specific evidence for future plans.
+	// Supply only sanitized data, never a raw API response. It is encrypted
+	// with the successful journal entry and excluded from reports.
+	Receipt []byte `json:"-"`
 	// Expired means a time-bounded item ended before its turn. No call
 	// was made and the step supplies an explanation instead of a link.
 	Expired bool
@@ -266,6 +285,8 @@ type Mappings struct {
 // Attempt describes a journaled write, independently of any successful link.
 // On failure JSM is set only when the step observed the reviewed update.
 type Attempt struct {
+	// Receipt is absent for old calls and outcomes recovered by lookup.
+	Receipt     []byte `json:"-"`
 	Item, RunID string
 	PlanVersion int
 	JSMRead     int64

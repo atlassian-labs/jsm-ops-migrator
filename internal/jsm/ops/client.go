@@ -54,6 +54,9 @@ type Client struct {
 	timing  timing
 }
 
+// CloudID identifies the site whose objects the client reads.
+func (c *Client) CloudID() string { return c.cloudID }
+
 // New returns a Client for the site with cloudID, sending its calls through
 // h. Paths are under /jsm/ops/api/<cloudId>, so a caller passes /v1/teams.
 // A cloudID that cannot be part of a path makes every call fail with

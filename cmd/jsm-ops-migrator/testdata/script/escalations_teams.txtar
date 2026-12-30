@@ -51,3 +51,19 @@ env TEST_TEAMS=created
 env TEST_ESCALATIONS=created
 exec jsm-ops-migrator plan
 grep '`escalations/EP4` map .*: Already migrated to the JSM escalation "esc-payments" by an earlier run' $W/plans/v4/plan.md
+grep '`team_defaults/T1` skip: Keep the JSM defaults.*separate confirmation' $W/plans/v4/plan.md
+grep 'Current default escalation "Platform_escalation"' $W/plans/v4/plan.md
+grep '"Payments on-call".*policy "EP4", 0 services. Recommended' $W/plans/v4/plan.md
+! grep 'policy "EP1", .* Recommended' $W/plans/v4/plan.md
+
+# A participant changed after enablement. No recommendation survives that edit.
+env TEST_EDIT_DEFAULTS=yes
+exec jsm-ops-migrator plan
+grep '`team_defaults/T1` skip: .*configuration changed after Operations was enabled' $W/plans/v5/plan.md
+! grep 'policy "EP4", .* Recommended' $W/plans/v5/plan.md
+
+env TEST_EDIT_DEFAULTS=
+env TEST_DISABLE_POLICY=yes
+exec jsm-ops-migrator plan
+grep '`team_defaults/T1` skip: .*No migrated replacement' $W/plans/v6/plan.md
+! grep 'policy "EP4", .* Recommended' $W/plans/v6/plan.md

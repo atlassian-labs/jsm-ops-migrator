@@ -30,6 +30,9 @@ import (
 // ExitBlocked once its review files are written, so the operator sees every
 // problem in one run.
 func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
+	if f.ReviewDefaults && (!env.Interactive || env.Output != OutputText || f.Only != "" || f.contactDomainFlag() != "") {
+		return messages.ValidationFailed(errors.New("--review-defaults requires a full migration plan in an interactive terminal with text output"))
+	}
 	st, err := env.OpenStore(ctx, store.OpenCreate)
 	if err != nil {
 		return err
@@ -168,9 +171,17 @@ func runPlan(ctx context.Context, env *Env, f PlanFlags) error {
 		e.Settings.Schedules = &engine.ScheduleChoices{Mode: env.Config.Schedules, Owners: env.Config.ScheduleOwners, Widen: env.Config.WidenScheduleWindows}
 		e.Settings.Escalations = &engine.EscalationChoices{OwnerTeam: env.Config.EscalationOwnerTeam}
 	}
-	act := env.activity("Building the plan")
+	if f.ReviewDefaults {
+		e.ChooseDefault = env.chooseDefault
+	}
+	var act *tui.Activity
+	if !f.ReviewDefaults {
+		act = env.activity("Building the plan")
+	}
 	res, err := e.Plan(ctx, reads[review.PagerDuty], reads[review.JSM])
-	act.Done()
+	if act != nil {
+		act.Done()
+	}
 	if err != nil {
 		return out.emit(env, err)
 	}

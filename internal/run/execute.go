@@ -33,6 +33,7 @@ const maxAttempts = 3
 
 // journalRow is one row of the journal.
 type journalRow struct {
+	receipt   []byte
 	seq       int
 	key       string
 	attempt   int
@@ -173,7 +174,7 @@ func (x *executor) flag(it review.Item, notDone bool) {
 }
 
 // Live verification is valid for one pass. Repeat it on resume only if an
-// unsent create still needs it. Never replay a create or its lookup as a check.
+// unsent write still needs it. Never replay a write or its lookup as a check.
 type liveVerifier interface {
 	RecheckOnResume(review.Item) bool
 }
@@ -184,14 +185,14 @@ func (x *executor) liveChecks() (repeat map[string]bool, held map[string]string)
 	}
 	needed, lookup := make(map[string][]string), make(map[string]string)
 	for _, it := range x.plan.Items {
-		if it.Action != review.Create {
+		if it.Action != review.Create && !it.Action.ChangesExisting() {
 			continue
 		}
 		row, seen := x.latest[it.Key]
 		for _, dep := range it.DependsOn {
 			if !seen {
 				needed[dep] = append(needed[dep], it.Key)
-			} else if !settled(row.state) {
+			} else if it.Action == review.Create && !settled(row.state) {
 				lookup[dep] = it.Key
 			}
 		}
@@ -209,7 +210,7 @@ func (x *executor) liveChecks() (repeat map[string]bool, held map[string]string)
 		// check would fail. Preserve its receipt and defer only new creates
 		// sharing it until the next pass.
 		if other := lookup[it.Key]; other != "" {
-			reason := fmt.Sprintf("The lookup for %s needs the original result of %s. Once the lookup is resolved, resume again to repeat the check before creating this item.", review.Quote(other), review.Quote(it.Key))
+			reason := fmt.Sprintf("The lookup for %s needs the original result of %s. Once the lookup is resolved, resume again to repeat the check before sending this item.", review.Quote(other), review.Quote(it.Key))
 			for _, key := range needed[it.Key] {
 				held[key] = reason
 			}
@@ -540,7 +541,7 @@ func (x *executor) take(ctx, db context.Context, it review.Item, again *resend) 
 	}
 	acknowledged := false
 	switch {
-	case callErr == nil && (out.Pending || out.UpdateMismatch) && it.Action == review.Update:
+	case callErr == nil && (out.Pending || out.UpdateMismatch) && it.Action.ChangesExisting():
 		// An observed destination is evidence for this attempt only. Only
 		// a done row can create a mapping or supply a dependency result.
 		row.state, row.jsm = review.Failed, nil
@@ -564,6 +565,7 @@ func (x *executor) take(ctx, db context.Context, it review.Item, again *resend) 
 		switch {
 		case out.JSM != nil:
 			row.jsm = out.JSM
+			row.receipt = out.Receipt
 		case it.Action == review.Create && it.PagerDuty != nil:
 			x.unnamed(ctx, step, it, deps, &row)
 		}
@@ -685,20 +687,20 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		row.state, row.jsm = review.Done, found.JSM
 		row.msgs = []messages.Message{{Class: messages.Information, Code: "outcome_found",
 			Text: fmt.Sprintf("A lookup when the run was resumed identified the JSM object for the %s call.", it.Action)}}
-		if found.Note != "" && it.Action == review.Update {
-			row.msgs = append(row.msgs, messages.Message{Class: messages.Information, Code: "update_verified", Text: found.Note})
+		if found.Note != "" && it.Action.ChangesExisting() {
+			row.msgs = append(row.msgs, messages.Message{Class: messages.Information, Code: string(it.Action) + "_verified", Text: found.Note})
 		}
-	case err == nil && found.Outcome == LookupMismatch && it.Action == review.Update:
+	case err == nil && found.Outcome == LookupMismatch && it.Action.ChangesExisting():
 		row.state, row.jsm = review.Failed, nil
 		if found.UpdateObserved {
 			row.jsm = it.JSM
 		}
-		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "update_mismatch", Text: found.Note}}
-	case err == nil && (found.Outcome == LookupNotApplied || found.Outcome == LookupUnconfirmed) && it.Action == review.Update:
+		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: string(it.Action) + "_mismatch", Text: found.Note}}
+	case err == nil && (found.Outcome == LookupNotApplied || found.Outcome == LookupUnconfirmed) && it.Action.ChangesExisting():
 		row.state = review.Failed
-		code, note := "update_not_applied", found.Note
+		code, note := string(it.Action)+"_not_applied", found.Note
 		if found.Outcome == LookupUnconfirmed {
-			code = "update_unconfirmed"
+			code = string(it.Action) + "_unconfirmed"
 			// A later outage cannot disprove a previous observation of
 			// this exact destination. A definitive negative read can.
 			if found.UpdateObserved {
@@ -710,7 +712,7 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		if now.Before(believed) {
 			row.state, stop = review.Unknown, true
 			code = "lookup_too_soon"
-			note += " Resume after " + messageTime(believed) + " to check again. The update will not be sent again."
+			note += " Resume after " + messageTime(believed) + " to check again. The " + string(it.Action) + " will not be sent again."
 		} else if row.jsm != nil && found.ObservedNote != "" {
 			note = found.ObservedNote
 		}
@@ -796,7 +798,7 @@ func (x *executor) settle(ctx, db context.Context, it review.Item, row journalRo
 		}
 		row.msgs = []messages.Message{{Class: messages.ManualTask, Code: "outcome_unknown", Text: text}}
 	}
-	if it.Action == review.Update && err == nil && (found.Outcome == LookupMismatch || found.Outcome == LookupNotApplied ||
+	if it.Action.ChangesExisting() && err == nil && (found.Outcome == LookupMismatch || found.Outcome == LookupNotApplied ||
 		found.Outcome == LookupUnconfirmed || foundObject && found.Note != "") {
 		// Retain the original check and HTTP evidence, replacing obsolete
 		// resume instructions instead of accumulating them on every lookup.
@@ -890,7 +892,7 @@ func (x *executor) failed(ctx context.Context, step Step, it review.Item, deps R
 		return false
 	}
 	text := fmt.Sprintf("It is not known whether the %s call took effect: %v. Check it in JSM. Resume looks it up again.", it.Action, callErr)
-	if it.Action == review.Update && found.Outcome != LookupNotApplied {
+	if it.Action == review.Update && found.Outcome != LookupNotApplied && found.Outcome != LookupUnconfirmed && found.Outcome != LookupMismatch {
 		text += fmt.Sprintf(" Resume may retry the update if a lookup at least %d minutes later finds it did not take effect.",
 			int(resendAfter/time.Minute))
 	}
@@ -955,6 +957,14 @@ func (x *executor) finish(ctx context.Context, row journalRow, it review.Item, i
 			return err
 		}
 	}
+	var receipt []byte
+	if row.state == review.Done && len(row.receipt) > 0 {
+		var err error
+		receipt, err = x.e.Store.Cipher().Seal(receiptRef(x.info.ID, row.seq), row.receipt)
+		if err != nil {
+			return err
+		}
+	}
 	var jsmType, jsmID any
 	if row.jsm != nil {
 		jsmType, jsmID = row.jsm.Type, row.jsm.ID
@@ -977,8 +987,8 @@ func (x *executor) finish(ctx context.Context, row journalRow, it review.Item, i
 				status, requestID, jsmType, jsmID, sealed)
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE journal SET attempt = ?, state = ?, finished_at = ?, status = ?, request_id = ?,
-				jsm_type = ?, jsm_id = ?, messages = ? WHERE run_id = ? AND seq = ?`,
-				row.attempt, string(row.state), formatTime(row.finished), status, requestID, jsmType, jsmID, sealed, x.info.ID, row.seq)
+				jsm_type = ?, jsm_id = ?, messages = ?, receipt = ? WHERE run_id = ? AND seq = ?`,
+				row.attempt, string(row.state), formatTime(row.finished), status, requestID, jsmType, jsmID, sealed, receipt, x.info.ID, row.seq)
 		}
 		if err != nil {
 			return err
@@ -1033,4 +1043,8 @@ func (x *executor) report(it review.Item, row journalRow) {
 
 func journalRef(run string, seq int) store.FieldRef {
 	return store.FieldRef{Table: "journal", Item: run + "/" + strconv.Itoa(seq), Column: "messages"}
+}
+
+func receiptRef(run string, seq int) store.FieldRef {
+	return store.FieldRef{Table: "journal", Item: run + "/" + strconv.Itoa(seq), Column: "receipt"}
 }

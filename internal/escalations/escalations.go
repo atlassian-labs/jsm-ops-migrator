@@ -80,7 +80,7 @@ func (Step) Name() string { return stepName }
 
 // ReadVersion changes whenever a stored shape does, so a read in an older
 // shape is never decoded as this one.
-func (Step) ReadVersion() int { return 1 }
+func (Step) ReadVersion() int { return 2 }
 
 // Read reads the step's part of side.
 func (s Step) Read(ctx context.Context, side review.Side, w *discover.Writer) error {
@@ -202,6 +202,7 @@ type opsTeam struct {
 
 // escalation is a JSM escalation as the snapshot keeps it.
 type escalation struct {
+	Enabled      bool   `json:"enabled,omitempty"`
 	ID           string `json:"id"`
 	Name         string `json:"name,omitempty"`
 	NameWithheld bool   `json:"name_withheld,omitempty"`
