@@ -1,0 +1,38 @@
+version: 2
+project_name: jsm-ops-migrator
+
+# Only the main branch CI job distributes snapshots as workflow artifacts.
+release:
+  disable: true
+snapshot:
+  version_template: "snapshot-{{ .ShortCommit }}"
+
+builds:
+  - main: ./cmd/jsm-ops-migrator
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - NOTICE
+      - docs/provenance.md
+
+sboms:
+  - artifacts: archive
+    args: ["$artifact", "--output", "spdx-json=$document"]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256

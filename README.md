@@ -14,20 +14,27 @@ Once user access is verified, an admin can migrate contact methods and review wh
 
 Services come next. The CLI plans a JSM service for each PagerDuty service: it links the ones the site already has, and `apply` creates the others once the admin has reviewed the plan. A service is created with its PagerDuty team as its owner, so one whose team is not migrated yet waits for a later plan.
 
-> **Status:** early development. Build the CLI from source to try it before the first packaged release. The project follows [semantic versioning](https://semver.org/) and stays below 1.0 while it is in Labs.
+> **Status:** early development. Install from source or try an [unsigned development snapshot](docs/releases.md). The project follows [semantic versioning](https://semver.org/) and stays below 1.0 while it is in Labs.
 
 ## Start a migration
 
-From a source checkout, build with the Go version listed in [go.mod](go.mod).
+From a source checkout, install once with the Go version listed in [go.mod](go.mod).
+Repeat this step only when you want to pick up source changes.
 
 ```sh
-go build -o ./jsm-ops-migrator ./cmd/jsm-ops-migrator
-export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
-./jsm-ops-migrator login
-./jsm-ops-migrator plan
+go install ./cmd/jsm-ops-migrator
 ```
 
-With the default settings, the plan is review-only for users, teams and escalation policies. It still proposes JSM services, which `apply` creates: one for each PagerDuty service that has no team. A service that has a team waits until that team is migrated. In a terminal, `plan` ends in the review of that plan: read it there, decide its user mappings and accept its warnings, without opening a file. `./jsm-ops-migrator review` opens the same screen again. To provision users, choose a provisioning policy, generate the plan with that policy, and review its user mappings before applying. Without a terminal, the plan's files are in the directory `plan` prints. Use a separate workspace for each source account and destination.
+With Go's binary directory on your `PATH`, run the installed command from any directory.
+Keep the same workspace when returning to a migration.
+
+```sh
+export JSM_OPS_MIGRATOR_WORKSPACE="$HOME/jsm-migration"
+jsm-ops-migrator login
+jsm-ops-migrator plan
+```
+
+With the default settings, the plan is review-only for users, teams and escalation policies. It still proposes JSM services, which `apply` creates: one for each PagerDuty service that has no team. A service that has a team waits until that team is migrated. In a terminal, `plan` ends in the review of that plan: read it there, decide its user mappings and accept its warnings, without opening a file. `jsm-ops-migrator review` opens the same screen again. To provision users, choose a provisioning policy, generate the plan with that policy, and review its user mappings before applying. Without a terminal, the plan's files are in the directory `plan` prints. Use a separate workspace for each source account and destination.
 
 Read the guides offline with `jsm-ops-migrator docs`. For example, `jsm-ops-migrator docs users` explains user mapping and provisioning. These commands work before login.
 
